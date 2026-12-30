@@ -2,6 +2,12 @@
 
 ## unreleased
 
+- new `export-to-md` command: converts a canvas export (`.imscc`) into the
+  directory of markdown files that `upload-course-content` and
+  `download-course-content` work with, without accessing canvas. pages,
+  discussions, assignments, announcements, the syllabus, files, and the modules
+  file are written; `--template` recovers the headers of pages made from a page template.
+  quizzes are written in text2qti format, ready for `upload-qti-quiz`
 - `grade-submission --attachment`: the file is uploaded first and posted on
   the same comment as the message, so the student sees one comment with the
   file on it instead of the message followed by a second "Please see attached

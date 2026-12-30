@@ -67,11 +67,16 @@ def ensure_dirs(target):
     os.makedirs(os.path.dirname(target), exist_ok=True)
     return target
 
+
+def discussion_filename(title):
+    # windows can't have : in the filename :'(
+    return despace(title.strip().replace("\\", "-").replace("/", "-").replace(":", ";")) + ".md"
+
+
 def download_discussions(course, target, dryrun):
     os.makedirs(target, exist_ok=True)
     for discussion in course.get_discussion_topics():
-        # windows can't have : in the filename :'(
-        target_file = os.path.join(target, despace(discussion.title.strip().replace("\\", "-").replace(":", ";")) + ".md")
+        target_file = os.path.join(target, discussion_filename(discussion.title))
         if os.path.exists(target_file):
             info(f"{target_file} already exists for {discussion.title}")
         else:

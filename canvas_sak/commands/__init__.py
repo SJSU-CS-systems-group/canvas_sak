@@ -7,6 +7,7 @@ __all__ = [
     "download_canvas_course",
     "download_submissions",
     "export_letter_grade",
+    "export_to_md",
     "grade_discussion",
     "grade_submission",
     "help_me_setup",

@@ -31,6 +31,49 @@ both commands default to `--dryrun`, including the download — so step 1 needs
 one are invisible by default. see [how courses are
 found](../explanation/finding-courses.md).
 
+## starting from a canvas export
+
+if you have an export of the course (**settings → export course content**, a `.imscc`
+file) you can convert it without accessing canvas:
+
+```bash
+canvas-sak export-to-md course-export.imscc --target cs146-fall              # preview
+canvas-sak export-to-md course-export.imscc --target cs146-fall --no-dryrun
+```
+
+this writes the same layout: `modules`, `pages/`, `discussions/`, `assignments/`,
+`announcements/`, `quizzes/`, and `files/`. existing files are skipped unless you pass `--force`.
+some things to know:
+
+- content that markdown can't express, such as styled blocks, stays as html inside the
+  markdown file, so the page looks the same when it is uploaded.
+- if the pages were made with a [template](#sharing-one-style-across-pages), pass it
+  with `--template templates/week.html`. pages that match are written with the
+  `template:` header, their variables, and just their own content.
+- links to pages, and links from pages to modules, work in any course. an export
+  usually doesn't have the canvas url of other links, so those point to the local file,
+  and the command lists them for you to fix before uploading.
+- quizzes are written in [text2qti](https://github.com/gpoore/text2qti) format, see below.
+- rubrics are not converted.
+- assignments, announcements, and `syllabus.md` are written for you to edit and keep, but
+  `upload-course-content` doesn't upload those yet.
+
+to put a quiz into a course, turn it into a qti file and upload that:
+
+```bash
+text2qti quizzes/week-1-quiz.md
+canvas-sak upload-qti-quiz "CS 146 Spring 2026" quizzes/week-1-quiz.zip
+```
+
+upload the quizzes before the modules: `upload-course-content --modules` makes an empty
+quiz for each quiz that the modules mention and the course doesn't have.
+
+text2qti doesn't have settings such as due dates, allowed attempts, and time limits.
+those are at the top of the file as comments (lines that start with `%`), for you to set
+with `set-due-dates` and `update-quiz`. questions of a type that text2qti doesn't have,
+such as fill in multiple blanks, are in the file as a `COMMENT` with their answers, and the
+command lists them. questions that are only in a question bank are not converted.
+
 ## choosing what to transfer
 
 `--all` covers everything. you can also pick individual kinds of content, each of which

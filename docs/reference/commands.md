@@ -30,6 +30,7 @@ you want. if you don't know where to start, read the
 - [`download-course-content`](#download-course-content) — download course content from local files
 - [`download-submissions`](#download-submissions) — download submissions for an assignment.
 - [`export-letter-grade`](#export-letter-grade) — export course letter grade to CSV
+- [`export-to-md`](#export-to-md) — convert a canvas export to a directory of...
 - [`grade-discussion`](#grade-discussion) — grade a discussion assignment based on...
 - [`grade-submission`](#grade-submission) — grade a student's submission for an assignment.
 - [`help-me-setup`](#help-me-setup) — provide guidance through the setup process
@@ -216,6 +217,34 @@ Options:
   --help  Show this message and exit.
 ```
 
+## export-to-md
+
+```
+Usage: python -m canvas_sak export-to-md [OPTIONS] EXPORT
+
+  convert a canvas export to a directory of markdown files
+
+  EXPORT is the .imscc file from Settings -> Export Course Content in canvas.
+
+  the files are laid out the way upload-course-content and download-course-
+  content expect. canvas is not accessed. content that markdown cannot
+  express, such as styled blocks, is kept as html inside of the markdown file.
+  quizzes are written in text2qti format: run text2qti on them, and upload the
+  result with upload-qti-quiz. rubrics are not converted.
+
+Options:
+  --dryrun / --no-dryrun  show what would happen, but don't do it.  [default:
+                          dryrun]
+  --target TEXT           parent directory to write the content to.  [default:
+                          .]
+  --template FILE         page template the course's pages were made with.
+                          pages that match it are written with a template:
+                          header, the values of its variables, and only their
+                          own content. can be repeated.
+  --force / --no-force    overwrite existing files  [default: no-force]
+  --help                  Show this message and exit.
+```
+
 ## grade-discussion
 
 ```
@@ -252,7 +281,7 @@ Usage: python -m canvas_sak grade-submission [OPTIONS] course assignment
   grade a student's submission for an assignment.
 
   assigns the specified grade and posts a submission comment. optionally
-  attaches a file to the comment.
+  attaches a file to that same comment.
 
   use --grade -1 to clear an existing grade.
 
