@@ -416,6 +416,11 @@ def despace(name):
     return re.sub(r"\s", "_", name)
 
 
+def safe_filename(name):
+    """Replace everything that is special to a shell or filesystem with _"""
+    return re.sub(r"_*[^\w.-]+_*", "_", name).strip("_.") or "unnamed"
+
+
 ResourceRecord = namedtuple("ResourceRecord", ["id", "url", "type", "name", "stub"])
 
 # rr4name and rr4id will have the ResourceRecord type prepended

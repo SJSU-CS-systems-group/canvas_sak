@@ -179,6 +179,10 @@ Options:
                                   [default: False]
   --announcements BOOLEAN         download announcements to the announcements
                                   subdirectory.  [default: False]
+  --rubrics / --no-rubrics        download rubrics to the rubrics
+                                  subdirectory, and their assignments to
+                                  ASSIGNMENT_RUBRICS.md.  [default: no-
+                                  rubrics]
   --all / --no-all                download all content to corresponding
                                   directories  [default: no-all]
   --target TEXT                   download content parent directory.
@@ -230,7 +234,7 @@ Usage: python -m canvas_sak export-to-md [OPTIONS] EXPORT
   content expect. canvas is not accessed. content that markdown cannot
   express, such as styled blocks, is kept as html inside of the markdown file.
   quizzes are written in text2qti format: run text2qti on them, and upload the
-  result with upload-qti-quiz. rubrics are not converted.
+  result with upload-qti-quiz.
 
 Options:
   --dryrun / --no-dryrun  show what would happen, but don't do it.  [default:
@@ -789,6 +793,10 @@ Options:
                                   [default: no-files]
   --announcements BOOLEAN         upload announcements to the announcements
                                   subdirectory.  [default: False]
+  --rubrics / --no-rubrics        upload rubrics from the rubrics
+                                  subdirectory, and attach them as in
+                                  ASSIGNMENT_RUBRICS.md.  [default: no-
+                                  rubrics]
   --all / --no-all                upload all content to corresponding
                                   directories  [default: no-all]
   --source TEXT                   upload content parent directory.  [default:

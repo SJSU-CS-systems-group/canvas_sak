@@ -1,3 +1,4 @@
+from canvas_sak.commands.rubrics import fetch_rubrics, rubric_files
 from canvas_sak.commands.upload_canvas_course import page_name_to_url
 from canvas_sak.core import *
 from canvas_sak.md2fhtml import *
@@ -158,6 +159,22 @@ def download_files(course, target, dryrun):
         exit(2)
 
 
+def download_rubrics(course, target, dryrun):
+    """target is the parent directory: the rubrics go to the rubrics
+    subdirectory, and their assignments to ASSIGNMENT_RUBRICS.md"""
+    files, warnings = rubric_files(fetch_rubrics(course))
+    for message in warnings:
+        warn(message)
+    for path, content in files.items():
+        target_file = os.path.join(target, path)
+        if dryrun:
+            info(f"would download {target_file}")
+        else:
+            info(f"downloading {target_file}")
+            with open(ensure_dirs(target_file), "w") as fd:
+                fd.write(content)
+
+
 def download_announcements(course, target, dryrun):
     pass
 
@@ -177,10 +194,13 @@ def download_announcements(course, target, dryrun):
               help=f"download files to the {click.style('files', underline=True, italic=True)} subdirectory.")
 @click.option('--announcements', default=False, show_default=True,
               help=f"download announcements to the {click.style('announcements', underline=True, italic=True)} subdirectory.")
+@click.option('--rubrics/--no-rubrics', default=False, show_default=True,
+              help=f"download rubrics to the {click.style('rubrics', underline=True, italic=True)} subdirectory, and "
+                   f"their assignments to {click.style('ASSIGNMENT_RUBRICS.md', underline=True, italic=True)}.")
 @click.option('--all/--no-all', default=False, show_default=True,
               help="download all content to corresponding directories")
 @click.option("--target", default='.', show_default=True, help="download content parent directory.")
-def download_course_content(course_name, dryrun, modules, discussions, assignments, pages, files, announcements, all,
+def download_course_content(course_name, dryrun, modules, discussions, assignments, pages, files, announcements, rubrics, all,
                             target):
     """download course content from local files"""
     canvas = get_canvas_object()
@@ -189,9 +209,9 @@ def download_course_content(course_name, dryrun, modules, discussions, assignmen
     map_course_resource_records(course)
 
     if all:
-        modules = discussions = assignments = pages = files = announcements = True
+        modules = discussions = assignments = pages = files = announcements = rubrics = True
 
-    if not (modules or discussions or assignments or pages or files or announcements):
+    if not (modules or discussions or assignments or pages or files or announcements or rubrics):
         error("nothing selected to download")
         exit(1)
 
@@ -207,3 +227,5 @@ def download_course_content(course_name, dryrun, modules, discussions, assignmen
         download_files(course, os.path.join(target, 'files'), dryrun)
     if announcements:
         download_announcements(course, os.path.join(target, 'announcements'), dryrun)
+    if rubrics:
+        download_rubrics(course, target, dryrun)

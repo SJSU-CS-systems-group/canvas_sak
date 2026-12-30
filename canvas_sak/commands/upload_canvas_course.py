@@ -4,6 +4,9 @@ from canvasapi.page import Page
 
 from canvas_sak.core import *
 from canvas_sak.core import filter_ignored_paths
+from canvas_sak.commands.rubrics import (ASSIGNMENT_RUBRICS_FILE, RUBRICS_DIR, attach_rubrics,
+                                         parse_rubric_definitions, parse_rubrics_file,
+                                         rubric_ids_by_title, save_rubric)
 from canvas_sak.commands.set_due_dates import parse_date
 from canvas_sak.md2fhtml import md2htmlstr, md2inlinehtmlstr
 
@@ -424,6 +427,43 @@ def upload_files(course, target, dryrun):
                     course.upload(os.path.join(target, up), parent_folder_path=parent, name=name)
 
 
+def upload_rubrics(course, source, dryrun, force):
+    """source is the parent directory of the rubrics subdirectory and of
+    ASSIGNMENT_RUBRICS.md. rubrics are identified by their title."""
+    rubric_ids = rubric_ids_by_title(course.get_rubrics())
+    directory = os.path.join(source, RUBRICS_DIR)
+    uploaded = {}
+    for file in sorted(filter_ignored_paths(walk_relative_files(directory))):
+        if not file.endswith(".md"):
+            continue
+        with open(os.path.join(directory, file), "r") as fd:
+            specs = [s for s in parse_rubric_definitions(fd.readlines()) if s['criteria']]
+        if not specs:
+            warn(f"no rubric found in {file}")
+        for spec in specs:
+            title = spec['title']
+            if title in uploaded:
+                warn(f"skipping rubric {title} from {file}: it is also in {uploaded[title]}")
+                continue
+            uploaded[title] = file
+            existing = rubric_ids[title]
+            if existing and not force:
+                info(f"rubric {title} already exists")
+                continue
+            if len(existing) > 1:
+                warn(f"not updating rubric {title}: the course has {len(existing)} rubrics with that title")
+                continue
+            saved = save_rubric(course, spec, existing[0] if existing else None, dryrun)
+            if not existing and (saved or dryrun):
+                existing.append(saved)
+
+    associations = os.path.join(source, ASSIGNMENT_RUBRICS_FILE)
+    if not os.path.exists(associations):
+        return
+    with open(associations, "r") as fd:
+        attach_rubrics(course, parse_rubrics_file(fd), rubric_ids, dryrun, force, partial=False)
+
+
 def upload_announcements(course, target, dryrun):
     pass
 
@@ -443,11 +483,14 @@ def upload_announcements(course, target, dryrun):
               help=f"upload files to the {click.style('files', underline=True, italic=True)} subdirectory.")
 @click.option('--announcements', default=False, show_default=True,
               help=f"upload announcements to the {click.style('announcements', underline=True, italic=True)} subdirectory.")
+@click.option('--rubrics/--no-rubrics', default=False, show_default=True,
+              help=f"upload rubrics from the {click.style('rubrics', underline=True, italic=True)} subdirectory, and "
+                   f"attach them as in {click.style('ASSIGNMENT_RUBRICS.md', underline=True, italic=True)}.")
 @click.option('--all/--no-all', default=False, show_default=True,
               help="upload all content to corresponding directories")
 @click.option("--source", default='.', show_default=True, help="upload content parent directory.")
 @click.option("--force/--no-force", default=False, show_default=True, help="overwrite existing content")
-def upload_course_content(course_name, dryrun, modules, discussions, assignments, pages, files, announcements, all,
+def upload_course_content(course_name, dryrun, modules, discussions, assignments, pages, files, announcements, rubrics, all,
                           source, force):
     """upload course content from local files"""
     canvas = get_canvas_object()
@@ -456,9 +499,9 @@ def upload_course_content(course_name, dryrun, modules, discussions, assignments
     map_course_resource_records(course)
 
     if all:
-        modules = discussions = assignments = pages = files = announcements = True
+        modules = discussions = assignments = pages = files = announcements = rubrics = True
 
-    if not (modules or discussions or assignments or pages or files or announcements):
+    if not (modules or discussions or assignments or pages or files or announcements or rubrics):
         error("nothing selected to upload")
         exit(1)
 
@@ -474,3 +517,6 @@ def upload_course_content(course_name, dryrun, modules, discussions, assignments
         upload_announcements(course, os.path.join(source, 'announcements'), dryrun)
     if modules:
         upload_modules(course, os.path.join(source, 'modules'), dryrun)
+    if rubrics:
+        # after everything that can create an assignment
+        upload_rubrics(course, source, dryrun, force)
