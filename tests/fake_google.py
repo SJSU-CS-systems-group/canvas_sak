@@ -101,7 +101,9 @@ class FakeGoogle:
         del self.calendars[id]
 
     def my_groups(self, body, params):
-        assert self.email in params["query"]
+        # the documentation says that it needs a label too, but this is the only one that Google takes
+        if params["query"] != f"member_key_id == '{self.email}'":
+            return self.response(400, {"error": {"code": 400, "message": "Request contains an invalid argument."}})
         return {"memberships": [{"group": name, "groupKey": group["groupKey"]} for name, group in self.groups.items()]}
 
     def get_group(self, body, params, id):
@@ -139,7 +141,8 @@ class FakeGoogle:
         for name, group in self.groups.items():
             if group["groupKey"]["id"] == address:
                 return {"name": name}
-        return self.response(404, {"error": {"code": 404, "message": "no such group"}})
+        # Google doesn't say which of the two it is
+        return self.response(403, {"error": {"code": 403, "message": f"Permission denied for resource {address} (or it may not exist)."}})
 
     def gmail_profile(self, body, params):
         return {"emailAddress": self.email, "messagesTotal": 3}

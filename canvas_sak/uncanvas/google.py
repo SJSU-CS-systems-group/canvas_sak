@@ -199,8 +199,14 @@ class Google:
         """Return the id that Google has for the school. only the groups that the user is in tell it"""
         if google_config().get("customer"):
             return "customers/" + google_config()["customer"].removeprefix("customers/")
-        found = self.call("GET", f"{IDENTITY}/groups/-/memberships:searchDirectGroups", pageSize=1000,
-                          query=f"member_key_id == '{self.email}' && '{GROUP_LABEL}' in labels").get("memberships", [])
+        try:
+            # the documentation says that the query needs a label too, but Google doesn't take it with one
+            found = self.call("GET", f"{IDENTITY}/groups/-/memberships:searchDirectGroups", pageSize=1000,
+                              query=f"member_key_id == '{self.email}'").get("memberships", [])
+        except GoogleError as e:
+            if not e.disabled:  # that says enough
+                e.args = (f"looking up the id of your school: {e}",)
+            raise
         school = self.email.partition("@")[2].lower()
 
         def distance(membership):
@@ -208,7 +214,7 @@ class Google:
             domain = membership.get("groupKey", {}).get("id", "").partition("@")[2].lower()
             return 0 if domain == school else 1 if domain.endswith("." + school) or school.endswith("." + domain) else 2
 
-        for membership in sorted(found, key=distance)[:50]:
+        for membership in sorted((m for m in found if distance(m) < 2), key=distance)[:50]:
             try:
                 parent = self.call("GET", f"{IDENTITY}/{membership['group']}", result="parent")
             except GoogleError:
@@ -256,8 +262,9 @@ class Google:
             try:
                 self.find_group(address)
             except GoogleError as e:
-                # any other error doesn't say that it is gone
-                return {} if e.status == 404 else None
+                # Google answers 403 for a group that isn't there. it isn't one that the user may not see, because they
+                # could delete it. any other error doesn't say that it is gone
+                return {} if e.status in (403, 404) else None
 
         operation = self.call("DELETE", f"{IDENTITY}/{name or self.find_group(address)}")
         self.finish(operation, f"deleting the group {address}", is_gone)
