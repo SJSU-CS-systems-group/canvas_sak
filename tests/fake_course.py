@@ -2,6 +2,7 @@
 
 import itertools
 import os
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -81,6 +82,13 @@ class FakeCourse:
                 item.content_id = id
         return True, {"id": id, "url": file.url}
 
+    def lose_file(self):
+        """a file that is gone, although something still refers to it"""
+        self.files.pop(0)
+
+    def clear_modules(self):
+        self.modules.clear()
+
     def get_folders(self):
         def folder(name):
             return Item(display_name=name, get_files=lambda: [f for f in self.files if f.folder == name])
@@ -107,13 +115,19 @@ class FakeCourse:
     get_quizzes = get_rubrics = get_pages
 
 
+@contextmanager
+def new_process():
+    """The commands remember what is in the course"""
+    with patch.dict(core.rr4name, clear=True), patch.dict(core.rr4id, clear=True), \
+            patch.dict(core.rr4url, clear=True), patch.dict(core.course_modules, clear=True):
+        yield
+
+
 def run(command, course, *args):
     """Run a command on a course, as a new process would"""
     path = command.callback.__module__
     with patch(f"{path}.get_canvas_object"), patch(f"{path}.get_course", return_value=course), \
-            patch(f"{path}.get_courses", return_value=[course]), \
-            patch.dict(core.rr4name, clear=True), patch.dict(core.rr4id, clear=True), \
-            patch.dict(core.rr4url, clear=True), patch.dict(core.course_modules, clear=True):
+            patch(f"{path}.get_courses", return_value=[course]), new_process():
         result = CliRunner().invoke(command, ["C", *args])
     assert result.exception is None or isinstance(result.exception, SystemExit), result.exception
     return result

@@ -29,6 +29,8 @@ task-oriented recipes for people who already know what they want.
 - [reuse a course from a previous semester](how-to/reuse-a-course.md)
 - [view and change quiz settings](how-to/update-quiz.md)
 - [exclude files from processing](how-to/ignore-files.md)
+- [put a course on github pages](how-to/course-on-github.md) — `uncanvas-sak`, for a course
+  without canvas. it is not finished
 
 ## explanation
 

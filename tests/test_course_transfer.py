@@ -7,16 +7,23 @@ import pytest
 from canvas_sak.commands.download_canvas_course import download_course_content
 from canvas_sak.commands.upload_canvas_course import upload_course_content
 from tests.fake_course import HOST, FakeCourse, Item, run, snapshot, write_files
+from tests.local_course import LocalCourse
+
+
+@pytest.fixture(params=["canvas", "uncanvas"])
+def make_course(request, tmp_path):
+    """every test is run for both: the commands can't tell the difference"""
+    return FakeCourse if request.param == "canvas" else lambda id: LocalCourse(id, tmp_path / f"course{id}")
 
 
 @pytest.fixture
-def old():
-    return FakeCourse(1)
+def old(make_course):
+    return make_course(1)
 
 
 @pytest.fixture
-def new():
-    return FakeCourse(9)
+def new(make_course):
+    return make_course(9)
 
 
 @pytest.fixture
@@ -186,7 +193,7 @@ class TestFiles:
         assert "would upload" in result.output
 
     def test_file_that_is_not_in_the_course(self, files, content):
-        files.files.pop(0)
+        files.lose_file()
         result = download(files, content, *ASSIGNMENTS, "--files", "true")
         text = (content / "assignments/Lab.md").read_text()
         assert f"{HOST}/courses/1/files/" in text and "../files/course_files/spec_1.pdf" in text
@@ -247,7 +254,7 @@ class TestFileNames:
         ids = self.add(old, tmp_path, "spec 1.pdf")
         self.refer(old, *ids.values())
         download(old, content, "--all")
-        old.modules.clear()
+        old.clear_modules()
         before = snapshot(old.files)
         result = upload(old, content, "--all", "--force")
         assert result.exit_code == 0

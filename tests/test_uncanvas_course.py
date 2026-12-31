@@ -1,0 +1,235 @@
+"""Tests for courses that are kept as files, with the commands that work on them"""
+
+import os
+
+import pytest
+
+from canvas_sak.commands.announcement import post
+from canvas_sak.commands.list_due_dates import list_due_dates
+from canvas_sak.commands.rubrics import rubrics
+from canvas_sak.commands.set_course_image import set_course_image
+from canvas_sak.commands.set_due_dates import set_due_dates
+from canvas_sak.commands.settings_navigation import list_navigation, update_navigation
+from canvas_sak.commands.update_assignment import update_assignment
+from canvas_sak.commands.update_assignment_groups import update_assignment_groups
+from canvas_sak.commands.upload_canvas_course import upload_course_content
+from canvas_sak.commands.validate_course_setup import validate_course_setup
+from canvas_sak.uncanvas.course import CourseError
+from tests.fake_course import run, write_files
+from tests.local_course import LocalCourse
+
+
+@pytest.fixture
+def course(tmp_path):
+    return LocalCourse(7, tmp_path / "course", sections=["Section A", "Section B"])
+
+
+def files(course):
+    """{path: content} of everything in the course"""
+    return {os.path.relpath(os.path.join(parent, name), course.directory): open(os.path.join(parent, name), "rb").read()
+            for parent, _, names in os.walk(course.directory) for name in names}
+
+
+def everything(course):
+    return [thing.values() for things in (
+        course.get_assignments(), course.get_pages(), course.get_discussion_topics(), course.get_modules(),
+        course.get_discussion_topics(only_announcements=True), course.get_quizzes(), course.get_rubrics(),
+        course.get_assignment_groups()) for thing in things] + [(f.id, f.path) for f in course.get_files()]
+
+
+@pytest.mark.parametrize("body", ["<p>a</p>", "", "\n", "a\r\nb\n\n", "---\nid: 5\n---\n", "é\u2028\t𝒳", "a: b\n---\nc"])
+def test_text_stays_as_it_is(course, body):
+    page = course.create_page({"title": "Week 1: Intro", "body": body})
+    assert course.reopen().get_page(page.url).body == body
+
+
+def test_everything_is_there_for_the_next_command(course, tmp_path):
+    source = tmp_path / "x"
+    source.write_text("x")
+    file = course.upload(str(source), "a b", "ü #1.txt")[1]
+    assignment = course.create_assignment({"name": "Lab: 1/2 \"x\"", "points_possible": 10, "published": "true",
+                                           "due_at": "2026-02-01T23:59:00-08:00", "submission_types": ["online_upload"]})
+    course.create_page({"title": "Yes", "publish_at": "2026-02-01T23:59:00-08:00"})
+    course.create_quiz({"title": "2026-01-01"})
+    course.create_discussion_topic(title="no", message="m", assignment={"points_possible": 3})
+    course.create_discussion_topic(title="News", message="m", is_announcement=True)
+    module = course.create_module({"name": "Week 1", "published": True})
+    module.create_module_item({"title": "t", "type": "File", "indent": 1.0, "content_id": file["id"]})
+    module.create_module_item({"title": "u", "type": "ExternalUrl", "indent": 0, "external_url": "https://x.test"})
+    rubric = course.create_rubric({"title": "R", "criteria": {"0": {"description": "c", "points": 2.0, "long_description": "",
+                                   "ratings": {"0": {"description": "r", "points": 2.0, "long_description": "l"}}}}})["rubric"]
+    course.create_rubric_association({"rubric_id": rubric.id, "association_id": assignment.id, "use_for_grading": True})
+    again = course.reopen()
+    assert everything(again) == everything(course)
+    assert again.get_assignments()[0].due_at == "2026-02-02T07:59:00Z"
+    assert again.get_assignments()[0].published is True and again.get_pages()[0].published is False
+    assert again.get_discussion_topics()[0].assignment_id == again.get_assignments()[1].id
+    # nothing is used twice
+    ids = [thing["id"] if isinstance(thing, dict) else thing[0] for thing in everything(again)]
+    ids += [item.id for item in again.get_modules()[0].items]
+    assert len(set(ids)) == len(ids) and max(ids) < again.settings["next_id"]
+
+
+class TestMadeByHand:
+    """somebody can edit the files on GitHub too"""
+
+    def test_file_without_settings(self, course):
+        write_files(course.directory, {"pages/hello.html": "<p>hi</p>", "assignments/lab.html": "---\nname: Lab\n---\nx"})
+        before = files(course)
+        again = course.reopen()
+        page, = again.get_pages()
+        assert (page.title, page.url, page.body, page.published) == ("hello", "hello", "<p>hi</p>", False)
+        assert again.get_assignments()[0].id != page.id
+        # looking doesn't change anything
+        assert files(course) == before
+        # but the ids have to stay once something can refer to them
+        module = again.create_module({"name": "Week 1"})
+        module.create_module_item({"title": "Lab", "type": "Assignment", "indent": 0, "content_id": again.get_assignments()[0].id})
+        last = course.reopen()
+        assert last.get_modules()[0].items[0].target().name == "Lab" and last.get_page("hello").id == page.id
+
+    def test_ids_are_not_used_twice(self, course):
+        """whatever the next change is, everything keeps the id that something could refer to"""
+        def ids(course):
+            things = [*course.get_pages(), *course.get_assignments(), *course.get_modules(), *course.get_files(),
+                      *course.get_rubrics(), *(item for module in course.get_modules() for item in module.items)]
+            return {getattr(thing, "path", None) or getattr(thing, "title", None) or thing.name: thing.id for thing in things}
+
+        lab = course.create_assignment({"name": "Lab"})
+        write_files(course.directory, {
+            "pages/a.html": "a", "files/x.txt": "x", "modules.yml": "- name: M\n  items:\n  - title: I\n",
+            "rubrics.yml": "- title: R\n"})
+        again = course.reopen()
+        before = ids(again)
+        again.get_assignment(lab.id).create_override({"course_section_id": again.get_sections()[0].id, "due_at": "2026-02-01"})
+        last = course.reopen()
+        assert ids(last) == before and len(set(before.values())) == len(before) == 6
+        override = last.get_assignment(lab.id).overrides[0]["id"]
+        assert last.create_page({"title": "new"}).id > max(override, *before.values()) and override not in before.values()
+
+    @pytest.mark.parametrize("date, utc", [
+        ("2026-02-01T10:00", "2026-02-01T18:00:00Z"), ("2026-07-01 10:00:00", "2026-07-01T17:00:00Z"),
+        ("2026-02-01", "2026-02-01T08:00:00Z"), ("2026-02-01T10:00:00-05:00", "2026-02-01T15:00:00Z"), ("", None)])
+    def test_dates(self, course, date, utc):
+        write_files(course.directory, {"pages/a.html": f"---\npublish_at: {date}\n---\n"})
+        assert course.reopen().get_pages()[0].publish_at == utc
+
+    @pytest.mark.parametrize("path, content, message", [
+        ("pages/a.html", "---\npublish_at: soon\n---\n", "publish_at is not a date: soon"),
+        ("pages/a.html", "---\na: [\n---\n", "pages/a.html is not usable"),
+        ("pages/a.html", "---\njust text\n---\n", "pages/a.html is not usable"),
+        ("course.yml", "name: x\n", "id, next_id is missing"), ("course.yml", "", "id, name, next_id is missing")])
+    def test_mistakes(self, course, path, content, message):
+        write_files(course.directory, {path: content})
+        with pytest.raises(CourseError, match=message):
+            course.reopen().get_pages()
+
+    def test_what_is_not_known_is_kept(self, course):
+        write_files(course.directory, {"pages/a.html": "---\nid: 5\ntitle: a\nowner: me\n---\nx"})
+        course.reopen().get_page("a").edit(wiki_page={"title": "b"})
+        assert "owner: me" in files(course)["pages/a.html"].decode()
+
+    def test_files(self, course):
+        write_files(course.directory, {"files/a/b.txt": "b"})
+        file, = course.reopen().get_files()
+        assert (str(file), file.folder) == ("b.txt", "course files/a")
+        assert [str(folder) for folder in course.reopen().get_folders()] == ["course files", "course files/a"]
+
+
+class TestPages:
+    def test_names(self, course):
+        titles = {"Week 1: Intro": "week-1-intro", "week 1 intro": "week-1-intro-2", "a/b? <c>": "ab-c", "???": "page",
+                  "../x": "x", "Über uns": "über-uns"}
+        assert [course.create_page({"title": title}).url for title in titles] == list(titles.values())
+
+    def test_one_front_page(self, course):
+        first, second = (course.create_page({"title": title, "front_page": "true"}) for title in ("a", "b"))
+        assert [page.front_page for page in course.reopen().get_pages()] == [False, True]
+        first.edit(wiki_page={"front_page": True})
+        assert [page.front_page for page in course.reopen().get_pages()] == [True, False]
+
+    def test_unpublishing_ends_the_schedule(self, course):
+        page = course.create_page({"title": "a", "publish_at": "2020-01-01T00:00:00Z"})
+        page.edit(wiki_page={"title": "a", "body": "x"})
+        assert page.publish_at
+        page.edit(wiki_page={"published": "false"})
+        assert page.publish_at is None and page.published is False
+
+
+@pytest.mark.parametrize("folder, name", [("..", "x"), ("a/../..", "x"), ("", ".."), (".git", "x"), ("", "a/../../x")])
+def test_files_stay_in_the_course(course, tmp_path, folder, name):
+    (tmp_path / "x").write_text("x")
+    with pytest.raises(CourseError):
+        course.upload(str(tmp_path / "x"), folder, name)
+
+
+class TestCommands:
+    def test_due_dates(self, course, tmp_path):
+        course.create_assignment({"name": "Lab 1"})
+        dates = tmp_path / "dates"
+        dates.write_text("Lab 1\tavailable=2026-02-01-09:00,due=2026-02-08-23:59\n"
+                         "Lab 1 [Section B]\tdue=2026-02-09-23:59\nLab 1 [Nope]\tdue=2026-02-09-23:59\n")
+        before = files(course)
+        run(set_due_dates, course, str(dates))
+        assert files(course) == before
+        for _ in range(2):  # the second time it changes the override
+            result = run(set_due_dates, course, str(dates), "--no-dryrun")
+            assert "section not found: Nope" in result.output
+            assert run(list_due_dates, course.reopen()).output == dates.read_text().rpartition("Lab 1 [Nope]")[0]
+        assert "updating override" in result.output
+
+    def test_update_assignment(self, course):
+        assert run(update_assignment, course, "Essay", "--create", "--points", "5", "--peer-reviews").exit_code == 0
+        result = run(update_assignment, course, "Essay", "--published", "--submission-types", "online_url,on_paper")
+        assert result.exit_code == 0 and "Points Possible: 5.0" in result.output and "Assignment Group: Labs" in result.output
+        essay, = course.reopen().get_assignments()
+        assert essay.published and essay.submission_types == ["online_url", "on_paper"]
+        assert "no peer reviews" in run(update_assignment, course, "Essay", "--peer-reviews").output
+
+    def test_assignment_groups(self, course, tmp_path):
+        for name in "Lab 1", "Quiz 1":
+            course.create_assignment({"name": name})
+        groups = tmp_path / "groups"
+        groups.write_text("Labs: 60%\nLab 1\n\nQuizzes: 40%\nQuiz 1\n\n")
+        assert run(update_assignment_groups, course, str(groups), "--no-dryrun").exit_code == 0
+        assert run(update_assignment_groups, course.reopen()).output == f"found Course 7\n{groups.read_text()}"
+
+    def test_navigation(self, course):
+        assert run(update_navigation, course, "modules", "Assign", "--no-dryrun").exit_code == 0
+        output = run(list_navigation, course.reopen()).output
+        assert output.endswith("visible:\n    Home\n    Modules\n    Assignments\nhidden:\n    Announcements\n    Pages\n")
+
+    def test_rubrics(self, course, tmp_path):
+        course.create_assignment({"name": "Lab 1"})
+        text = "Lab Rubric (10 pts)\n* Works (10 pts): all\n  of it\n  - Full (10 pts)\n  - None (0 pts): 0 < 1 & \"x\"\n"
+        rubric, associations = tmp_path / "rubric", tmp_path / "associations"
+        rubric.write_text(text)
+        associations.write_text("Lab Rubric (10 pts)\n  - Lab 1\n")
+        assert run(rubrics, course, "Lab Rubric", "--update-with", str(rubric), "--no-dryrun").exit_code == 0
+        assert run(rubrics, course, "--update-with", str(associations), "--no-dryrun").exit_code == 0
+        assert run(rubrics, course.reopen(), "Lab Rubric").output == text
+        assert associations.read_text() in run(rubrics, course.reopen()).output
+
+    def test_image(self, course, tmp_path):
+        (tmp_path / "banner.png").write_text("png")
+        run(set_course_image, course, str(tmp_path / "banner.png"))
+        again = course.reopen()
+        assert again.get_file(again.image).display_name == "banner.png"
+        run(set_course_image, course, "https://x.test/a.png")
+        assert course.reopen().image == "https://x.test/a.png"
+        run(set_course_image, course, "--remove")
+        assert course.reopen().image is None
+
+    def test_announcement(self, course):
+        run(post, course, "--subject", "No class", "--message", "see https://x.test/a")
+        topic, = course.reopen().get_discussion_topics(only_announcements=True)
+        assert topic.title == "No class" and 'href="https://x.test/a"' in topic.message and topic.posted_at
+
+    def test_validate(self, course, tmp_path):
+        write_files(tmp_path / "content", {
+            "pages/a.md": "title: A\npublished: true\n\n[b](b) [gone](/courses/7/assignments/1)\n",
+            "assignments/l.md": "title: Lab\npublished: true\n\nx\n", "modules": "# Week 1\n  * A; Page\n  * B; Page\n"})
+        assert run(upload_course_content, course, "--all", "--no-dryrun", "--source", str(tmp_path / "content")).exit_code == 0
+        output = run(validate_course_setup, course.reopen(), "--no-external-links").output
+        assert '"Lab" - missing due date' in output and "/courses/7/assignments/1 - not found" in output
+        assert 'references unpublished Page: "B"' in output

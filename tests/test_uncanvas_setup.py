@@ -13,7 +13,7 @@ import pytest
 from click.testing import CliRunner
 
 from canvas_sak import core, host
-from canvas_sak.uncanvas import google, oauth_client, setup
+from canvas_sak.uncanvas import google, oauth_client, repo, setup
 from canvas_sak.uncanvas_sak import Uncanvas
 from tests.fake_google import FakeGoogle
 
@@ -36,6 +36,8 @@ def config(tmp_path, monkeypatch):
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     pages = []
     monkeypatch.setattr(click, "launch", pages.append)
+    monkeypatch.setattr(repo, "call", lambda method, path: {"login": "prof"})
+    monkeypatch.setattr(repo, "token_scopes", lambda: ["repo", "workflow"])
     host.use_host(Uncanvas())
     yield SimpleNamespace(ini=ini, client=client, token=tmp_path / "token.json", dir=tmp_path, pages=pages)
     host.use_host(None)
@@ -491,10 +493,24 @@ def test_section_that_was_added_twice(logins, config):
     assert not logins.attempts
 
 
-def test_the_other_commands_say_that_they_do_not_work_yet(config):
-    result = run("todo")
-    assert result.exit_code == 2
-    assert "uncanvas-sak can't do this yet" in result.output
+@pytest.mark.parametrize("scopes, missing", [(["repo"], "workflow"), (["workflow"], "repo"), ([], "repo,workflow"), (None, None)])
+def test_github(logins, monkeypatch, scopes, missing):
+    """the courses are there. a token that doesn't tell what it can do might work"""
+    monkeypatch.setattr(repo, "token_scopes", lambda: scopes)
+    result = run()
+    assert "logged in to GitHub as prof" in result.output
+    if missing:
+        assert result.exit_code == 2 and f"gh auth refresh -h github.com -s {missing}\n" in result.output and not logins.attempts
+    else:
+        assert result.exit_code == 0
+
+
+def test_github_does_not_work(logins, monkeypatch):
+    def call(*args):
+        raise repo.GitHubError("Bad credentials", 401)
+    monkeypatch.setattr(repo, "call", call)
+    result = run()
+    assert result.exit_code == 2 and "Bad credentials" in result.output and not logins.attempts
 
 
 def test_saved_login(config):

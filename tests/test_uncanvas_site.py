@@ -1,0 +1,285 @@
+"""Tests for the web site of a course. everything on it is public"""
+
+import datetime
+import posixpath
+import re
+from urllib.parse import unquote, urljoin, urlparse
+
+import pytest
+from bs4 import BeautifulSoup
+
+from canvas_sak.uncanvas.site import MARKER, build_site
+from tests.fake_course import write_files
+from tests.local_course import LocalCourse
+
+NOW = datetime.datetime(2026, 3, 1, 12, tzinfo=datetime.timezone.utc)
+PAST, FUTURE = "2026-02-01T18:00:00Z", "2026-04-01T17:00:00Z"
+ID = 7
+
+
+@pytest.fixture
+def course(tmp_path):
+    return LocalCourse(ID, tmp_path / "course", sections=["Section A", "Section B"])
+
+
+@pytest.fixture
+def build(course, tmp_path):
+    def build(now=NOW):
+        """Return {path: text}, after checking that every link goes somewhere"""
+        out = tmp_path / "site"
+        build.messages = build_site(course.reopen(), str(out), now)
+        site = {p.relative_to(out).as_posix(): p.read_bytes() for p in out.rglob("*") if p.is_file() and p.name != MARKER}
+        for path, content in site.items():
+            if path.endswith(".html") and path != "404.html":
+                soup = BeautifulSoup(content, "html.parser")
+                for tag in soup.find_all(["a", "img", "link"]):
+                    url = urlparse(urljoin(f"https://site.test/{path}", tag.get("href") or tag.get("src")))
+                    if url.netloc == "site.test":
+                        target = unquote(url.path)[1:]
+                        assert target in site, f"{path} has a link to {target}"
+                        if url.fragment:
+                            assert f'id="{url.fragment}"' in site[target].decode()
+        return {path: content.decode(errors="replace") for path, content in site.items()}
+    return build
+
+
+def add_file(course, tmp_path, name="a.pdf", content="pdf"):
+    (tmp_path / "source").write_text(content)
+    folder, _, base = name.rpartition("/")
+    return course.upload(str(tmp_path / "source"), folder, base)[1]["id"]
+
+
+def add_module(course, *targets, **settings):
+    module = course.create_module({"name": f"Week {len(course.modules) + 1}", **settings})
+    for target in targets:
+        kind = type(target).__name__
+        item = {"title": f"item {target.id}", "type": kind, "indent": 0}
+        module.create_module_item({**item, "page_url": target.url} if kind == "Page" else {**item, "content_id": target.id})
+    return module
+
+
+class TestWhatIsNotShown:
+    """SECRET must not be anywhere, and a title that says SECRET neither"""
+
+    def check(self, site):
+        assert not [path for path, text in site.items() if "SECRET" in text or "SECRET" in path.upper()]
+
+    @pytest.mark.parametrize("settings", [{"published": False}, {"published": True, "publish_at": FUTURE},
+                                          {"published": False, "publish_at": FUTURE}])
+    def test_pages(self, course, build, settings):
+        secret = course.create_page({"title": "SECRET", "body": "SECRET", "front_page": True, **settings})
+        course.create_page({"title": "a", "published": True, "body": f'<a href="{secret.url}">answers</a>'})
+        site = build()
+        page = site["pages/a.html"]
+        assert "answers" in page and "not available" in page
+        self.check({path: text.replace("secret", "") for path, text in site.items()})
+
+    def test_scheduled_page_appears(self, course, build):
+        course.create_page({"title": "a", "published": False, "publish_at": FUTURE, "body": "x"})
+        assert "pages/a.html" not in build()
+        assert "pages/a.html" in build(datetime.datetime(2026, 4, 1, 17, tzinfo=datetime.timezone.utc))
+
+    def test_assignments(self, course, build):
+        course.create_assignment({"name": "SECRET", "description": "SECRET"})
+        # the students can see that there is one, and when
+        course.create_assignment({"name": "Lab", "published": True, "unlock_at": FUTURE, "description": "SECRET"})
+        site = build()
+        self.check(site)
+        lab, = (text for path, text in site.items() if path.startswith("assignments/"))
+        assert "Lab" in lab and "Apr 1, 2026, 10:00 AM" in lab
+
+    def test_assignment_that_a_section_can_see_already(self, course, build):
+        lab = course.create_assignment({"name": "Lab", "published": True, "unlock_at": FUTURE, "description": "do it"})
+        lab.create_override({"course_section_id": course.get_sections()[0].id, "unlock_at": PAST})
+        assert any("do it" in text for text in build().values())
+
+    def test_announcements(self, course, build):
+        course.create_discussion_topic(title="SECRET", message="SECRET", is_announcement=True, delayed_post_at=FUTURE)
+        course.create_discussion_topic(title="hello", message="x", is_announcement=True, delayed_post_at=PAST)
+        site = build()
+        self.check(site)
+        assert "hello" in site["announcements.html"]
+
+    @pytest.mark.parametrize("settings", [{"unlock_at": FUTURE}, {"published": False}])
+    def test_modules(self, course, build, settings):
+        """canvas locks what is only in modules that are locked"""
+        page = course.create_page({"title": "a", "published": True, "body": "SECRET"})
+        lab = course.create_assignment({"name": "Lab", "published": True, "description": "SECRET"})
+        both = course.create_page({"title": "both", "published": True, "body": "for everybody"})
+        add_module(course, page, lab, both, published=True).edit(settings)
+        add_module(course, both, published=True)
+        site = build()
+        self.check(site)
+        assert "pages/a.html" not in site and "for everybody" in site["pages/both.html"]
+        assert ("Week 1" in site["modules.html"]) == ("unlock_at" in settings)
+
+    def test_files(self, course, build, tmp_path):
+        """in canvas only the students of the course can look around in the files"""
+        shown = add_file(course, tmp_path, "shown 1.pdf", "for students")
+        hidden = add_file(course, tmp_path, "key.pdf", "SECRET")
+        in_module = add_file(course, tmp_path, "in module.pdf", "module")
+        add_file(course, tmp_path, "answers.pdf", "SECRET")
+        course.create_page({"title": "a", "published": True, "body": f'<a href="/courses/{ID}/files/{shown}?wrap=1">x</a>'})
+        course.create_page({"title": "b", "body": f'<a href="/courses/{ID}/files/{hidden}">x</a>'})
+        add_module(course, course.get_file(in_module))
+        locked = add_module(course, course.get_file(hidden))
+        locked.edit({"unlock_at": FUTURE})
+        site = build()
+        self.check(site)
+        assert site["files/shown 1.pdf"] == "for students" and site["files/in module.pdf"] == "module"
+        assert "key.pdf" not in " ".join(site) and "answers.pdf" in " ".join(build.messages)
+
+    def test_what_is_not_there_yet(self, course, build):
+        """quizzes and discussions come later"""
+        quiz = course.create_quiz({"title": "SECRET", "description": "SECRET", "published": True})
+        topic = course.create_discussion_topic(title="SECRET", message="SECRET")
+        add_module(course, quiz, topic)
+        site = build()
+        self.check(site)
+        assert f"item {quiz.id}" not in site["modules.html"]
+
+    def test_comments(self, course, build):
+        """canvas removes them, so they can have something that is not for the students"""
+        course.create_page({"title": "a", "published": True, "body": "<p>x<!-- SECRET --></p><!-- SECRET\n -->"})
+        site = build()
+        self.check(site)
+        assert "<p>x</p>" in site["pages/a.html"]
+
+    def test_prerequisites(self, course, build):
+        """a web site doesn't know what a student has done, so the instructor has to know"""
+        first = add_module(course)
+        course.create_module({"name": "Second", "published": True, "prerequisite_module_ids": [first.id]})
+        course.create_module({"name": "Third", "published": True, "require_sequential_progress": True})
+        assert "Second" in build()["modules.html"]
+        message, = (m for m in build.messages if "prerequisites" in m)
+        assert message.endswith("Second, Third")
+
+    def test_the_repo_is_not_in_the_site(self, course, build):
+        write_files(course.directory, {"notes.txt": "SECRET", ".github/workflows/site.yml": "SECRET", "pages/x.txt": "SECRET"})
+        self.check(build())
+
+
+class TestLinks:
+    @pytest.fixture
+    def link(self, course, build):
+        def link(url, kind="page"):
+            """Return where a link on a page or assignment goes, relative to the site. None if it isn't a link"""
+            body = f'<p><a href="{url}">text</a></p>'
+            if kind == "page":
+                path = course.create_page({"title": "from", "published": True, "body": body}).path
+            else:
+                path = course.create_assignment({"name": "from", "published": True, "description": body}).path
+            a = BeautifulSoup(build()[path], "html.parser").main.find("a", string="text")
+            if not a:
+                return None
+            return a["href"] if "://" in a["href"] else posixpath.normpath(
+                posixpath.join(posixpath.dirname(path), a["href"]))
+        return link
+
+    @pytest.fixture(autouse=True)
+    def content(self, course):
+        course.create_page({"title": "Study Guide", "published": True, "body": '<h2 id="part-2">Part 2</h2>'})
+        self.lab = course.create_assignment({"name": "Lab 1", "published": True})
+        self.module = add_module(course)
+
+    @pytest.mark.parametrize("url, kind", [("study-guide", "page"), ("Study-Guide", "page"), ("../pages/study-guide", "assignment"),
+                                           (f"/courses/{ID}/pages/study-guide", "page")])
+    def test_page(self, link, url, kind):
+        assert link(url, kind) == "pages/study-guide.html"
+
+    def test_others(self, link):
+        assert link(f"/courses/{ID}/assignments/{self.lab.id}") == self.lab.path
+        assert link(f"/courses/{ID}/pages/study-guide#part-2") == "pages/study-guide.html#part-2"
+        assert link(f"/courses/{ID}/modules/{self.module.id}") == f"modules.html#module-{self.module.id}"
+        assert link(f"/courses/{ID}/modules") == "modules.html" and link(f"/courses/{ID}") == "index.html"
+
+    @pytest.mark.parametrize("url", ["https://x.test/courses/7/pages/a?b=1&amp;c=2#d", "mailto:a@b.test", "#there"])
+    def test_what_stays(self, course, build, url):
+        body = f'<p id="there">1 &lt; 2 <a href="{url}">text</a><br>é</p>'
+        course.create_page({"title": "from", "published": True, "body": body})
+        assert body in build()["pages/from.html"]
+
+    @pytest.mark.parametrize("url", ["nope", "/courses/8/pages/study-guide", "/courses/7/files/99", "/login", "javascript:x()"])
+    def test_what_goes_nowhere(self, link, build, url):
+        assert link(url) is None
+        assert any("from" in message and url in message for message in build.messages)
+
+    def test_images(self, course, build, tmp_path):
+        id = add_file(course, tmp_path, "a b/ü#.png")
+        course.create_page({"title": "a", "published": True, "body": (
+            f'<img src="/courses/{ID}/files/{id}/preview" alt="shot"><img src="/courses/{ID}/files/99/preview" alt="gone">')})
+        site = build()
+        assert site["files/a b/ü#.png"] == "pdf"
+        assert re.findall('<img[^>]*>', site["pages/a.html"]) == ['<img alt="shot" src="../files/a%20b/%C3%BC%23.png"/>'] \
+            and "gone" in site["pages/a.html"]
+
+
+class TestContent:
+    def test_empty_course(self, build):
+        site = build()
+        assert set(site) == {"index.html", "modules.html", "assignments.html", "pages.html", "announcements.html",
+                             "404.html", "style.css"}
+        assert "Course 7" in site["index.html"]
+
+    def test_front_page(self, course, build):
+        course.create_page({"title": "Welcome", "published": True, "front_page": True, "body": "<p>hi there</p>"})
+        assert "hi there" in build()["index.html"]
+
+    def test_text_is_escaped(self, course, build):
+        name = '<script>"x"</script> & co'
+        course.create_page({"title": name, "published": True})
+        lab = course.create_assignment({"name": name, "published": True})
+        course.create_discussion_topic(title=name, message="x", is_announcement=True, delayed_post_at=PAST)
+        module = add_module(course, lab)
+        module.edit({"name": name})
+        module.create_module_item({"title": name, "type": "SubHeader", "indent": 0})
+        module.create_module_item({"title": name, "type": "ExternalUrl", "indent": 0, "external_url": 'https://x.test/"><script>'})
+        site = build()
+        assert not [path for path, text in site.items() if "<script" in text]
+        assert "&lt;script&gt;" in site["modules.html"]
+
+    def test_assignment(self, course, build):
+        course.create_assignment_group(name="Projects", group_weight=40)
+        lab = course.create_assignment({
+            "name": "Lab", "published": True, "points_possible": 12.5, "due_at": "2026-03-09T06:59:00Z",
+            "lock_at": "2026-03-11T06:59:00Z", "assignment_group_id": course.get_assignment_groups()[1].id})
+        lab.create_override({"course_section_id": course.get_sections()[1].id, "due_at": "2026-03-10T06:59:00Z"})
+        rubric = course.create_rubric({"title": "R", "criteria": {"0": {"description": "Works", "points": 5.0, "ratings": {
+            "0": {"description": "Full", "points": 5.0, "long_description": "all <of> it"}}}}})["rubric"]
+        course.create_rubric_association({"rubric_id": rubric.id, "association_id": lab.id})
+        site = build()
+        for text in site[lab.path], site["assignments.html"]:
+            assert "Mar 8, 2026, 11:59 PM" in text and "12.5 points" in text
+        assert "Section B" in site[lab.path] and "Mar 9, 2026, 11:59 PM" in site[lab.path]
+        assert "all &lt;of&gt; it" in site[lab.path]
+        assert "Projects" in site["assignments.html"] and "40%" in site["assignments.html"]
+
+    def test_hidden_navigation(self, course, build):
+        """what is linked is still there"""
+        page = course.create_page({"title": "a", "published": True})
+        add_module(course, page)
+        next(tab for tab in course.get_tabs() if tab.id == "pages").update(hidden=True)
+        site = build()
+        assert "pages.html" not in site and "pages/a.html" in site and ">Pages<" not in site["index.html"]
+
+    def test_image(self, course, build, tmp_path):
+        course.update({"image_id": add_file(course, tmp_path, "banner.png")})
+        site = build()
+        assert "files/banner.png" in site and "files/banner.png" in site["index.html"]
+
+
+class TestOutput:
+    def test_what_is_gone_is_removed(self, course, build):
+        page = course.create_page({"title": "a", "published": True})
+        assert "pages/a.html" in build()
+        page.edit({"published": False})
+        assert "pages/a.html" not in build()
+
+    def test_other_directories_are_not_touched(self, course, tmp_path):
+        write_files(tmp_path / "site", {"thesis.txt": "mine"})
+        with pytest.raises(Exception, match="not a site"):
+            build_site(course, str(tmp_path / "site"), NOW)
+        assert (tmp_path / "site" / "thesis.txt").read_text() == "mine"
+
+    def test_same_input_same_output(self, build):
+        assert build() == build()
