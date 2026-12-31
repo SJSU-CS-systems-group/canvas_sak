@@ -309,6 +309,18 @@ class TestAvailabilityDate:
 
 
 class TestLinks:
+    @pytest.mark.parametrize("settings", [{}, {"unlock_at": FUTURE}])
+    def test_module_item_with_an_address_on_the_web_site(self, course, build, tmp_path, settings):
+        add_file(course, tmp_path, "a b.txt", "hello")
+        course.create_page({"title": "hidden", "body": "x"})
+        module = add_module(course, **settings)
+        for url in f"{course.site}/files/a%20b.txt", f"{course.site}/pages/hidden.html", "https://x.test/?a=1&b=2":
+            module.create_module_item({"title": url, "type": "ExternalUrl", "indent": 0, "external_url": url, "new_tab": True})
+        site = build()
+        links = [a["href"] for a in BeautifulSoup(site["modules.html"], "html.parser").find(id=f"module-{module.id}").find_all("a")]
+        assert links == ([] if settings else ["files/a%20b.txt", "https://x.test/?a=1&b=2"])
+        assert ("files/a b.txt" in site) == (not settings)
+
     def test_address_on_the_web_site(self, course, build, tmp_path):
         """somebody copies it from the browser. that can be the only link to a file"""
         add_file(course, tmp_path, "week 1/a.txt", "hello")
@@ -464,10 +476,20 @@ class TestContent:
         site = build()
         assert "pages.html" not in site and "pages/a.html" in site and ">Pages<" not in site["index.html"]
 
-    def test_image(self, course, build, tmp_path):
-        course.update({"image_id": add_file(course, tmp_path, "banner.png")})
+    @pytest.mark.parametrize("as_url", [False, True])
+    def test_image(self, course, build, tmp_path, as_url):
+        id = add_file(course, tmp_path, "my banner.png")
+        course.update({"image_url": f"{course.site}/files/my%20banner.png"} if as_url else {"image_id": id})
         site = build()
-        assert "files/banner.png" in site and "files/banner.png" in site["index.html"]
+        assert "files/my banner.png" in site and 'src="files/my%20banner.png"' in site["index.html"]
+
+    def test_image_that_is_somewhere_else(self, course, build):
+        course.update({"image_url": "https://x.test/a?b=1&c=2"})
+        assert 'src="https://x.test/a?b=1&amp;c=2"' in build()["index.html"]
+
+    def test_image_that_is_not_there(self, course, build):
+        course.update({"image_id": 12345})
+        assert "banner" not in BeautifulSoup(build()["index.html"], "html.parser").main.decode()
 
 
 class TestOutput:

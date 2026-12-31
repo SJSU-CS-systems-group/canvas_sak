@@ -21,6 +21,7 @@ try:
     import fcntl
 except ImportError:  # windows
     fcntl = None
+    import msvcrt
 
 TOPIC = "uncanvas-course"
 COURSES = os.path.join(click.get_app_dir("uncanvas-sak"), "courses")
@@ -172,12 +173,14 @@ _locks = []
 
 def lock(directory):
     """Keep other uncanvas-saks away from a checkout until this one ends"""
-    if fcntl:
-        _locks.append(open(directory + ".lock", "w"))
-        try:
+    _locks.append(open(directory + ".lock", "w"))
+    try:
+        if fcntl:
             fcntl.flock(_locks[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            raise CourseError("another uncanvas-sak is working on this course. wait until it is done")
+        else:
+            msvcrt.locking(_locks[-1].fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        raise CourseError("another uncanvas-sak is working on this course. wait until it is done")
 
 
 def release_locks():

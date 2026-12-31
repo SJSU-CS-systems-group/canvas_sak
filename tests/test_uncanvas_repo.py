@@ -364,11 +364,26 @@ class TestSaving:
         code, output = uncanvas("list-courses")
         assert code == 0 and "school/cs-2 is a copy of another course" in output and "CS 2" not in output
 
-    def test_windows(self, github, uncanvas, course, content, tmp_path, monkeypatch):
-        """it doesn't have fcntl"""
-        monkeypatch.setattr(repo, "fcntl", None)
-        monkeypatch.setattr(repo, "COURSES", str(tmp_path / "another" / "computer"))
-        assert uncanvas(*content)[0] == 0
+    def test_two_commands_at_the_same_time_on_windows(self, tmp_path):
+        """it has msvcrt in place of fcntl"""
+        code = f"""if True:
+            import fcntl, subprocess, sys, types  # subprocess has its own way to know what windows is
+            def locking(fd, mode, count):
+                assert (mode, count) == ("LK_NBLCK", 1)
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            sys.modules.update(msvcrt=types.SimpleNamespace(locking=locking, LK_NBLCK="LK_NBLCK"), fcntl=None)
+            from canvas_sak.uncanvas import repo
+            repo.lock({str(tmp_path / "7")!r})
+            print("locked", flush=True)
+            input()"""
+        run = lambda: subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, text=True)
+        first = run()
+        assert first.stdout.readline() == "locked\n"
+        output, errors = run().communicate("\n", timeout=30)
+        assert not output and "another uncanvas-sak" in errors
+        first.communicate("\n", timeout=30)
+        assert run().communicate("\n", timeout=30)[0] == "locked\n"
 
     def test_a_broken_checkout_is_replaced(self, github, uncanvas, course, content, tmp_path):
         for checkout in (tmp_path / "checkouts").iterdir():

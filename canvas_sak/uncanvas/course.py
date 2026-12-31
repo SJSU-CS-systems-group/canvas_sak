@@ -609,8 +609,9 @@ class Course:
 
     def write(self, path, text):
         """Every change ends up here"""
-        while self.unsaved:
-            self.unsaved.pop()()
+        unsaved, self.unsaved = self.unsaved, []  # saving them ends up here too
+        for save in unsaved:
+            save()
         write_file(self._path(path), text)
         if path == "course.yml":
             self._saved_id = self.settings["next_id"]

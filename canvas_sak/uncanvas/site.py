@@ -331,8 +331,9 @@ class Site:
             if item.type.startswith("External"):
                 url = getattr(item, "external_url", None) or ""
                 if not closed and parse_url(url) and parse_url(url).scheme in ("http", "https"):
+                    url = self.resolve(url, _Source(item.title, source), f"/courses/{self.course.id}/modules")
                     new_tab = ' target="_blank" rel="noopener"' if item.new_tab else ""
-                    link = f'<a href="{escape(url)}"{new_tab}>{escape(item.title)}</a>'
+                    link = url and f'<a href="{escape(url)}"{new_tab}>{escape(item.title)}</a>'
             elif not target or not self.is_listed(target):
                 return ""  # as in canvas
             else:
@@ -414,9 +415,9 @@ class Site:
         image = self.course.image
         if not image:
             return ""
-        if not isinstance(image, str):
-            image = self.find(f"/files/{image}")[1]
-        return f'<img class="banner" src="{escape(image if "://" in image else quote(image))}" alt="">' if image else ""
+        base = f"/courses/{self.course.id}/"
+        url = self.resolve(image if isinstance(image, str) else f"{base}files/{image}", _Source("the image of the course", "index.html"), base)
+        return f'<img class="banner" src="{escape(url)}" alt="">' if url else ""
 
     def say_what_is_missing(self):
         course = self.course

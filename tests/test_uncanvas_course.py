@@ -162,6 +162,14 @@ class TestMadeByHand:
         assert next_id not in [thing.id for thing in things if "id:" not in files[thing.path]]
         assert again.create_page({"title": "new"}).id > next_id
 
+    def test_many_files_without_ids(self, course):
+        write_files(course.directory, {f"pages/p{number}.html": f"text {number}" for number in range(1200)})
+        again = course.reopen()
+        again.create_page({"title": "new"})
+        ids = [page.id for page in course.reopen().get_pages()]
+        assert len(set(ids)) == len(ids) == 1201 and max(ids) < read_yaml(files(course)["course.yml"].decode(), "")["next_id"]
+        assert b"text 7" in files(course)["pages/p7.html"] and b"id: " in files(course)["pages/p7.html"]
+
     def test_copied_file(self, course):
         page = course.create_page({"title": "a"})
         with open(os.path.join(course.directory, page.path)) as fd:
