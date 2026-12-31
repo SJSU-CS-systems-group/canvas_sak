@@ -248,6 +248,11 @@ def fetch_rubrics(course):
                'assignments': [names.get(id, f"Assignment ID {id}") for id in ids]}
 
 
+@host_call
+def update_rubric(course, rubric_id, body):
+    course._requester.request('PUT', f'courses/{course.id}/rubrics/{rubric_id}', _kwargs=combine_kwargs(rubric=body))
+
+
 def save_rubric(course, spec, rubric_id, dryrun):
     """Update a rubric with a parsed definition, or create it if rubric_id is None.
 
@@ -263,8 +268,7 @@ def save_rubric(course, spec, rubric_id, dryrun):
         if rubric_id is None:
             rubric_id = course.create_rubric(rubric=body)['rubric'].id
         else:
-            course._requester.request('PUT', f'courses/{course.id}/rubrics/{rubric_id}',
-                                      _kwargs=combine_kwargs(rubric=body))
+            update_rubric(course, rubric_id, body)
     except Exception as e:
         warn(f"failed to {action} {description}: {e}")
         return None

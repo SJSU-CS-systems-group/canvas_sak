@@ -60,6 +60,13 @@ def format_todo_item(item):
     return parts
 
 
+@host_call
+def ignore_todo_item(item):
+    """Permanently remove an item from the todo list"""
+    requests.delete(item.ignore_permanently,
+                    headers={"Authorization": f"Bearer {core.access_token}"})
+
+
 @canvas_sak.command()
 @click.option("--remove", type=click.File("r"), default=None,
               help="file with todo items to permanently ignore (same tab-separated format as output)")
@@ -116,8 +123,7 @@ def todo(remove, dryrun, upcoming, recent_past):
                 if dryrun:
                     info(f"would remove: {joined}")
                 else:
-                    requests.delete(item.ignore_permanently,
-                                    headers={"Authorization": f"Bearer {core.access_token}"})
+                    ignore_todo_item(item)
                     info(f"removed: {joined}")
                 removed += 1
         info(f"{removed} item(s) {'would be ' if dryrun else ''}removed")

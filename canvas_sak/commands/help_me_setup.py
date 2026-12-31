@@ -3,6 +3,12 @@ from canvas_sak.core import *
 @canvas_sak.command()
 def help_me_setup():
     """provide guidance through the setup process"""
+    check_setup()
+
+
+@host_call
+def check_setup():
+    """Check the configuration. exits with 0 if it is usable"""
     if os.path.isfile(config_ini):
         info(f"great! {config_ini} exists. let's check it!")
     else:

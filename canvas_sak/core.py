@@ -26,6 +26,8 @@ from canvasapi.course import Course
 from canvasapi.discussion_topic import DiscussionEntry
 from canvasapi.requester import Requester
 
+from canvas_sak.host import host_call
+
 course_name_matcher = r"((\S*): (\S+)\s.*)"
 course_name_formatter = r"\2:\3"
 
@@ -246,6 +248,7 @@ access_token = None
 canvas_url = None
 
 
+@host_call
 def get_canvas_object():
     parser = ConfigParser()
     parser.read([config_ini])
@@ -269,6 +272,16 @@ def get_canvas_object():
     except Exception as e:
         error(f"there was a problem accessing canvas: {e}. try using help-me-setup.")
         sys.exit(2)
+
+
+@host_call
+def fetch_attachment(url):
+    """Return the content of a file that a student submitted, or None if it can't be fetched"""
+    response = requests.get(url)
+    if response.status_code != 200:
+        error(f'error {response.status_code} fetching {url}')
+        return None
+    return response.content
 
 
 @click.group()

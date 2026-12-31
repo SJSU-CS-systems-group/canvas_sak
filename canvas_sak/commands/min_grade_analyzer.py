@@ -1,5 +1,71 @@
 from canvas_sak.core import *
 
+
+@host_call
+def fetch_weighted_scores(canvas, course):
+    """Return {student name: current score}, {assignment group: weight}, and
+    {student name: {assignment group: [(score, points possible)]}}.
+    assignment groups without a weight are left out."""
+    # first get all the grade categories and track the ones with weights
+    results = canvas.graphql('query { course(id: "' + str(course.id) + '''") {
+                enrollmentsConnection {
+                    nodes {
+                        grades { currentScore }
+                        user { name }
+                    }
+                }
+                assignmentGroupsConnection {
+                  nodes {
+                    groupWeight
+                    name
+                    id
+                  }
+                }
+              }
+            } ''')
+    class_grade_by_student = {}
+    for enrollment in results['data']['course']['enrollmentsConnection']['nodes']:
+        class_grade_by_student[enrollment['user']['name']] = enrollment['grades']['currentScore']
+
+    grades_by_student = defaultdict(lambda: defaultdict(list))
+    assignment_groups = [assignment_group for assignment_group in
+                         results['data']['course']['assignmentGroupsConnection']['nodes'] if
+                         assignment_group['groupWeight']]
+    weights = {}
+    for assignment_group in assignment_groups:
+        category = assignment_group['name']
+        weight = assignment_group['groupWeight']
+        weights[category] = weight
+        assignment_group_id = assignment_group['id']
+        assignments = canvas.graphql('query { assignmentGroup(id: "' + assignment_group_id + '''") {
+                                     assignmentsConnection {
+                                         nodes {
+                                             id
+                                             name
+                                         }
+                                     }}}''')
+        for assignment in assignments['data']['assignmentGroup']['assignmentsConnection']['nodes']:
+            assignment_id = assignment['id']
+            scores = canvas.graphql('query { assignment(id: "' + assignment_id + '''") {
+                                         name
+                                         pointsPossible
+                                         submissionsConnection {
+                                             nodes {
+                                                 score
+                                                  user { name }
+                                             }
+                                         }
+                                     } }''')
+            points_possible = scores['data']['assignment']['pointsPossible']
+            for score in scores['data']['assignment']['submissionsConnection']['nodes']:
+                currentScore = score['score']
+                name = score['user']['name']
+                if currentScore == None:
+                    continue
+                grades_by_student[name][category].append((currentScore, points_possible))
+    return class_grade_by_student, weights, grades_by_student
+
+
 @canvas_sak.command()
 @click.argument("course")
 @click.option('-m', 'min_grade', default=50.0, show_default=True, help="""
@@ -11,64 +77,7 @@ def min_grade_analyzer(course, min_grade):
     canvas = get_canvas_object()
     min_grade = min_grade / 100
     for course in get_courses(canvas, course, is_active=False, is_finished=True):
-        # first get all the grade categories and track the ones with weights
-        results = canvas.graphql('query { course(id: "' + str(course.id) + '''") {
-                    enrollmentsConnection {
-                        nodes {
-                            grades { currentScore }
-                            user { name }
-                        }
-                    }
-                    assignmentGroupsConnection {
-                      nodes {
-                        groupWeight
-                        name
-                        id
-                      }
-                    }
-                  }
-                } ''')
-        class_grade_by_student = {}
-        for enrollment in results['data']['course']['enrollmentsConnection']['nodes']:
-            class_grade_by_student[enrollment['user']['name']] = enrollment['grades']['currentScore']
-
-        grades_by_student = defaultdict(lambda: defaultdict(list))
-        assignment_groups = [assignment_group for assignment_group in
-                             results['data']['course']['assignmentGroupsConnection']['nodes'] if
-                             assignment_group['groupWeight']]
-        weights = {}
-        for assignment_group in assignment_groups:
-            category = assignment_group['name']
-            weight = assignment_group['groupWeight']
-            weights[category] = weight
-            assignment_group_id = assignment_group['id']
-            assignments = canvas.graphql('query { assignmentGroup(id: "' + assignment_group_id + '''") {
-                                         assignmentsConnection {
-                                             nodes {
-                                                 id
-                                                 name
-                                             }
-                                         }}}''')
-            for assignment in assignments['data']['assignmentGroup']['assignmentsConnection']['nodes']:
-                assignment_id = assignment['id']
-                scores = canvas.graphql('query { assignment(id: "' + assignment_id + '''") {
-                                             name
-                                             pointsPossible
-                                             submissionsConnection {
-                                                 nodes {
-                                                     score
-                                                      user { name }
-                                                 }
-                                             }
-                                         } }''')
-                points_possible = scores['data']['assignment']['pointsPossible']
-                for score in scores['data']['assignment']['submissionsConnection']['nodes']:
-                    currentScore = score['score']
-                    name = score['user']['name']
-                    if currentScore == None:
-                        continue
-                    grades_by_student[name][category].append((currentScore, points_possible))
-
+        class_grade_by_student, weights, grades_by_student = fetch_weighted_scores(canvas, course)
         for (name, assignments) in grades_by_student.items():
             total = 0.0
             min_total = 0.0
