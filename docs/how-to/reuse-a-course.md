@@ -50,7 +50,7 @@ some things to know:
 - if the pages were made with a [template](#sharing-one-style-across-pages), pass it
   with `--template templates/week.html`. pages that match are written with the
   `template:` header, their variables, and just their own content.
-- links to pages, and links from pages to modules, work in any course. an export
+- links to pages and files, and links from pages to modules, work in any course. an export
   usually doesn't have the canvas url of other links, so those point to the local file,
   and the command lists them for you to fix before uploading.
 - quizzes are written in [text2qti](https://github.com/gpoore/text2qti) format, see below.
@@ -134,9 +134,16 @@ write a program that ...
 without a header is left as it is in the course. other settings, such as letter grades
 instead of points, allowed file extensions, and peer reviews, are not transferred.
 
-only `.md` files are uploaded, so tests and starter code can be in the same directory. an
-image that the description refers to is uploaded with it. quizzes and graded discussions
-are not downloaded as assignments.
+only `.md` files are uploaded, so tests and starter code can be in the same directory.
+quizzes and graded discussions are not downloaded as assignments.
+
+images in the description, and links to something in the `files` directory, are uploaded
+with it. a downloaded assignment refers to the files of its course that way, so download it
+with `--files true` too: the students of another course can't see the original files.
+
+several assignments can have the same title. they are all created in a course that has none
+of them. after that it isn't clear which file is which assignment, so with `--force` they are
+reported and skipped.
 
 ## announcement headers
 
@@ -226,6 +233,12 @@ git init && git add . && git commit -m "cs146 fall 2025 as taught"
 ```
 
 next year you diff instead of remembering.
+
+## what could not be uploaded
+
+when a file can't be uploaded, for example because its assignment group doesn't exist, the
+others still are. the command lists the ones that failed at the end, and exits with status 1.
+`--modules` leaves out the items for them, so fix the file and run the same command again.
 
 ## a caveat worth knowing
 

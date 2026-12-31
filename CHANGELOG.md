@@ -12,6 +12,10 @@
   graded discussions. files without a `title:` header, such as the ones from
   earlier versions, are skipped with a warning instead of stopping the upload
 - removed the `min-grade-analyzer` command
+- `upload-course-content` exits with status 1 if something could not be uploaded, and
+  `--modules` no longer makes an empty assignment or discussion in its place
+- `upload-course-content`: links to something in the `files` directory work after
+  uploading, like images do
 - `code-similarity` skips a submission that can't be downloaded, instead of
   comparing the error page
 - `upload-course-content` and `download-course-content` handle rubrics with
