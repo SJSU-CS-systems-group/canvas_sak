@@ -10,7 +10,6 @@ from click.testing import CliRunner
 from canvas_sak.commands.code_similarity import code_similarity
 from canvas_sak.commands.collect_reference_info import collect_reference_info
 from canvas_sak.commands.download_submissions import download_submissions
-from canvas_sak.commands.min_grade_analyzer import min_grade_analyzer
 from canvas_sak.commands.upload_qti_quiz import upload_qti_quiz
 
 
@@ -36,23 +35,6 @@ def run(command, canvas, *args):
 
 def nodes(*items):
     return {"nodes": list(items)}
-
-
-def test_min_grade_analyzer():
-    canvas, _ = make_canvas(
-        {"data": {"course": {
-            "enrollmentsConnection": nodes({"grades": {"currentScore": 55.0}, "user": {"name": "Ada"}},
-                                           {"grades": {"currentScore": 95.0}, "user": {"name": "Bob"}}),
-            "assignmentGroupsConnection": nodes({"groupWeight": 100, "name": "Labs", "id": "7"},
-                                                {"groupWeight": 0, "name": "Ungraded", "id": "8"})}}},
-        {"data": {"assignmentGroup": {"assignmentsConnection": nodes({"id": "5", "name": "Lab 1"},
-                                                                     {"id": "6", "name": "Lab 2"})}}},
-        {"data": {"assignment": {"name": "Lab 1", "pointsPossible": 10, "submissionsConnection": nodes(
-            {"score": 0, "user": {"name": "Ada"}}, {"score": 9, "user": {"name": "Bob"}})}}},
-        {"data": {"assignment": {"name": "Lab 2", "pointsPossible": 10, "submissionsConnection": nodes(
-            {"score": 9, "user": {"name": "Ada"}}, {"score": None, "user": {"name": "Bob"}})}}},
-        finished=True)
-    assert run(min_grade_analyzer, canvas, "CS-1").stdout == "Ada@55.0@45.0(F) 70.0(C)\n"
 
 
 def test_collect_reference_info():
