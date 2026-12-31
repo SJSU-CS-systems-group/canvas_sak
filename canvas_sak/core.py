@@ -482,17 +482,6 @@ def map_course_resource_records(course):
 letter_grades = [(96, "A+"), (93, "A"), (90, "A-"), (86, "B+"), (83, "B"), (80, "B-"), (76, "C+"), (73, "C"),
                  (70, "C-"), (66, "D+"), (63, "D"), (60, "D-"), (0, "F")]
 
-def to_letter_grade(score):
-    if score > 89:
-        return 'A'
-    if score > 79:
-        return 'B'
-    if score > 69:
-        return 'C'
-    if score > 59:
-        return 'D'
-    return 'F'
-
 def points_to_letter(points, round):
     if points is None:
         return 'WU'

@@ -11,6 +11,7 @@
   headers that `upload-course-content` needs, including the points and dates of
   graded discussions. files without a `title:` header, such as the ones from
   earlier versions, are skipped with a warning instead of stopping the upload
+- removed the `min-grade-analyzer` command
 - `code-similarity` skips a submission that can't be downloaded, instead of
   comparing the error page
 - `upload-course-content` and `download-course-content` handle rubrics with

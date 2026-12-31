@@ -7,7 +7,7 @@ import pytest
 from canvas_sak import core, host
 from canvas_sak.commands import *  # noqa: registers every host_call
 from canvas_sak.commands.download_submissions import fetch_submissions
-from canvas_sak.commands.min_grade_analyzer import get_canvas_object
+from canvas_sak.commands.todo import get_canvas_object
 
 
 @pytest.fixture
@@ -30,7 +30,7 @@ def test_another_host_replaces_the_calls(other_host):
 def test_the_host_calls_are_known():
     """a new one needs an implementation in every host"""
     assert host.host_calls == {
-        "get_canvas_object", "fetch_attachment", "check_setup", "fetch_submissions", "fetch_weighted_scores",
+        "get_canvas_object", "fetch_attachment", "check_setup", "fetch_submissions",
         "fetch_group_scores", "update_rubric", "upload_comment_file", "delete_comment", "import_qti",
         "ignore_todo_item"}
 
