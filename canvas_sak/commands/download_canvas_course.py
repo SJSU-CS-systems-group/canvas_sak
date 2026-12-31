@@ -1,7 +1,12 @@
+from bs4 import BeautifulSoup
+
 from canvas_sak.commands.rubrics import fetch_rubrics, rubric_files
-from canvas_sak.commands.upload_canvas_course import page_name_to_url
+from canvas_sak.commands.upload_canvas_course import (ASSIGNMENT_DATES, CANVAS_FILES_ROOT, course_file_path,
+                                                      is_plain_assignment, page_name_to_url)
 from canvas_sak.core import *
+from canvas_sak.html_to_md import html_to_md
 from canvas_sak.md2fhtml import *
+from canvas_sak.xml_util import format_points, utc_to_local
 
 
 def download_modules(course, target, dryrun):
@@ -11,7 +16,11 @@ def download_modules(course, target, dryrun):
     def named_inner_module_to_str(module_item):
         module_item_target_name = None
         if hasattr(module_item, 'content_id'):
-            module_item_target_name = rr4id[module_item.type + str(module_item.content_id)].name
+            record = rr4id[module_item.type + str(module_item.content_id)]
+            module_item_target_name = record.name
+            if record.type == "File" and local_names[record.id] != despace(record.name):
+                # the name that upload-course-content gives it
+                module_item_target_name = f"{CANVAS_FILES_ROOT}/{course_file_path('files/' + local_names[record.id])}"
         else:
             module_item_target_name = rr4url[module_item.page_url].name
 
@@ -35,6 +44,7 @@ def download_modules(course, target, dryrun):
     }
 
     top_modules = []
+    local_names = local_file_names()
     id2name = {}
     rendered = ''
     for module in course.get_modules():
@@ -91,8 +101,103 @@ def download_discussions(course, target, dryrun):
                     fd.write(html2mdstr(discussion.message))
 
 
+def render_content(headers, body):
+    """Return the content of a file for upload-course-content. body is markdown"""
+    # a header is one line
+    lines = [f"{key}: " + re.sub(r"\s*[\r\n]\s*", " ", value.strip()) + "\n" for key, value in headers.items()]
+    # the blank line keeps the body from being taken for a header
+    return "".join(lines) + "\n" + (body + "\n" if body else "")
+
+
+def assignment_headers(get, group):
+    """get returns the value of an attribute of a canvas assignment as a string, or something false"""
+    headers = {"points": get("points_possible") and format_points(get("points_possible")),
+               "assignment_group": group, "submission_types": get("submission_types")}
+    for header, name in ASSIGNMENT_DATES.items():
+        headers[header] = get(name) and utc_to_local(get(name))
+    return {k: v for k, v in headers.items() if v}
+
+
+def local_file_names():
+    """Return {id: path relative to the files directory} of what download_files makes of the files of the course.
+
+    whitespace is replaced. if that makes two names the same, the ones that didn't change much come first"""
+    files = [rr for rr in rr4id.values() if rr.type == "File"]
+    used = set()
+    return {rr.id: unique_name(despace(rr.name), used)
+            for rr in sorted(files, key=lambda rr: (len(re.findall(r"\s", rr.name)), rr.id))}
+
+
+def downloaded_file(course, url):
+    """Return the path, relative to the content directory, that download_files uses for the file of the
+    course at url. it is None if the url is something else, and "" if the course doesn't have the file"""
+    m = re.match(rf"(?:(?:https?://[^/]+)?/courses/{course.id})?/files(?:/(\d+)|/?\?(?:.*&)?preview=(\d+))", url)
+    if not m:
+        return None
+    name = local_file_names().get(int(m.group(1) or m.group(2)))
+    return f"files/{name}" if name else ""
+
+
+def description_to_md(course, title, html, target, dryrun):
+    """Convert the html that canvas has for an assignment or announcement. target is the directory it is for"""
+    soup = BeautifulSoup(html or "", "html.parser")
+    for tag in soup.find_all(["link", "script"]):
+        tag.decompose()  # the style of the institution, which canvas adds
+    for tag in soup.find_all("a", href=True):
+        # everything is displayed at /courses/ID/KIND/ITEM, so this works in any course
+        tag["href"] = re.sub(rf"^(https?://[^/]+)?/courses/{course.id}/pages/", "../pages/", tag["href"])
+    for tag, name in [(tag, name) for tag in soup.find_all(["img", "a"]) for name in ("src", "href") if tag.get(name)]:
+        path = downloaded_file(course, tag[name])
+        if path:
+            # upload-course-content uploads it from there, because the students of another course can't see the original
+            tag[name] = f"../{path}"
+            if not dryrun and not os.path.exists(os.path.join(os.path.dirname(target), path)):
+                warn(f"{title} needs {path}, which is not there. use --files true to download it")
+        elif path == "":
+            warn(f"{title}: {tag[name]} is not in the files of the course. the link still goes to the original")
+    for tag in soup.find_all(True):
+        for name in [name for name in tag.attrs if name.startswith("data-api-")]:
+            del tag[name]  # what canvas knows about the link
+    return html_to_md(soup.decode_contents())
+
+
+def save_descriptions(course, items, target, dryrun):
+    """items are the (headers, html) of assignments or announcements"""
+    names = set()
+    for headers, html in items:
+        title = headers["title"]
+        target_file = os.path.join(target, unique_name(discussion_filename(title), names))
+        if os.path.exists(target_file):
+            info(f"{target_file} already exists for {title}")
+            continue
+        info(f"{'would download' if dryrun else 'downloading'} {target_file} for {title}")
+        content = render_content(headers, description_to_md(course, title, html, target, dryrun))
+        if not dryrun:
+            with open(ensure_dirs(target_file), "w") as fd:
+                fd.write(content)
+
+
+def by_id(items):
+    # items that have the same title get the same filenames the next time
+    return sorted(items, key=lambda item: item.id)
+
+
 def download_assignments(course, target, dryrun):
-    pass
+    groups = {g.id: g.name for g in course.get_assignment_groups()}
+
+    def to_download():
+        for assignment in by_id(course.get_assignments()):
+            if not is_plain_assignment(assignment):
+                continue
+
+            def get(name):
+                value = getattr(assignment, name, None)
+                return ",".join(value) if isinstance(value, list) else "" if value is None else str(value)
+
+            yield ({"title": assignment.name, **assignment_headers(get, groups.get(assignment.assignment_group_id)),
+                    "published": str(assignment.published).lower()}, assignment.description)
+
+    save_descriptions(course, to_download(), target, dryrun)
 
 
 def fix_links(text):
@@ -126,6 +231,7 @@ def download_files(course, target, dryrun):
 
     error_seen = False
     to_download = []
+    local_names = local_file_names()
     for folder in course.get_folders():
         target_dir = os.path.join(target, despace(str(folder)))
         if os.path.exists(target_dir):
@@ -141,7 +247,7 @@ def download_files(course, target, dryrun):
 
         for file in folder.get_files():
             full_name = os.path.join(str(folder), str(file))
-            target_file = os.path.join(target_dir, despace(str(file)))
+            target_file = os.path.join(target, local_names[file.id])
             if dryrun:
                 info(f"would download {full_name} to {target_file}")
             else:
@@ -176,7 +282,14 @@ def download_rubrics(course, target, dryrun):
 
 
 def download_announcements(course, target, dryrun):
-    pass
+    def to_download():
+        for topic in by_id(course.get_discussion_topics(only_announcements=True)):
+            headers = {"title": topic.title}
+            if topic.delayed_post_at:
+                headers["publish_at"] = utc_to_local(topic.delayed_post_at)
+            yield headers, topic.message
+
+    save_descriptions(course, to_download(), target, dryrun)
 
 
 @canvas_sak.command()
@@ -217,14 +330,15 @@ def download_course_content(course_name, dryrun, modules, discussions, assignmen
 
     if modules:
         download_modules(course, os.path.join(target, 'modules'), dryrun)
+    if files:
+        # before everything that refers to them
+        download_files(course, os.path.join(target, 'files'), dryrun)
     if discussions:
         download_discussions(course, os.path.join(target, 'discussions'), dryrun)
     if assignments:
         download_assignments(course, os.path.join(target, 'assignments'), dryrun)
     if pages:
         download_pages(course, os.path.join(target, 'pages'), dryrun)
-    if files:
-        download_files(course, os.path.join(target, 'files'), dryrun)
     if announcements:
         download_announcements(course, os.path.join(target, 'announcements'), dryrun)
     if rubrics:

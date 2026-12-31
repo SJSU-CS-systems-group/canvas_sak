@@ -1,5 +1,21 @@
 from canvas_sak.core import *
 
+
+@host_call
+def fetch_group_scores(canvas, course):
+    """Return the (assignment group name, [(student name, current score)]) of a course"""
+    results = canvas.graphql('query { course(id: "' + str(course.id) + '''") {
+          assignmentGroupsConnection {
+              nodes { name
+                      gradesConnection {
+                          edges { node { currentScore
+                                         enrollment { user { name } }
+                                       } } } } } } }''')
+    return [(group['name'], [(grade['node']['enrollment']['user']['name'], grade['node']['currentScore'])
+                             for grade in group['gradesConnection']['edges']])
+            for group in results['data']['course']['assignmentGroupsConnection']['nodes']]
+
+
 @canvas_sak.command()
 @click.argument("course")
 @click.option('-t', 'thresholds', metavar='threshold', multiple=True, default=[84, 90, 95], show_default=True,
@@ -17,22 +33,12 @@ def collect_reference_info(course, thresholds, skip):
     Grade = namedtuple('Grade', ['category', 'grade'])
     canvas = get_canvas_object()
     for course in get_courses(canvas, course, is_active=False, is_finished=True):
-        results = canvas.graphql('query { course(id: "' + str(course.id) + '''") {
-              assignmentGroupsConnection {
-                  nodes { name
-                          gradesConnection {
-                              edges { node { currentScore
-                                             enrollment { user { name } }
-                                           } } } } } } }''')
         grades_by_student = defaultdict(list)
 
-        for assignment_group in results['data']['course']['assignmentGroupsConnection']['nodes']:
-            category = assignment_group['name']
+        for category, scores in fetch_group_scores(canvas, course):
             if any(x in category.lower() for x in skip):
                 continue
-            for grade in assignment_group['gradesConnection']['edges']:
-                score = grade['node']['currentScore']
-                name = grade['node']['enrollment']['user']['name']
+            for name, score in scores:
                 if score:
                     pluses = to_plus(score, thresholds)
                     if pluses:

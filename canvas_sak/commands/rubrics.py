@@ -217,14 +217,8 @@ def rubric_files(rubrics):
             warnings.append(f"there are {titles.count(title)} different rubrics called {title}. "
                             "rename them, otherwise they cannot be told apart when uploading")
     for (title, definition), (points, assignments) in merged.items():
-        base = name = safe_filename(assignments[0] if assignments else title)
-        count = 1
-        # not every filesystem is case sensitive
-        while name.lower() in used:
-            count += 1
-            name = f"{base}-{count}"
-        used.add(name.lower())
-        files[f"{RUBRICS_DIR}/{name}.md"] = definition
+        name = unique_name(safe_filename(assignments[0] if assignments else title) + ".md", used)
+        files[f"{RUBRICS_DIR}/{name}"] = definition
         associations += format_rubric_associations(title, points, assignments)
     if files:
         files[ASSIGNMENT_RUBRICS_FILE] = "\n".join(associations) + "\n"
@@ -248,6 +242,11 @@ def fetch_rubrics(course):
                'assignments': [names.get(id, f"Assignment ID {id}") for id in ids]}
 
 
+@host_call
+def update_rubric(course, rubric_id, body):
+    course._requester.request('PUT', f'courses/{course.id}/rubrics/{rubric_id}', _kwargs=combine_kwargs(rubric=body))
+
+
 def save_rubric(course, spec, rubric_id, dryrun):
     """Update a rubric with a parsed definition, or create it if rubric_id is None.
 
@@ -263,8 +262,7 @@ def save_rubric(course, spec, rubric_id, dryrun):
         if rubric_id is None:
             rubric_id = course.create_rubric(rubric=body)['rubric'].id
         else:
-            course._requester.request('PUT', f'courses/{course.id}/rubrics/{rubric_id}',
-                                      _kwargs=combine_kwargs(rubric=body))
+            update_rubric(course, rubric_id, body)
     except Exception as e:
         warn(f"failed to {action} {description}: {e}")
         return None
@@ -279,7 +277,10 @@ def attach_rubrics(course, associations, rubric_ids, dryrun, force, partial):
     ids for each title (see rubric_ids_by_title). force replaces the rubric of
     an assignment that already has a different one. partial also accepts part of
     an assignment's name.
+
+    Returns what could not be attached: titles, or "title for assignment".
     """
+    failed = []
     assignments = list(course.get_assignments())
     # {assignment id: (rubric id, used for grading)}, kept up to date because the
     # assignment can be listed again under another rubric
@@ -289,15 +290,19 @@ def attach_rubrics(course, associations, rubric_ids, dryrun, force, partial):
         ids = rubric_ids.get(title, [])
         if not ids:
             warn(f"rubric {title} not found")
+            failed.append(title)
             continue
         if names and len(ids) > 1:
             warn(f"not attaching rubric {title}: the course has {len(ids)} rubrics with that title")
+            failed.append(title)
             continue
         for name in names:
             matches = find_by_name(assignments, name, lambda a: a.name, partial)
             if len(matches) != 1:
                 warn(f"cannot attach rubric {title}: " +
                      (f"{name} matches {[a.name for a in matches[:5]]}" if matches else f"assignment {name} not found"))
+                if matches or not dryrun:  # a dry run doesn't make the assignments that come before the rubrics
+                    failed.append(f"{title} for {name}")
                 continue
             assignment = matches[0]
             current, graded = attached[assignment.id]
@@ -320,8 +325,10 @@ def attach_rubrics(course, associations, rubric_ids, dryrun, force, partial):
                         info(f"attached {title} to {assignment.name}")
                     except Exception as e:
                         warn(f"failed to attach {title} to {assignment.name}: {e}")
+                        failed.append(f"{title} for {assignment.name}")
                         continue
                 attached[assignment.id] = (ids[0], True)
+    return failed
 
 
 def rubric_ids_by_title(rubrics_list):

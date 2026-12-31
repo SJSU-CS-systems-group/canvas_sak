@@ -50,12 +50,12 @@ some things to know:
 - if the pages were made with a [template](#sharing-one-style-across-pages), pass it
   with `--template templates/week.html`. pages that match are written with the
   `template:` header, their variables, and just their own content.
-- links to pages, and links from pages to modules, work in any course. an export
+- links to pages and files, and links from pages to modules, work in any course. an export
   usually doesn't have the canvas url of other links, so those point to the local file,
   and the command lists them for you to fix before uploading.
 - quizzes are written in [text2qti](https://github.com/gpoore/text2qti) format, see below.
-- assignments, announcements, and `syllabus.md` are written for you to edit and keep, but
-  `upload-course-content` doesn't upload those yet.
+- `syllabus.md` is written for you to edit and keep, but `upload-course-content` doesn't
+  upload it yet.
 
 to put a quiz into a course, turn it into a qti file and upload that:
 
@@ -75,21 +75,36 @@ command lists them. questions that are only in a question bank are not converted
 
 ## choosing what to transfer
 
-`--all` covers everything. you can also pick individual kinds of content, each of which
-maps to a subdirectory:
+`--all` covers everything, except that it doesn't upload announcements: canvas notifies the
+students of each one, and last semester's are rarely what they need to hear. post them with
+`--announcements true`. you can also pick individual kinds of content, each of which maps to
+a subdirectory:
 
 | flag | directory |
 |---|---|
 | `--pages` | `pages/` |
-| `--assignments` | `assignments/` |
+| `--assignments true` | `assignments/` |
 | `--discussions` | `discussions/` |
-| `--announcements` | `announcements/` |
+| `--announcements true` | `announcements/` |
 | `--files` | `files/` |
 | `--modules` | `modules` |
 | `--rubrics` | `rubrics/` and `ASSIGNMENT_RUBRICS.md` |
 
 use `--target` (download) or `--source` (upload) to work somewhere other than the
 current directory.
+
+if something can't be uploaded, the rest still is. the command lists what is missing at the
+end and exits with status 1.
+
+## files
+
+downloaded files are in `files/course_files/`, after the name that canvas has for the folder.
+what is directly in `files/` goes to the same place. spaces in names become `_`, so
+`spec 1.pdf` is downloaded as `spec_1.pdf`. it is still the same file for
+`upload-course-content`, also where the `modules` file says `course files/spec 1.pdf`.
+
+a file that is already in the course is only replaced with `--force`. canvas then changes the
+modules and links that refer to it.
 
 ## page headers
 
@@ -107,6 +122,49 @@ the actual content of the page starts here, in ordinary markdown.
 recognised keys are `title`, `published`, `publish_at`, and `front_page`. parsing stops
 at the first line that isn't a recognised key, and that line onward is treated as
 content — so a document that happens to begin with `Note: something` won't lose it.
+
+## assignment headers
+
+assignment files have a `title`, which is how `upload-course-content` finds the assignment
+in the course, and any of these headers, followed by the description in markdown:
+
+```markdown
+title: Lab 1
+points: 20
+assignment_group: Labs
+submission_types: online_upload,online_url
+available: 2026-08-24-13:00
+due: 2026-08-31-13:00
+until: 2026-09-01-13:00
+published: false
+
+write a program that ...
+```
+
+`points`, `assignment_group`, and the dates mean the same as for
+[discussions](#discussion-headers). `submission_types` are the names that canvas uses:
+`online_upload`, `online_text_entry`, `online_url`, `on_paper`, `none`, and so on. a setting
+without a header is left as it is in the course. other settings, such as letter grades
+instead of points, allowed file extensions, and peer reviews, are not transferred.
+
+only `.md` files are uploaded, so tests and starter code can be in the same directory. an
+`.md` file without a `title` is reported as not uploaded, and `--modules` then skips the items
+that are missing, because the file can be one of them. [ignore](ignore-files.md) the ones that
+are not for canvas.
+quizzes and graded discussions are not downloaded as assignments.
+
+images in the description, and links to something in the `files` directory, are uploaded
+with it. a downloaded assignment refers to the files of its course that way, so download it
+with `--files true` too: the students of another course can't see the original files.
+
+several assignments can have the same title. they are all created in a course that has none
+of them. after that it isn't clear which file is which assignment, so with `--force` they are
+reported and skipped.
+
+## announcement headers
+
+announcements have a `title` and an optional `publish_at`, in the due-dates file format, to
+post it later. an announcement with `published: false` is not posted.
 
 ## discussion headers
 
@@ -153,8 +211,7 @@ rubrics are matched by the title in the file, not by the filename, so two differ
 need different titles: if they share one, neither is uploaded or attached. assignment names
 have to match exactly. a rubric that is already in the course, or an assignment that already
 has a different rubric, is only changed with `--force`. rubrics are uploaded last, because
-the assignments have to exist: `--modules` creates (empty) the ones that the modules
-mention.
+the assignments have to exist.
 
 ## sharing one style across pages
 
@@ -192,6 +249,12 @@ git init && git add . && git commit -m "cs146 fall 2025 as taught"
 ```
 
 next year you diff instead of remembering.
+
+## what could not be uploaded
+
+when a file can't be uploaded, for example because its assignment group doesn't exist, the
+others still are. the command lists the ones that failed at the end, and exits with status 1.
+`--modules` leaves out the items for them, so fix the file and run the same command again.
 
 ## a caveat worth knowing
 

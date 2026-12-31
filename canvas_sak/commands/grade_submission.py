@@ -4,6 +4,7 @@ from canvasapi.upload import Uploader
 from canvas_sak.core import *
 
 
+@host_call
 def upload_comment_file(submission, path):
     """upload a file for a submission comment and return its canvas file id.
 
@@ -22,6 +23,18 @@ def upload_comment_file(submission, path):
     if not ok:
         return None
     return response['id']
+
+
+@host_call
+def delete_comment(submission, comment_id):
+    submission._requester.request(
+        "DELETE",
+        "courses/{}/assignments/{}/submissions/{}/comments/{}".format(
+            submission.course_id, submission.assignment_id,
+            submission.user_id, comment_id
+        )
+    )
+
 
 @canvas_sak.command()
 @click.argument('course_name', metavar='course')
@@ -116,13 +129,7 @@ def grade_submission(course_name, assignment_name, canvasid, sisid, grade, messa
                     info(f"    would delete attachment: {a['display_name']}")
         else:
             for c in my_comments:
-                submission._requester.request(
-                    "DELETE",
-                    "courses/{}/assignments/{}/submissions/{}/comments/{}".format(
-                        submission.course_id, submission.assignment_id,
-                        submission.user_id, c['id']
-                    )
-                )
+                delete_comment(submission, c['id'])
                 info(f"deleted comment {c['id']}: {c['comment']}")
 
     if dryrun:

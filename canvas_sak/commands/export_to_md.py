@@ -4,7 +4,8 @@ from string import Template
 
 from bs4 import BeautifulSoup
 
-from canvas_sak.commands.download_canvas_course import discussion_filename, ensure_dirs
+from canvas_sak.commands.download_canvas_course import (assignment_headers, discussion_filename, ensure_dirs,
+                                                        render_content)
 from canvas_sak.commands.rubrics import rubric_files
 from canvas_sak.commands.upload_canvas_course import (CANVAS_FILES_ROOT, page_name_to_url,
                                                       template_identifiers)
@@ -12,7 +13,7 @@ from canvas_sak.core import *
 from canvas_sak.html_to_md import NotMarkdown, Style, html_to_md, inline_md, normalize_html
 from canvas_sak.md2fhtml import md2inlinehtmlstr
 from canvas_sak.quiz_to_text2qti import bank_questions, quiz_questions, render_quiz
-from canvas_sak.xml_util import child_text, format_points, parse_xml, utc_to_local
+from canvas_sak.xml_util import child_text, parse_xml, utc_to_local
 
 # --- templates --------------------------------------------------------------
 
@@ -114,14 +115,7 @@ class CourseExport:
         return parse_xml(self.archive.read(name)) if name in self.names else None
 
     def add(self, identifier, type, title, path, data=None):
-        base, ext = posixpath.splitext(path)
-        count = 1
-        # not every filesystem is case sensitive
-        while path.lower() in self.paths:
-            count += 1
-            path = f"{base}-{count}{ext}"
-        self.paths.add(path.lower())
-        self.resources[identifier] = Resource(type, title, path, data)
+        self.resources[identifier] = Resource(type, title, unique_name(path, self.paths), data)
 
     def read(self):
         root = self.read_xml("course_settings/assignment_groups.xml")
@@ -216,7 +210,7 @@ class CourseExport:
 
     # -- links
 
-    def resolve(self, url, resource, images, is_image=False):
+    def resolve(self, url, resource, images, tag_name=None):
         """Turn an export reference into something that is useful in resource."""
         m = REFERENCE_RE.match(url)
         if not m:
@@ -229,7 +223,7 @@ class CourseExport:
 
         if kind == "IMS-CC-FILEBASE":
             path = urllib.parse.unquote(rest)
-            if resource.type == "Quiz" and is_image:
+            if resource.type == "Quiz" and tag_name == "img":
                 # text2qti puts the image into the quiz
                 return f"{parent}files/{CANVAS_FILES_ROOT}/{path}"
             if images is not None and FILES_PREFIX + path in self.names:
@@ -237,7 +231,9 @@ class CourseExport:
                 images.add(path)
                 return path
             local = f"{parent}files/{CANVAS_FILES_ROOT}/{path}"
-            self.unresolved.add((resource.path, local))
+            # upload-course-content uploads what these refer to
+            if tag_name not in ("img", "a") or resource.type not in ("Page", "Assignment", "Announcement"):
+                self.unresolved.add((resource.path, local))
             return local
         if kind == "CANVAS_COURSE_REFERENCE":
             # everything is displayed at /courses/ID/KIND/ITEM
@@ -264,25 +260,19 @@ class CourseExport:
             for attr in ("href", "src", "data"):
                 if tag.get(attr):
                     is_page_image = tag.name == "img" and resource.type == "Page"
-                    tag[attr] = self.resolve(tag[attr], resource, images if is_page_image else None,
-                                             tag.name == "img")
+                    tag[attr] = self.resolve(tag[attr], resource, images if is_page_image else None, tag.name)
         return images
 
     # -- rendering
 
     def assignment_headers(self, assignment):
-        headers = {}
-        if child_text(assignment, "points_possible"):
-            headers["points"] = format_points(child_text(assignment, "points_possible"))
-        group = self.groups.get(child_text(assignment, "assignment_group_identifierref"))
-        if group:
-            headers["assignment_group"] = group
-        if assignment.tag == "assignment" and child_text(assignment, "submission_types") != "discussion_topic":
-            headers["submission_types"] = child_text(assignment, "submission_types")
-        for header, name in (("available", "unlock_at"), ("due", "due_at"), ("until", "lock_at")):
-            if child_text(assignment, name):
-                headers[header] = utc_to_local(child_text(assignment, name))
-        return {k: v for k, v in headers.items() if v}
+        def get(name):
+            value = child_text(assignment, name)
+            is_type = name == "submission_types"
+            # a graded discussion is a discussion, not an assignment
+            return "" if is_type and (assignment.tag != "assignment" or value == "discussion_topic") else value
+
+        return assignment_headers(get, self.groups.get(child_text(assignment, "assignment_group_identifierref")))
 
     def render_page(self, resource, templates):
         meta, soup = resource.data[:2]
@@ -298,8 +288,9 @@ class CourseExport:
             if match:
                 template.used = True
                 variables, body = match
-                return render({**headers, "template": f"templates/{template.name}", **published, **variables}, body)
-        return render({**headers, **published}, html_to_md(html))
+                return render_content({**headers, "template": f"templates/{template.name}", **published, **variables},
+                                      body)
+        return render_content({**headers, **published}, html_to_md(html))
 
     def render_topic(self, resource):
         meta, soup = resource.data
@@ -311,13 +302,13 @@ class CourseExport:
             if child_text(meta, name) == "true":
                 headers[name] = "true"
         headers["published"] = str(child_text(meta, "workflow_state") != "unpublished").lower()
-        return render(headers, html_to_md(soup.decode_contents()))
+        return render_content(headers, html_to_md(soup.decode_contents()))
 
     def render_assignment(self, resource):
         root, soup = resource.data
-        return render({"title": resource.title, **self.assignment_headers(root),
-                       "published": str(child_text(root, "workflow_state") != "unpublished").lower()},
-                      html_to_md(soup.decode_contents()))
+        return render_content({"title": resource.title, **self.assignment_headers(root),
+                               "published": str(child_text(root, "workflow_state") != "unpublished").lower()},
+                              html_to_md(soup.decode_contents()))
 
     def quiz_qti(self, identifier):
         # the non_cc one has the questions that common cartridge can't express
@@ -424,12 +415,6 @@ class CourseExport:
         return line
 
 
-def render(headers, body):
-    lines = [f"{key}: {' '.join(value.split())}\n" for key, value in headers.items()]
-    # the blank line keeps the body from being taken for a header
-    return "".join(lines) + "\n" + (body + "\n" if body else "")
-
-
 class Writer:
     """Writes files under target, or says what it would write."""
 
@@ -517,8 +502,8 @@ def export_to_md(export, dryrun, target, template_files, force):
                     writer.write(resource.path, content)
         for resource in course.of_type("Syllabus"):
             course.resolve_links(resource)
-            writer.write(resource.path, render({"title": resource.title},
-                                               html_to_md(resource.data[1].decode_contents())))
+            writer.write(resource.path, render_content({"title": resource.title},
+                                                       html_to_md(resource.data[1].decode_contents())))
             warn(f"{resource.path}: upload-course-content doesn't upload the syllabus")
         for image in sorted(images):
             writer.write(f"pages/{image}", lambda name=FILES_PREFIX + image: archive.read(name))

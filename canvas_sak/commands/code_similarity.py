@@ -43,8 +43,11 @@ def code_similarity(course_name, language, assignment_name, dryrun, pause, multi
                     bar.update(1, usermap[sub.user_id])
                     for attachment in sub.attachments:
                         aname = f"{udir}/{despace(attachment.filename)}"
+                        content = fetch_attachment(attachment.url)
+                        if content is None:
+                            continue
                         with open(aname, "wb") as f:
-                            f.write(requests.get(attachment.url).content)
+                            f.write(content)
                         if aname.endswith(".zip"):
                             with zipfile.ZipFile(aname, "r") as zf:
                                 zf.extractall(udir)

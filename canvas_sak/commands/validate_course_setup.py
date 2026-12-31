@@ -263,10 +263,17 @@ def collect_content_with_html(course):
     return items
 
 
-def check_external_link(url, timeout, cache, canvas_domain=None, token=None):
+@host_call
+def web_site():
+    """Returns the address of the site that has the courses, and the headers of a request that can see
+    everything on it"""
+    return core.canvas_url, {'Authorization': f'Bearer {core.access_token}'}
+
+
+def check_external_link(url, timeout, cache, site=None, site_headers=None):
     """Check if an external URL is reachable.
 
-    If the URL is on the Canvas domain, the access token is included
+    If the URL is on the site that has the courses, see web_site, the headers are included
     in the request so that authenticated pages can be verified.
 
     Returns:
@@ -276,11 +283,8 @@ def check_external_link(url, timeout, cache, canvas_domain=None, token=None):
         return cache[url]
 
     headers = {}
-    if canvas_domain and token:
-        parsed = urlparse(url)
-        canvas_parsed = urlparse(canvas_domain)
-        if parsed.netloc == canvas_parsed.netloc:
-            headers['Authorization'] = f'Bearer {token}'
+    if site and urlparse(url).netloc == urlparse(site).netloc:
+        headers.update(site_headers or {})
 
     try:
         with requests.head(url, timeout=timeout, allow_redirects=True, headers=headers) as resp:
@@ -375,6 +379,7 @@ def validate_course_setup(course_name, active, check_links, check_dates,
     info(f"found {len(courses)} course(s) matching '{course_name}'")
 
     total_issues = 0
+    site, site_headers = web_site()
 
     for course in courses:
         course_id = course.id
@@ -440,7 +445,7 @@ def validate_course_setup(course_name, active, check_links, check_dates,
             for source_type, source_name, html in content_items:
                 links = extract_links(html)
                 for tag, attr, url in links:
-                    category, normalized = classify_link(url, core.canvas_url, course_id)
+                    category, normalized = classify_link(url, site, course_id)
 
                     if category == 'skip':
                         continue
@@ -453,13 +458,13 @@ def validate_course_setup(course_name, active, check_links, check_dates,
                             warn(f'  WARNING: {source_type}: "{source_name}" -> {normalized} - unpublished')
                             link_issues += 1
                     elif category == 'internal_other':
-                        full_url = url if url.startswith('http') else f"{core.canvas_url}{url}"
-                        ok, msg = check_external_link(full_url, timeout, ext_cache, core.canvas_url, core.access_token)
+                        full_url = url if url.startswith('http') else f"{site}{url}"
+                        ok, msg = check_external_link(full_url, timeout, ext_cache, site, site_headers)
                         if not ok:
                             warn(f'  WARNING: {source_type}: "{source_name}" -> {url} - {msg}')
                             link_issues += 1
                     elif category == 'external' and external_links:
-                        ok, msg = check_external_link(url, timeout, ext_cache, core.canvas_url, core.access_token)
+                        ok, msg = check_external_link(url, timeout, ext_cache, site, site_headers)
                         if not ok:
                             warn(f'  WARNING: {source_type}: "{source_name}" -> {url} - {msg}')
                             link_issues += 1

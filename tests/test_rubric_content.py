@@ -225,6 +225,14 @@ class TestUpload:
         upload_rubrics(course, str(source), dryrun=False, force=True)
         assert self.associated(course) == [(99, 6)]
 
+    def test_rubric_that_could_not_be_updated_is_not_attached(self, source, capsys):
+        course = make_course([self.existing], [assignment(rubric_settings={"id": 8})])
+        course._requester.request.side_effect = Exception("boom")
+        upload_rubrics(course, str(source), dryrun=False, force=True)
+        # it would replace the assignment's rubric with one that has the old criteria
+        assert self.associated(course) == []
+        assert "boom" in capsys.readouterr().err
+
     def test_failure_does_not_stop_the_others(self, source, capsys):
         (source / "rubrics" / "b.md").write_text(DEFINITION.replace("Lab", "B"))
         course = make_course(assignments=[assignment()])
@@ -260,6 +268,7 @@ def test_rubrics_are_uploaded_after_the_modules():
     """the modules create the assignments that the rubrics are attached to"""
     path = "canvas_sak.commands.upload_canvas_course"
     calls = MagicMock()
+    calls.rubrics.return_value = set()
     names = ["discussions", "assignments", "pages", "files", "announcements", "modules", "rubrics"]
     with patch(f"{path}.get_canvas_object"), patch(f"{path}.get_course", return_value=make_course()), \
             patch.multiple(path, map_course_resource_records=MagicMock(),

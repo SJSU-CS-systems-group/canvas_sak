@@ -26,6 +26,8 @@ from canvasapi.course import Course
 from canvasapi.discussion_topic import DiscussionEntry
 from canvasapi.requester import Requester
 
+from canvas_sak.host import host_call
+
 course_name_matcher = r"((\S*): (\S+)\s.*)"
 course_name_formatter = r"\2:\3"
 
@@ -246,6 +248,7 @@ access_token = None
 canvas_url = None
 
 
+@host_call
 def get_canvas_object():
     parser = ConfigParser()
     parser.read([config_ini])
@@ -269,6 +272,16 @@ def get_canvas_object():
     except Exception as e:
         error(f"there was a problem accessing canvas: {e}. try using help-me-setup.")
         sys.exit(2)
+
+
+@host_call
+def fetch_attachment(url):
+    """Return the content of a file that a student submitted, or None if it can't be fetched"""
+    response = requests.get(url)
+    if response.status_code != 200:
+        error(f'error {response.status_code} fetching {url}')
+        return None
+    return response.content
 
 
 @click.group()
@@ -421,6 +434,18 @@ def safe_filename(name):
     return re.sub(r"_*[^\w.-]+_*", "_", name).strip("_.") or "unnamed"
 
 
+def unique_name(name, used):
+    """Return name, with a number before its extension if it is already used, and add it to used"""
+    base, ext = os.path.splitext(name)
+    count = 1
+    # not every filesystem is case sensitive
+    while name.lower() in used:
+        count += 1
+        name = f"{base}-{count}{ext}"
+    used.add(name.lower())
+    return name
+
+
 ResourceRecord = namedtuple("ResourceRecord", ["id", "url", "type", "name", "stub"])
 
 # rr4name and rr4id will have the ResourceRecord type prepended
@@ -446,7 +471,8 @@ def map_course_resource_records(course):
         for folder in course.get_folders():
             for file in folder.get_files():
                 process_resource_record(
-                    ResourceRecord(file.id, base_url(file.url), "File", os.path.join(str(folder), str(file)).replace("\\", "/"), file.size == 0))
+                    # canvas doesn't take empty files, so the ones that are only there for a module have one byte
+                    ResourceRecord(file.id, base_url(file.url), "File", os.path.join(str(folder), str(file)).replace("\\", "/"), file.size <= 1))
         bar.update(1)
         for assignment in course.get_assignments():
             process_resource_record(

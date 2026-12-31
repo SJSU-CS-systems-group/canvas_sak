@@ -791,13 +791,16 @@ Options:
                                   [default: no-pages]
   --files / --no-files            upload files to the files subdirectory.
                                   [default: no-files]
-  --announcements BOOLEAN         upload announcements to the announcements
-                                  subdirectory.  [default: False]
+  --announcements BOOLEAN         post the announcements in the announcements
+                                  subdirectory. students are notified, so
+                                  --all does not include them.  [default:
+                                  False]
   --rubrics / --no-rubrics        upload rubrics from the rubrics
                                   subdirectory, and attach them as in
                                   ASSIGNMENT_RUBRICS.md.  [default: no-
                                   rubrics]
-  --all / --no-all                upload all content to corresponding
+  --all / --no-all                upload all content, except for
+                                  announcements, from the corresponding
                                   directories  [default: no-all]
   --source TEXT                   upload content parent directory.  [default:
                                   .]
