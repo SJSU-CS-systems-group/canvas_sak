@@ -42,7 +42,7 @@ canvas-sak export-to-md course-export.imscc --target cs146-fall --no-dryrun
 ```
 
 this writes the same layout: `modules`, `pages/`, `discussions/`, `assignments/`,
-`announcements/`, `quizzes/`, and `files/`. existing files are skipped unless you pass `--force`.
+`announcements/`, `quizzes/`, `rubrics/`, and `files/`. existing files are skipped unless you pass `--force`.
 some things to know:
 
 - content that markdown can't express, such as styled blocks, stays as html inside the
@@ -54,7 +54,6 @@ some things to know:
   usually doesn't have the canvas url of other links, so those point to the local file,
   and the command lists them for you to fix before uploading.
 - quizzes are written in [text2qti](https://github.com/gpoore/text2qti) format, see below.
-- rubrics are not converted.
 - assignments, announcements, and `syllabus.md` are written for you to edit and keep, but
   `upload-course-content` doesn't upload those yet.
 
@@ -86,7 +85,8 @@ maps to a subdirectory:
 | `--discussions` | `discussions/` |
 | `--announcements` | `announcements/` |
 | `--files` | `files/` |
-| `--modules` | `modules/` |
+| `--modules` | `modules` |
+| `--rubrics` | `rubrics/` and `ASSIGNMENT_RUBRICS.md` |
 
 use `--target` (download) or `--source` (upload) to work somewhere other than the
 current directory.
@@ -133,6 +133,28 @@ names an assignment group that must already exist in the course, and the dates u
 the due-dates file format (`YYYY-MM-DD-hh:mm`, local time) with the same meanings
 as `set-due-dates`. `allow_rating` lets replies be liked, and
 `only_graders_can_rate` restricts liking to graders.
+
+## rubrics
+
+each rubric is a file in `rubrics/`, named after the first assignment that uses it with
+the special characters replaced: the rubric of `Simple Pub/Sub` is in
+`rubrics/Simple_Pub_Sub.md`. a rubric that no assignment uses is named after its title.
+the files are in the [rubric definition format](rubrics.md#the-rubric-definition-format).
+
+`ASSIGNMENT_RUBRICS.md`, next to the `rubrics` directory, says which assignments use which
+rubric, in the format of [the `rubrics` command](rubrics.md#attach-rubrics-to-assignments):
+
+```
+Pub/Sub Rubric (20 pts)
+  - Simple Pub/Sub
+```
+
+rubrics are matched by the title in the file, not by the filename, so two different rubrics
+need different titles: if they share one, neither is uploaded or attached. assignment names
+have to match exactly. a rubric that is already in the course, or an assignment that already
+has a different rubric, is only changed with `--force`. rubrics are uploaded last, because
+the assignments have to exist: `--modules` creates (empty) the ones that the modules
+mention.
 
 ## sharing one style across pages
 

@@ -46,7 +46,10 @@ Project Rubric (20 pts)
   - Full marks (10 pts): everything works, including edge cases
   - Partial credit (5 pts): some tests fail
   - No marks (0 pts)
-* Style (10 pts)
+* Style (10 pts): follows the style guide:
+  - names say what things are
+
+  see the syllabus for examples
   - Good (10 pts)
   - Needs work (0 pts)
 ```
@@ -55,8 +58,11 @@ Project Rubric (20 pts)
   recomputes the total from the criteria.
 - `*` starts a criterion, `-` starts a rating under it. indentation is optional but
   makes the file easier to read.
-- after the points, an optional `: long description`. descriptions are kept to one
-  line so the file stays editable.
+- after the points, an optional `: long description`. as in markdown, it continues on
+  lines that are indented more than the `*` or `-`, and blank lines separate paragraphs.
+  newlines are kept, so canvas shows the same lines.
+- a line of a description that looks like a criterion or rating (`- Full marks (10 pts)`)
+  needs a backslash in front: `\- Full marks (10 pts)`.
 
 to rename a rubric, edit the title line: the name on the command line finds the
 rubric in canvas, the title in the file is what it ends up called.

@@ -1,4 +1,5 @@
 import re
+from bs4 import BeautifulSoup
 from canvasapi.util import combine_kwargs
 from canvas_sak.core import *
 
@@ -15,14 +16,19 @@ def filter_assignment_associations(associations):
             if assoc.get('association_type') == 'Assignment']
 
 
-def find_rubrics_by_name(rubrics_list, name):
-    """Find rubrics by title: exact match first, then case-insensitive partial."""
-    exact = [r for r in rubrics_list if getattr(r, 'title', '') == name]
-    if exact:
+def find_by_name(items, name, get_name, partial=True):
+    """Find items by name: exact match first, then case-insensitive partial.
+
+    spaces around names are ignored, because they are lost in files"""
+    name = name.strip()
+    exact = [i for i in items if get_name(i).strip() == name]
+    if exact or not partial:
         return exact
-    name_lower = name.lower()
-    return [r for r in rubrics_list
-            if name_lower in getattr(r, 'title', '').lower()]
+    return [i for i in items if name.lower() in get_name(i).lower()]
+
+
+def find_rubrics_by_name(rubrics_list, name):
+    return find_by_name(rubrics_list, name, lambda r: getattr(r, 'title', ''))
 
 
 def _fmt_pts(points):
@@ -32,9 +38,30 @@ def _fmt_pts(points):
     return points
 
 
-def _one_line(text):
-    """Collapse a long description to a single line for the text format."""
-    return ' '.join(text.split())
+def _html_to_text(html):
+    """Undo what canvas does to the long description of a criterion when it is
+    saved: it escapes the text, and adds tags for newlines, links and quotes"""
+    # the <br/>\r\n of the last line of a quote is split by the end of the quote
+    html = re.sub(r"<br\s*/?>\r?((?:</div>)*)\n?", r"\1\n", html or "")
+    soup = BeautifulSoup(html, "html.parser")
+    for link in soup.select("a.show_quoted_text_link"):
+        link.decompose()
+    return soup.get_text()
+
+
+def _format_entry(marker, name, points, long_description=None):
+    """Format a title, criterion or rating as a list of lines. as in markdown, the
+    text of a list item continues on lines that are indented"""
+    name = " ".join((name or "").split("\n")).strip()
+    header = f"{marker}{name} (N/A)" if points in (None, 'N/A') else f"{marker}{name} ({_fmt_pts(points)} pts)"
+    first, *rest = (long_description or "").strip().splitlines() or [""]
+    lines = [f"{header}: {first.rstrip()}" if first else header]
+    for line in rest:
+        text = line.strip()
+        if CRITERION_RE.match(text) or RATING_RE.match(text) or ESCAPED_RE.match(text):
+            line = line.replace(text, "\\" + text)
+        lines.append((" " * len(marker) + line).rstrip())
+    return lines
 
 
 def format_rubric_definition(title, points, criteria):
@@ -43,28 +70,35 @@ def format_rubric_definition(title, points, criteria):
 
         Title (20 pts)
         * Criterion (10 pts): optional long description
+          that can have more lines
           - Rating (10 pts): optional long description
+            that can have more lines
     """
-    if points is None or points == 'N/A':
-        lines = [f"{title} (N/A)"]
-    else:
-        lines = [f"{title} ({_fmt_pts(points)} pts)"]
+    lines = _format_entry("", title, points)
     for criterion in criteria:
-        line = f"* {criterion.get('description', '')} ({_fmt_pts(criterion.get('points', 0))} pts)"
-        if criterion.get('long_description'):
-            line += f": {_one_line(criterion['long_description'])}"
-        lines.append(line)
+        # the only text of a rubric that canvas keeps as html
+        lines += _format_entry("* ", criterion.get('description'), criterion.get('points') or 0,
+                               _html_to_text(criterion.get('long_description')))
         for rating in criterion.get('ratings') or []:
-            rating_line = f"  - {rating.get('description', '')} ({_fmt_pts(rating.get('points', 0))} pts)"
-            if rating.get('long_description'):
-                rating_line += f": {_one_line(rating['long_description'])}"
-            lines.append(rating_line)
+            lines += _format_entry("  - ", rating.get('description'), rating.get('points') or 0,
+                                   rating.get('long_description'))
     return lines
+
+
+def format_rubric_associations(title, points, assignments):
+    """Format the assignments of a rubric in the format parse_rubrics_file accepts:
+
+        Title (20 pts)
+          - Assignment
+    """
+    return _format_entry("", title, points) + ([f"  - {name}" for name in assignments] or ["  (no assignments)"])
 
 
 # criterion/rating lines: name, then "(N pts)", then an optional long description
 CRITERION_RE = re.compile(r'^\*\s*(.+?)\s*\(([\d.]+)\s*pts?\)\s*(?::\s*(.*))?$')
 RATING_RE = re.compile(r'^-\s*(.+?)\s*\(([\d.]+)\s*pts?\)\s*(?::\s*(.*))?$')
+# a line of text that would otherwise be taken for a criterion or rating
+ESCAPED_RE = re.compile(r'^\\(?=[\\*-])')
 
 
 def is_rubric_definition_file(lines):
@@ -79,37 +113,48 @@ def parse_rubric_definitions(lines):
     rubrics = []
     current_rubric = None
     current_criterion = None
+    # the criterion or rating that indented lines of text belong to
+    entry = None
+    title_indent = entry_indent = blank_lines = 0
 
     for line in lines:
-        stripped = line.rstrip('\n\r').strip()
+        stripped = line.strip()
         if not stripped:
+            blank_lines += 1
             continue
+        indent = len(line) - len(line.lstrip())
 
-        match = CRITERION_RE.match(stripped)
-        if match and current_rubric is not None:
-            current_criterion = {
-                'description': match.group(1),
-                'points': float(match.group(2)),
-                'ratings': [],
-            }
+        criterion = CRITERION_RE.match(stripped) if current_rubric is not None else None
+        rating = RATING_RE.match(stripped) if current_criterion is not None else None
+        match = criterion or rating
+        if match:
+            entry = {'description': match.group(1), 'points': float(match.group(2))}
             if match.group(3):
-                current_criterion['long_description'] = match.group(3)
-            current_rubric['criteria'].append(current_criterion)
-            continue
-
-        match = RATING_RE.match(stripped)
-        if match and current_criterion is not None:
-            rating = {'description': match.group(1), 'points': float(match.group(2))}
-            if match.group(3):
-                rating['long_description'] = match.group(3)
-            current_criterion['ratings'].append(rating)
+                entry['long_description'] = match.group(3)
+            if criterion:
+                entry['ratings'] = []
+                current_criterion = entry
+                current_rubric['criteria'].append(entry)
+            else:
+                current_criterion['ratings'].append(entry)
+            entry_indent, blank_lines = indent, 0
             continue
 
         match = re.match(r'^(.+?)\s*\(\s*(?:[\d.]+\s*pts?|N/A)\s*\)\s*$', stripped, re.IGNORECASE)
-        if match and not stripped.startswith(('-', '*')):
+        if match and not stripped.startswith(('-', '*')) and (entry is None or indent <= title_indent):
             current_rubric = {'title': match.group(1), 'criteria': []}
-            current_criterion = None
+            current_criterion = entry = None
+            title_indent, blank_lines = indent, 0
             rubrics.append(current_rubric)
+        elif entry is not None and indent > entry_indent:
+            # the text of a list item starts after its marker
+            text = " " * (indent - entry_indent - 2) + ESCAPED_RE.sub("", stripped)
+            if 'long_description' in entry:
+                text = entry['long_description'] + "\n" * (blank_lines + 1) + text
+            entry['long_description'] = text
+            blank_lines = 0
+        elif entry is not None:
+            warn(f"ignoring a line that is not indented like the text above it: {stripped}")
 
     return rubrics
 
@@ -120,11 +165,7 @@ def select_rubric_definitions(definitions, name):
     partial."""
     if len(definitions) == 1:
         return definitions
-    exact = [d for d in definitions if d['title'] == name]
-    if exact:
-        return exact
-    name_lower = name.lower()
-    return [d for d in definitions if name_lower in d['title'].lower()]
+    return find_by_name(definitions, name, lambda d: d['title'])
 
 
 def build_criteria_param(criteria):
@@ -145,6 +186,150 @@ def build_criteria_param(criteria):
         }
         for i, criterion in enumerate(criteria)
     }
+
+
+# where {upload,download}-course-content keep the rubrics
+RUBRICS_DIR = "rubrics"
+ASSIGNMENT_RUBRICS_FILE = "ASSIGNMENT_RUBRICS.md"
+
+
+def rubric_files(rubrics):
+    """Lay out the rubrics of a course as files.
+
+    rubrics is a list of {title, points, criteria, assignments (names)}. each
+    rubric goes to a file named after the first assignment that uses it, and
+    ASSIGNMENT_RUBRICS.md has the assignments of each rubric.
+
+    Returns ({path: content}, warnings).
+    """
+    merged = {}
+    for rubric in rubrics:
+        title = rubric['title'].strip()
+        definition = "\n".join(format_rubric_definition(title, rubric['points'], rubric['criteria'])) + "\n"
+        # canvas makes a copy of a rubric when it is used for another assignment
+        assignments = merged.setdefault((title, definition), (rubric['points'], []))[1]
+        assignments.extend(name.strip() for name in rubric['assignments'])
+
+    files, used, warnings, associations = {}, set(), [], []
+    titles = [title for title, _ in merged]
+    for title in dict.fromkeys(titles):
+        if titles.count(title) > 1:
+            warnings.append(f"there are {titles.count(title)} different rubrics called {title}. "
+                            "rename them, otherwise they cannot be told apart when uploading")
+    for (title, definition), (points, assignments) in merged.items():
+        base = name = safe_filename(assignments[0] if assignments else title)
+        count = 1
+        # not every filesystem is case sensitive
+        while name.lower() in used:
+            count += 1
+            name = f"{base}-{count}"
+        used.add(name.lower())
+        files[f"{RUBRICS_DIR}/{name}.md"] = definition
+        associations += format_rubric_associations(title, points, assignments)
+    if files:
+        files[ASSIGNMENT_RUBRICS_FILE] = "\n".join(associations) + "\n"
+    return files, warnings
+
+
+def fetch_rubrics(course):
+    """Generate the {title, points, criteria, assignments (names)} of each rubric of a course"""
+    names = {a.id: a.name for a in course.get_assignments()}
+    for rubric in course.get_rubrics():
+        title = getattr(rubric, 'title', 'Untitled')
+        try:
+            detailed = course.get_rubric(rubric.id, include=['assignment_associations'])
+        except Exception as e:
+            warn(f"could not fetch rubric {title}: {e}")
+            continue
+        ids = [a.get('association_id')
+               for a in filter_assignment_associations(getattr(detailed, 'associations', None) or [])]
+        yield {'title': title, 'points': getattr(rubric, 'points_possible', None),
+               'criteria': getattr(detailed, 'data', None) or [],
+               'assignments': [names.get(id, f"Assignment ID {id}") for id in ids]}
+
+
+def save_rubric(course, spec, rubric_id, dryrun):
+    """Update a rubric with a parsed definition, or create it if rubric_id is None.
+
+    Returns the id of the rubric, or None if it was not saved."""
+    action = 'create' if rubric_id is None else 'update'
+    description = (f"rubric {spec['title']} ({len(spec['criteria'])} criteria, "
+                   f"{_fmt_pts(sum(c['points'] for c in spec['criteria']))} pts)")
+    if dryrun:
+        info(f"would {action} {description}")
+        return None
+    body = {'title': spec['title'], 'criteria': build_criteria_param(spec['criteria'])}
+    try:
+        if rubric_id is None:
+            rubric_id = course.create_rubric(rubric=body)['rubric'].id
+        else:
+            course._requester.request('PUT', f'courses/{course.id}/rubrics/{rubric_id}',
+                                      _kwargs=combine_kwargs(rubric=body))
+    except Exception as e:
+        warn(f"failed to {action} {description}: {e}")
+        return None
+    info(f"{action}d {description}")
+    return rubric_id
+
+
+def attach_rubrics(course, associations, rubric_ids, dryrun, force, partial):
+    """Attach rubrics to assignments.
+
+    associations comes from parse_rubrics_file, and rubric_ids has the list of
+    ids for each title (see rubric_ids_by_title). force replaces the rubric of
+    an assignment that already has a different one. partial also accepts part of
+    an assignment's name.
+    """
+    assignments = list(course.get_assignments())
+    # {assignment id: (rubric id, used for grading)}, kept up to date because the
+    # assignment can be listed again under another rubric
+    attached = {a.id: ((getattr(a, 'rubric_settings', None) or {}).get('id'),
+                       getattr(a, 'use_rubric_for_grading', True)) for a in assignments}
+    for title, names in associations:
+        ids = rubric_ids.get(title, [])
+        if not ids:
+            warn(f"rubric {title} not found")
+            continue
+        if names and len(ids) > 1:
+            warn(f"not attaching rubric {title}: the course has {len(ids)} rubrics with that title")
+            continue
+        for name in names:
+            matches = find_by_name(assignments, name, lambda a: a.name, partial)
+            if len(matches) != 1:
+                warn(f"cannot attach rubric {title}: " +
+                     (f"{name} matches {[a.name for a in matches[:5]]}" if matches else f"assignment {name} not found"))
+                continue
+            assignment = matches[0]
+            current, graded = attached[assignment.id]
+            if current is not None and current == ids[0] and (graded or not force):
+                info(f"rubric {title} already attached to {assignment.name}")
+            elif current is not None and not force:
+                warn(f"{assignment.name} has a different rubric. use --force to replace it with {title}")
+            else:
+                if dryrun:
+                    info(f"would attach {title} to {assignment.name}")
+                else:
+                    try:
+                        course.create_rubric_association(rubric_association={
+                            'rubric_id': ids[0],
+                            'association_id': assignment.id,
+                            'association_type': 'Assignment',
+                            'use_for_grading': True,
+                            'purpose': 'grading'
+                        })
+                        info(f"attached {title} to {assignment.name}")
+                    except Exception as e:
+                        warn(f"failed to attach {title} to {assignment.name}: {e}")
+                        continue
+                attached[assignment.id] = (ids[0], True)
+
+
+def rubric_ids_by_title(rubrics_list):
+    """Map each title, without the spaces around it that are lost in files, to the ids of its rubrics"""
+    ids = defaultdict(list)
+    for rubric in rubrics_list:
+        ids[getattr(rubric, 'title', '').strip()].append(rubric.id)
+    return ids
 
 
 def parse_rubrics_file(file):
@@ -174,16 +359,16 @@ def parse_rubrics_file(file):
         if any(re.match(pat, stripped, re.IGNORECASE) for pat in skip_patterns):
             continue
 
-        # Skip lines ending with colon (headers)
-        if stripped.endswith(':'):
-            continue
-
         # Match assignment line: starts with "-" with optional whitespace around it
         assignment_match = re.match(r'^\s*-\s*(.+)$', line)
         if assignment_match and current_rubric:
             assignment_name = assignment_match.group(1).strip()
             if assignment_name:
                 current_assignments.append(assignment_name)
+            continue
+
+        # Skip lines ending with colon (headers)
+        if stripped.endswith(':'):
             continue
 
         # Match rubric line: must have "(XX pts)" or "(N/A)" or similar at end
@@ -240,35 +425,7 @@ def rubrics(course, rubric, active, update_file, dryrun):
     canvas = get_canvas_object()
     course = get_course(canvas, course, is_active=active)
 
-    # Build maps for lookups
     rubrics_list = list(course.get_rubrics())
-    rubric_by_name = {getattr(r, 'title', ''): r for r in rubrics_list}
-
-    assignment_data = list(course.get_course_level_assignment_data())
-    assignment_by_id = {a['assignment_id']: a['title'] for a in assignment_data}
-
-    def find_assignment(name):
-        """Find assignment by exact match first, then partial match."""
-        # Exact match
-        for a in assignment_data:
-            if a['title'] == name:
-                return a['assignment_id'], a['title']
-        # Partial match (case-insensitive)
-        name_lower = name.lower()
-        matches = [(a['assignment_id'], a['title']) for a in assignment_data
-                   if name_lower in a['title'].lower()]
-        if len(matches) == 1:
-            return matches[0]
-        if len(matches) > 1:
-            warn(f'  Multiple matches for "{name}": {[m[1] for m in matches[:5]]}')
-            return None, None
-        # Try to find similar names for helpful error message
-        similar = [(a['assignment_id'], a['title']) for a in assignment_data
-                   if any(word in a['title'].lower() for word in name_lower.split('-') if len(word) > 2)
-                   or any(word in a['title'].lower() for word in name_lower.split('_') if len(word) > 2)]
-        if similar:
-            warn(f'  Did you mean: {[m[1] for m in similar[:3]]}?')
-        return None, None
 
     if update_file:
         update_lines = update_file.read().splitlines()
@@ -290,37 +447,14 @@ def rubrics(course, rubric, active, update_file, dryrun):
                 error(f'Multiple rubric definitions match "{rubric}": '
                       f'{[d["title"] for d in selected]}')
                 sys.exit(2)
-            spec = selected[0]
-            title = spec['title']
-
             targets = find_rubrics_by_name(rubrics_list, rubric)
             if len(targets) > 1:
                 error(f'Multiple rubrics match "{rubric}" in course: '
                       f'{[getattr(r, "title", "") for r in targets]}')
                 sys.exit(2)
-            existing = targets[0] if targets else None
-
-            total = _fmt_pts(sum(c['points'] for c in spec['criteria']))
-            action = 'update' if existing else 'create'
+            save_rubric(course, selected[0], targets[0].id if targets else None, dryrun)
             if dryrun:
-                info(f"Would {action} rubric: {title} "
-                     f"({len(spec['criteria'])} criteria, {total} pts)")
                 dryrun_warn()
-                return
-
-            rubric_body = {'title': title,
-                           'criteria': build_criteria_param(spec['criteria'])}
-            try:
-                if existing:
-                    course._requester.request(
-                        'PUT', f'courses/{course.id}/rubrics/{existing.id}',
-                        _kwargs=combine_kwargs(rubric=rubric_body))
-                else:
-                    course.create_rubric(rubric=rubric_body)
-                info(f"{action.capitalize()}d rubric: {title} "
-                     f"({len(spec['criteria'])} criteria, {total} pts)")
-            except Exception as e:
-                warn(f"Failed to {action} rubric {title}: {e}")
             return
 
         # Association mode: apply rubric-to-assignment associations from file
@@ -335,39 +469,7 @@ def rubrics(course, rubric, active, update_file, dryrun):
             error("No rubrics found in file")
             sys.exit(2)
 
-        for rubric_name, assignments in parsed:
-            if rubric_name not in rubric_by_name:
-                error(f'Rubric "{rubric_name}" not found in course')
-                continue
-
-            rubric = rubric_by_name[rubric_name]
-            info(f"Rubric: {rubric_name}")
-
-            for assignment_name in assignments:
-                assignment_id, actual_name = find_assignment(assignment_name)
-                if not assignment_id:
-                    warn(f'  Assignment "{assignment_name}" not found')
-                    continue
-
-                display_name = actual_name if actual_name != assignment_name else assignment_name
-
-                if dryrun:
-                    info(f"  Would associate: {display_name}")
-                else:
-                    try:
-                        course.create_rubric_association(
-                            rubric_association={
-                                'rubric_id': rubric.id,
-                                'association_id': assignment_id,
-                                'association_type': 'Assignment',
-                                'use_for_grading': True,
-                                'purpose': 'grading'
-                            }
-                        )
-                        info(f"  Associated: {display_name}")
-                    except Exception as e:
-                        warn(f"  Failed to associate {display_name}: {e}")
-
+        attach_rubrics(course, parsed, rubric_ids_by_title(rubrics_list), dryrun, force=True, partial=True)
         if dryrun:
             dryrun_warn()
         return
@@ -403,27 +505,6 @@ def rubrics(course, rubric, active, update_file, dryrun):
         output("  No rubrics found")
         return
 
-    for rubric in rubrics_list:
-        title = getattr(rubric, 'title', 'Untitled')
-        points = getattr(rubric, 'points_possible', 'N/A')
-        rubric_id = rubric.id
-
-        output(f"\n  {title} ({points} pts)")
-
-        # Get rubric with associations to find linked assignments
-        try:
-            detailed_rubric = course.get_rubric(rubric_id, include=['assignment_associations'])
-            associations = getattr(detailed_rubric, 'associations', [])
-
-            grading_assocs = filter_assignment_associations(associations)
-            if grading_assocs:
-                for assoc in grading_assocs:
-                    assoc_id = assoc.get('association_id')
-                    if assoc_id in assignment_by_id:
-                        output(f"    - {assignment_by_id[assoc_id]}")
-                    else:
-                        output(f"    - Assignment ID {assoc_id}")
-            else:
-                output("    (no assignments)")
-        except Exception as e:
-            warn(f"    Could not fetch associations: {e}")
+    for rubric in fetch_rubrics(course):
+        for line in format_rubric_associations(rubric['title'], rubric['points'], rubric['assignments']):
+            output(line)

@@ -5,6 +5,7 @@ from string import Template
 from bs4 import BeautifulSoup
 
 from canvas_sak.commands.download_canvas_course import discussion_filename, ensure_dirs
+from canvas_sak.commands.rubrics import rubric_files
 from canvas_sak.commands.upload_canvas_course import (CANVAS_FILES_ROOT, page_name_to_url,
                                                       template_identifiers)
 from canvas_sak.core import *
@@ -355,6 +356,30 @@ class CourseExport:
                 used |= quiz_questions(qti)
         return len(set().union(*(bank_questions(b) for b in self.banks.values())) - used)
 
+    def rubric_files(self):
+        root = self.read_xml("course_settings/rubrics.xml")
+        if root is None:
+            return {}
+        assignments = defaultdict(list)
+        for resource in self.resources.values():
+            data = resource.data[0] if isinstance(resource.data, tuple) else resource.data
+            for assignment in data.iter("assignment") if isinstance(data, ET.Element) else []:
+                assignments[child_text(assignment, "rubric_identifierref")].append(resource.title)
+
+        def entry(element):
+            return {"description": child_text(element, "description"),
+                    "long_description": child_text(element, "long_description"),
+                    "points": float(child_text(element, "points") or 0)}
+
+        files, warnings = rubric_files([
+            {"title": child_text(rubric, "title"), "points": float(child_text(rubric, "points_possible") or 0),
+             "criteria": [{**entry(c), "ratings": [entry(r) for r in c.iter("rating")]}
+                          for c in rubric.iter("criterion")],
+             "assignments": assignments[rubric.get("identifier")]} for rubric in root.iter("rubric")])
+        for message in warnings:
+            warn(message)
+        return files
+
     def render_modules(self):
         lines = []
         for module in self.modules:
@@ -451,7 +476,7 @@ def export_to_md(export, dryrun, target, template_files, force):
     cannot express, such as styled blocks, is kept as html inside of the
     markdown file. quizzes are
     written in text2qti format: run text2qti on them, and upload the result with
-    upload-qti-quiz. rubrics are not converted.
+    upload-qti-quiz.
     """
     templates = [PageTemplate(t) for t in template_files]
     try:
@@ -483,6 +508,8 @@ def export_to_md(export, dryrun, target, template_files, force):
         for resource in course.of_type("Assignment"):
             course.resolve_links(resource)
             writer.write(resource.path, course.render_assignment(resource))
+        for path, content in course.rubric_files().items():
+            writer.write(path, content)
         for identifier, resource in list(course.resources.items()):
             if resource.type == "Quiz":
                 content = course.render_quiz(identifier, resource)

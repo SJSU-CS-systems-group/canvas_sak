@@ -2,6 +2,17 @@
 
 ## unreleased
 
+- `upload-course-content` and `download-course-content` handle rubrics with
+  `--rubrics` (and `--all`): each rubric is a file in `rubrics/` named after
+  its assignment, and `ASSIGNMENT_RUBRICS.md` has the assignments of each
+  rubric in the format of the `rubrics` command. `export-to-md` writes them too
+- `rubrics --update-with`: an assignment name that ends with a colon is no
+  longer skipped
+- `rubrics`: the listing has the same layout as `ASSIGNMENT_RUBRICS.md`. a title
+  that several rubrics share is reported rather than attaching the last one
+- `rubrics`: long descriptions can have several lines, indented as in markdown,
+  instead of being joined into one. they are shown as text rather than as the
+  html that canvas makes of them (`&#39;`, links)
 - new `export-to-md` command: converts a canvas export (`.imscc`) into the
   directory of markdown files that `upload-course-content` and
   `download-course-content` work with, without accessing canvas. pages,

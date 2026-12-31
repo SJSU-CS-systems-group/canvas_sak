@@ -1,6 +1,9 @@
 """Tests for rubric association filtering in rubrics.py"""
 
+import html
 from types import SimpleNamespace
+
+import pytest
 
 from canvas_sak.commands.rubrics import (
     build_criteria_param,
@@ -88,6 +91,69 @@ CRITERIA = [
         ],
     },
 ]
+
+
+@pytest.mark.parametrize("text", ["Escaping &amp; in HTML", "The <br> tag", "Use &lt;br&gt;", "a &amp;lt; b", "a  b"])
+def test_names_are_plain_text(text):
+    """canvas only keeps the long description of a criterion as html"""
+    assert format_rubric_definition(text, 1, [
+        {"description": text, "points": 1, "ratings": [{"description": text, "points": 1, "long_description": text}]}
+    ]) == [f"{text} (1 pts)", f"* {text} (1 pts)", f"  - {text} (1 pts): {text}"]
+
+
+@pytest.mark.parametrize("stored, text", [
+    ("it&#39;s &quot;a &lt; b&quot;", "it's \"a < b\""),
+    ("uses &lt;br&gt; and &amp;amp;", "uses <br> and &amp;"),
+    ("one<br/>\r\ntwo<br/>\r\n<br/>\r\nthree", "one\n  two\n\n  three"),
+    ("see <a href='http://x.org/?a=1&amp;b=2'>x.org/?a=1&amp;b=2</a>.", "see x.org/?a=1&b=2."),
+    ("a<br/>\r\n<div class='quoted_text_holder'><a href='#' class='show_quoted_text_link'>show quoted text</a>"
+     "<div class='quoted_text' style='display: none;'>&gt; b<br/>\r</div></div>\nc", "a\n  > b\n  c"),
+])
+def test_long_description_of_a_criterion_is_html(stored, text):
+    """as made by format_message of canvas"""
+    lines = format_rubric_definition("R", 1, [{"description": "C", "points": 1, "long_description": stored}])
+    assert lines[1:] == f"* C (1 pts): {text}".split("\n")
+
+
+@pytest.mark.parametrize("text", [
+    "one\ntwo",
+    "two  spaces\n\n\nand paragraphs",
+    "- a list\n- of things\n  - nested\n* another",
+    "lines that look like entries\n- Full (10 pts)\n* Works (10 pts): yes\n  - None (0 pts)\nTitle (10 pts)",
+    "backslashes\n\\- Full (10 pts)\n\\\\* x\n\\frac",
+])
+def test_multiline_text_round_trips(text):
+    criteria = [{"description": "C", "points": 1.0, "long_description": html.escape(text).replace("\n", "<br/>\r\n"),
+                 "ratings": [{"description": "Yes", "points": 1.0, "long_description": text},
+                             {"description": "No", "points": 0.0}]},
+                {"description": "D", "points": 2.0, "ratings": []}]
+    # indented as a whole too, as the listing once was
+    for indent in "", "  ":
+        lines = [indent + line for line in format_rubric_definition("R", 3, criteria) + ["R2 (0 pts)"]]
+        assert parse_rubric_definitions(lines) == [
+            {"title": "R", "criteria": [{**criteria[0], "long_description": text}, criteria[1]]},
+            {"title": "R2", "criteria": []}]
+
+
+def test_hand_written_multiline_text(capsys):
+    assert parse_rubric_definitions("""\
+R (1 pts)
+* C (1 pts):
+  starts on the next line
+    indented
+
+  - Yes (1 pts): a
+   b
+not indented
+""".splitlines()) == [{"title": "R", "criteria": [
+        {"description": "C", "points": 1.0, "long_description": "starts on the next line\n  indented",
+         "ratings": [{"description": "Yes", "points": 1.0, "long_description": "a\nb"}]}]}]
+    assert "not indented" in capsys.readouterr().err
+
+
+def test_newline_in_a_name():
+    """(N pts) has to be on the same line as the name"""
+    assert format_rubric_definition("R", 1, [{"description": "a\nb", "points": 1}])[1] == "* a b (1 pts)"
 
 
 class TestRubricDefinitionRoundTrip:
