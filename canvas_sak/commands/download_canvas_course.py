@@ -16,13 +16,16 @@ def download_modules(course, target, dryrun):
     def named_inner_module_to_str(module_item):
         module_item_target_name = None
         if hasattr(module_item, 'content_id'):
-            record = rr4id[module_item.type + str(module_item.content_id)]
+            record = rr4id.get(module_item.type + str(module_item.content_id))
+        else:
+            record = rr4url.get(getattr(module_item, "page_url", None))
+        if record:
             module_item_target_name = record.name
             if record.type == "File" and local_names[record.id] != despace(record.name):
                 # the name that upload-course-content gives it
                 module_item_target_name = f"{CANVAS_FILES_ROOT}/{course_file_path('files/' + local_names[record.id])}"
         else:
-            module_item_target_name = rr4url[module_item.page_url].name
+            warn(f"{module_item.title} refers to a {module_item.type} that is not in the course")
 
         if module_item_target_name == module_item.title:
             module_item_target_name = None

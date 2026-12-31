@@ -105,7 +105,7 @@ SETTINGS = re.compile(SETTINGS_START.pattern + r"(.*?)^---[ \t]*(?:\r?\n|\Z)", r
 BOOLEANS = ("published", "front_page", "omit_from_final_grade", "peer_reviews", "use_rubric_for_grading",
             "allow_rating", "only_graders_can_rate", "require_sequential_progress", "new_tab")
 DATES = ("unlock_at", "due_at", "lock_at", "publish_at", "delayed_post_at", "posted_at")
-LISTS = ("submission_types", "allowed_extensions", "overrides", "prerequisite_module_ids")
+LISTS = ("submission_types", "allowed_extensions", "overrides", "prerequisite_module_ids", "data")
 
 
 def find_ids(value):
@@ -123,7 +123,8 @@ class Thing:
     """Something in a course. settings has the attributes that can be changed, with their defaults"""
     settings = {}
 
-    def __init__(self, course, id, **values):
+    # somebody can add a setting with any name, also one that is used here. that is what the / is for
+    def __init__(self, course, id, /, **values):
         self.course = course
         self.id = id
         for name, default in self.settings.items():
@@ -148,7 +149,7 @@ class Thing:
     def convert_override(self, override):
         sections = {section.id: section.name for section in self.course.get_sections()}
         override["id"] = self.course.use_id(override.get("id"))
-        override.setdefault("title", sections.get(override.get("course_section_id"), "some students"))
+        override["title"] = str(override.get("title") or sections.get(override.get("course_section_id"), "some students"))
         return {name: self.course.to_utc(value, name) if name in DATES else value for name, value in override.items()}
 
     def change(self, params):
@@ -173,7 +174,7 @@ class Document(Thing):
     directory = None
     title_name, body_name = "title", None
 
-    def __init__(self, course, id, path, body, **values):
+    def __init__(self, course, id, path, body, /, **values):
         super().__init__(course, id, **values)
         self.path = path
         setattr(self, self.body_name, body)
@@ -352,7 +353,7 @@ class ModuleItem(Thing):
     # an item only has the ones that its type needs
     targets = {"content_id": None, "page_url": None, "external_url": None, "new_tab": False}
 
-    def __init__(self, course, id, **values):
+    def __init__(self, course, id, /, **values):
         targets = {name: values.pop(name) for name in self.targets if name in values}
         super().__init__(course, id, **values)
         self.indent = int(self.indent)
@@ -360,6 +361,8 @@ class ModuleItem(Thing):
             targets.setdefault("new_tab", False)
         for name, value in targets.items():
             setattr(self, name, self.convert(name, value))
+        if self.type == "Page" and self.target():
+            self.page_url = self.target().url  # somebody can write it in another case
 
     def values(self):
         return {**super().values(), **{name: getattr(self, name) for name in self.targets if hasattr(self, name)}}
@@ -379,10 +382,10 @@ class Module(Thing):
     settings = {"name": "", "published": True, "unlock_at": None, "require_sequential_progress": False,
                 "prerequisite_module_ids": []}
 
-    def __init__(self, course, id, items=(), **values):
+    def __init__(self, course, id, /, items=(), **values):
         super().__init__(course, id, **values)
         self.items = [ModuleItem(course, course.use_id(item.pop("id", None)), **item)
-                      for item in (dict(item) for item in items)]
+                      for item in map(dict, items or ())]
 
     def values(self):
         return {**super().values(), "items": [item.values() for item in self.items]}
@@ -595,7 +598,11 @@ class Course:
 
     def use_id(self, id):
         """Return the id of something that was read. it gets one if it has none"""
-        return self.new_id() if id is None else id
+        if id is None:
+            return self.new_id()
+        if not isinstance(id, int):
+            raise CourseError(f"id: {id} is not usable. it has to be a number")
+        return id
 
     def to_utc(self, date, name):
         if not date:
@@ -631,6 +638,7 @@ class Course:
         self.load()
         for section in self.settings.get("sections") or []:
             section["id"] = self.use_id(section.get("id"))
+            section["name"] = str(section.get("name") or section["id"])
         return [SimpleNamespace(**section) for section in self.settings.get("sections") or []]
 
     def get_tabs(self):
@@ -792,7 +800,7 @@ class Course:
             root = self._path("files")
             there = {os.path.relpath(os.path.join(parent, name), root).replace(os.sep, "/")
                      for parent, _, names in os.walk(root) for name in names}
-            known = self._list("files.yml") or {}
+            known = {self.use_id(id): path for id, path in dict(self._list("files.yml")).items()}
             self._files = [File(self, id, path) for id, path in known.items() if path in there]
             new = there.difference(known.values())
             self._files += [File(self, self.new_id(), path) for path in sorted(new)]
@@ -818,6 +826,20 @@ class Course:
             folders[file.folder].append(file)
         return [Folder(name, files) for name, files in sorted(folders.items())]
 
+    def _name_on_disk(self, path):
+        """For some computers Docs/a.txt and docs/A.txt are the same file. then what is there keeps its name, because
+        that is the one that GitHub gets"""
+        directory = os.path.join(self.directory, "files")
+        names = []
+        for name in path.split("/"):
+            full = os.path.join(directory, name)
+            there = os.listdir(directory) if os.path.exists(full) else [name]
+            if name not in there:
+                name = next(other for other in there if os.path.samefile(os.path.join(directory, other), full))
+            names.append(name)
+            directory = os.path.join(directory, name)
+        return "/".join(names)
+
     def upload(self, file, parent_folder_path="", name=None):
         """Add a file, or replace the one with that name. it keeps its id, so everything still refers to it"""
         folders = [folder for folder in parent_folder_path.split("/") if folder]
@@ -830,11 +852,9 @@ class Course:
         if os.path.getsize(file) > MAX_FILE_SIZE:
             raise CourseError(f"{path} is larger than 100 MB, which GitHub does not take")
         files = self.get_files()
+        path = self._name_on_disk(path)
         target = self._path(f"files/{path}")
-        # for some computers a.txt and A.txt are the same file. then it keeps its name
-        existing = next((f for f in files if f.path == path or os.path.exists(target) and os.path.samefile(f.local, target)),
-                        None)
-        path = existing.path if existing else path
+        existing = next((f for f in files if f.path == path), None)
         os.makedirs(os.path.dirname(target), exist_ok=True)
         shutil.copyfile(file, target)
         new = File(self, existing.id if existing else self.new_id(), path)

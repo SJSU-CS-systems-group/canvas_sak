@@ -165,6 +165,22 @@ class TestWhatIsNotShown:
         self.check(site)
         assert f"item {target.id}" in site["modules.html"] and "key.pdf" not in " ".join(site)
 
+    @pytest.mark.parametrize("module", [{}, {"unlock_at": FUTURE}, {"published": False}])
+    @pytest.mark.parametrize("kind", ["Page", "Assignment", "File"])
+    def test_only_unpublished_items(self, course, build, tmp_path, module, kind):
+        """it is still in a module, so it isn't open for everybody"""
+        course.create_page({"title": "a", "published": True})
+        if kind == "Page":
+            target = course.create_page({"title": "b", "published": True, "body": "SECRET"})
+        elif kind == "Assignment":
+            target = course.create_assignment({"name": "b", "published": True, "description": "SECRET"})
+        else:
+            target = course.get_file(add_file(course, tmp_path, "key.pdf", "SECRET"))
+            course.get_page("a").edit({"body": f'<a href="/courses/{ID}/files/{target.id}">x</a>'})
+        add_module(course, target, **module).items[0].published = False
+        course.save_modules()
+        self.check(build())
+
     def test_links_to_modules_in_other_case(self, course, build):
         """canvas doesn't care about it either"""
         page = course.create_page({"title": "exam info", "published": True, "body": "SECRET"})
@@ -293,6 +309,16 @@ class TestAvailabilityDate:
 
 
 class TestLinks:
+    @pytest.mark.parametrize("url", ["https://example.com]", "http://[your-ip:8080/x"])
+    def test_what_is_not_a_url(self, course, tmp_path, url):
+        """announcement post makes the first one from a text in brackets"""
+        course.create_page({"title": "a", "published": True, "body": f'<a href="{url}">hello</a>'})
+        course.create_module({"name": "M"}).create_module_item({"title": "there", "type": "ExternalUrl", "external_url": url})
+        build_site(course, str(tmp_path / "site"), NOW)
+        assert "hello" in (tmp_path / "site/pages/a.html").read_text()
+        modules = (tmp_path / "site/modules.html").read_text()
+        assert "there" in modules and url not in modules
+
     @pytest.fixture
     def link(self, course, build):
         def link(url, kind="page"):

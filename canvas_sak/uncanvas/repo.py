@@ -123,6 +123,13 @@ def checkouts():
     return names
 
 
+def check_original(course, id, name):
+    """A copy of a repo has the id of the first course, which is in its links, and the address of its web site"""
+    if course.id != id:
+        raise CourseError(f"{name} is a copy of another course, which doesn't work. make a new one with create-course, and "
+                          "copy the content with download-course-content and upload-course-content")
+
+
 def find_courses():
     courses = []
     for repo in find_repos():
@@ -131,8 +138,10 @@ def find_courses():
             continue
         checkout = Checkout(repo["databaseId"], repo["nameWithOwner"], repo["url"] + ".git", repo["defaultBranchRef"]["name"])
         try:
-            courses.append(Course(settings=read_yaml(repo["object"].get("text") or "", "course.yml"), opened=checkout.open))
-            courses[-1].checkout = checkout
+            course = Course(settings=read_yaml(repo["object"].get("text") or "", "course.yml"), opened=checkout.open)
+            check_original(course, repo["databaseId"], checkout.name)
+            course.checkout = checkout
+            courses.append(course)
         except CourseError as e:
             warn(f"skipping {repo['nameWithOwner']}: {e.message}")
     return courses
@@ -193,9 +202,13 @@ class Checkout:
             lock(self.directory)
             if not self.update():
                 shutil.rmtree(self.directory, ignore_errors=True)
-                # a link could go to a file outside of the repo, so they become files. autocrlf would change the text
+                # a link could go to a file outside of the repo, so git doesn't make them. autocrlf would change the text
                 git(COURSES, "clone", "-c", "core.symlinks=false", "-c", "core.autocrlf=false", "--depth", "1", "--",
                     self.url, self.directory)
+            links = [entry.partition("\t")[2] for entry in git(self.directory, "ls-files", "-s", "-z").split("\0")
+                     if entry.startswith("120000 ")]
+            if links:  # GitHub doesn't build the web site with them either
+                raise CourseError(f"{links[0]} is a link. a course can only have files")
             self.is_open = True
         return self.directory
 

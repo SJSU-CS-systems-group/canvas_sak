@@ -38,6 +38,14 @@ def dates_that_show_something(course):
             yield override.get("unlock_at")
 
 
+def parse_url(url, base=""):
+    """Return the parts of a url, or None if it isn't one"""
+    try:
+        return urlparse(urljoin(base, url))
+    except ValueError:
+        return None
+
+
 class Site:
     def __init__(self, course, now):
         self.course = course
@@ -46,13 +54,14 @@ class Site:
         self.files = {}  # path: File. only what something on the site refers to
         self.messages = []
         self.tabs = {tab.id: tab.label for tab in course.get_tabs() if not tab.hidden or tab.id == "home"}
-        # what is in a module is only available when one of its modules is
+        # what is in a module is only available when one of its modules is. an item that is not published doesn't open
+        # it, but it is not for everybody because of that: then the list is empty
         self.in_modules = {}
         for module in course.get_modules():
             for item in module.items:
                 target = item.target()
-                if target and item.published:
-                    self.in_modules.setdefault((type(target), target.id), []).append(module)
+                if target:
+                    self.in_modules.setdefault((type(target), target.id), []).extend([module] if item.published else [])
 
     # what the students can see
 
@@ -86,7 +95,7 @@ class Site:
     def is_available(self, thing):
         """Whether the students can see what is in it"""
         modules = self.in_modules.get((type(thing), thing.id))
-        if not self.is_listed(thing) or modules and not any(self.is_open(module) for module in modules):
+        if not self.is_listed(thing) or modules is not None and not any(self.is_open(module) for module in modules):
             return False
         return type(thing).__name__ != "Assignment" or self.is_past(self.opens(thing))
 
@@ -99,7 +108,7 @@ class Site:
         if type(thing).__name__ == "Assignment" and self.opens(thing):
             dates.append(self.opens(thing))
         modules = self.in_modules.get((type(thing), thing.id))
-        if modules:
+        if modules is not None:
             opening = [m.unlock_at for m in modules if m.published]
             if not opening:
                 return self.note("not available yet")  # nobody knows when the module will be published
@@ -151,7 +160,10 @@ class Site:
 
     def resolve(self, url, source, base):
         """Return the url for the site, or None if there is nothing. base is where canvas has the source"""
-        full = urlparse(urljoin(BASE + base, url.strip()))
+        full = parse_url(url.strip(), BASE + base)
+        if not full:
+            self.messages.append(f"{source.title}: {url} is not a link that works")
+            return None
         if full.scheme in ("http", "https", "mailto", "tel", "data") and full.netloc != urlparse(BASE).netloc:
             return url
         if url.startswith("#"):
@@ -299,7 +311,7 @@ class Site:
         else:
             if item.type.startswith("External"):
                 url = getattr(item, "external_url", None) or ""
-                if not closed and urlparse(url).scheme in ("http", "https"):
+                if not closed and parse_url(url) and parse_url(url).scheme in ("http", "https"):
                     new_tab = ' target="_blank" rel="noopener"' if item.new_tab else ""
                     link = f'<a href="{escape(url)}"{new_tab}>{escape(item.title)}</a>'
             elif not target or not self.is_listed(target):

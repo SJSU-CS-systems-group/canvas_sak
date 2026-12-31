@@ -146,6 +146,27 @@ class TestMadeByHand:
         assert last.get_assignments()[0].overrides[0]["course_section_id"] == last.get_sections()[1].id
         assert last.get_assignments()[0].overrides[0]["title"] == "B"
 
+    def test_lists_that_are_empty(self, course):
+        write_files(course.directory, {"modules.yml": "- name: M\n  items:\n", "rubrics.yml": "- title: R\n  data:\n"})
+        again = course.reopen()
+        assert again.get_modules()[0].items == [] and again.get_rubrics()[0].data == []
+
+    def test_names_that_are_numbers(self, course):
+        settings = read_yaml(files(course)["course.yml"].decode(), "course.yml")
+        write_files(course.directory, {"course.yml": write_yaml({**settings, "sections": [{"id": 1, "name": 1}]}),
+                                       "assignments/a.html": "---\noverrides:\n- course_section_id: 1\n- title: 2\n---\n"})
+        again = course.reopen()
+        assert again.get_sections()[0].name == "1"
+        assert [override["title"] for override in again.get_assignments()[0].overrides] == ["1", "2"]
+
+    @pytest.mark.parametrize("name", ["body", "path", "course", "self"])
+    def test_settings_with_any_name(self, course, name):
+        write_files(course.directory, {"pages/a.html": f"---\ntitle: a\n{name}: x\n---\ntext"})
+        page = course.reopen().get_page("a")
+        assert page.body == "text"
+        page.edit({"title": "b"})
+        assert f"{name}: x" in files(course)["pages/a.html"].decode()
+
     def test_module_items_without_a_target(self, course):
         write_files(course.directory, {"modules.yml": "- name: M\n  items:\n  - {title: a, type: Page}\n  - {title: b, type: File}\n",
                                        "pages/a.html": "", "files/x": "x"})
@@ -182,6 +203,8 @@ class TestMadeByHand:
         ("pages/a.html", "---\npublish_at: soon\n---\n", "publish_at is not a date: soon"),
         ("pages/a.html", "---\na: [\n---\n", "pages/a.html is not usable"),
         ("pages/a.html", "---\njust text\n---\n", "pages/a.html is not usable"),
+        ("pages/a.html", "---\nid: intro\n---\n", "id: intro is not usable"),
+        ("files.yml", "intro: a.txt\n", "id: intro is not usable"),
         ("course.yml", "name: x\n", "id, next_id is missing"), ("course.yml", "", "id, name, next_id is missing")])
     def test_mistakes(self, course, path, content, message):
         write_files(course.directory, {path: content})
@@ -210,13 +233,16 @@ def test_the_assignment_of_a_discussion_follows_it(course):
 
 def test_names_that_only_differ_in_case(course, tmp_path):
     """on some computers that is the same file, and GitHub has to find it"""
-    for name in "A.txt", "a.txt":
+    ids = {}
+    for folder, name in ("", "A.txt"), ("", "a.txt"), ("Docs", "b.txt"), ("docs", "c.txt"), ("docs/New", "d.txt"):
         (tmp_path / "x").write_text(name)
-        id = course.upload(str(tmp_path / "x"), "", name)[1]["id"]
+        ids[name] = course.upload(str(tmp_path / "x"), folder, name)[1]["id"]
     again = course.reopen()
-    assert sorted(file.path for file in again.get_files()) == sorted(os.listdir(os.path.join(course.directory, "files")))
-    with open(again.get_file(id).local) as fd:
-        assert fd.read() == "a.txt"
+    there = [path for path in files(course) if path.startswith("files/")]
+    assert sorted("files/" + file.path for file in again.get_files()) == sorted(there)
+    for name in "a.txt", "b.txt", "c.txt", "d.txt":
+        with open(again.get_file(ids[name]).local) as fd:
+            assert fd.read() == name
 
 
 def test_settings_that_are_not_known(course, capsys):

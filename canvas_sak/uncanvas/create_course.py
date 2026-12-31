@@ -126,9 +126,10 @@ def create_course(name, org, repo_name, start, end, time_zone, sections, install
         write_file(os.path.join(directory, ".gitattributes"), "* -text\n")  # git must not change the line ends
         checkout.push("uncanvas-sak create-course")
 
+    course = Course(directory)
+    repo.check_original(course, there["id"], full_name)
     # the first run of the workflow needs the web site, so the workflow comes last
     pages = get_or_none(f"/repos/{full_name}/pages") or repo.call("POST", f"/repos/{full_name}/pages", {"build_type": "workflow"})
-    course = Course(directory)
     if not os.path.exists(os.path.join(directory, repo.WORKFLOW)):
         course.settings["site"] = pages["html_url"]
         course.save_settings()

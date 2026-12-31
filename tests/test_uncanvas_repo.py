@@ -111,9 +111,11 @@ class TestCreateCourse:
         code, output = uncanvas(*CREATE, "--no-dryrun")
         assert code == 1 and "the network is gone" in output
         # what somebody does in between doesn't look like the rest of it
-        uncanvas("announcement", "post", "CS 1", "--subject", "a", "--message", "b")
+        posted = uncanvas("announcement", "post", "CS 1", "--subject", "In between", "--message", "b")[0] == 0
+        assert posted == (fail_at == 2)  # there is no course before the first push
         code, output = uncanvas(*CREATE, "--no-dryrun")
         assert code == 0, output
+        assert ("In between" in uncanvas("announcement", "list", "CS 1")[1]) == posted
         assert "site: https://school.github.io/cs-1/" in github.text("school/cs-1") and github.text("school/cs-1", WORKFLOW)
 
     def test_an_existing_course_is_not_changed(self, github, uncanvas, course, content):
@@ -321,9 +323,34 @@ class TestSaving:
             (directory / "pages").mkdir()
             (directory / "pages" / "a.html").symlink_to(outside)
         somebody(github, tmp_path, "school/cs-1", link)
-        found, = repo.find_courses()
-        found.get_pages()[0].edit(wiki_page={"title": "B", "body": "changed"})
+        before = github.path("school/cs-1").joinpath("refs/heads/main").read_text()
+        for command in ("announcement", "post", "CS 1", "--subject", "a", "--message", "b"), ("validate-course-setup", "CS 1"):
+            code, output = uncanvas(*command)
+            assert code == 1 and "pages/a.html is a link" in output
         assert outside.read_text() == "---\ntitle: A\n---\nmine"
+        assert github.path("school/cs-1").joinpath("refs/heads/main").read_text() == before
+
+    def test_downloading_modules_that_somebody_changed(self, github, uncanvas, course, tmp_path):
+        push(github, tmp_path, "school/cs-1", {"pages/exam-info.html": "x", "modules.yml": (
+            "- name: M\n  items:\n  - {title: Info, type: Page, page_url: Exam-Info}\n  - {title: a, type: Page}\n"
+            "  - {title: b, type: File}\n  - {title: c, type: File, content_id: 999}\n")})
+        code, output = uncanvas("download-course-content", "CS 1", "--modules", "--target", str(tmp_path / "out"), "--no-dryrun")
+        assert code == 0, output
+        assert (tmp_path / "out" / "modules").read_text().splitlines()[1:] == [
+            "  * Info; Page; target=exam-info", "  * a; Page", "  * b; File", "  * c; File"]
+        assert all(f"{title} refers to" in output for title in "abc") and "Info refers to" not in output
+
+    def test_copy_of_a_course(self, github, uncanvas, course, tmp_path):
+        """GitHub can fork a repo, or make one from a template. it would have the id and the web site of the first"""
+        before = repo.call("GET", "/repos/school/cs-1")
+        github.call("POST", "/orgs/school/repos", {"name": "cs-2", "description": "", "private": True})
+        github.call("PUT", "/repos/school/cs-2/topics", {"names": [repo.TOPIC]})
+        push(github, tmp_path, "school/cs-2", {"course.yml": github.text("school/cs-1").replace("CS 1", "CS 2")})
+        assert before["id"] != github.call("GET", "/repos/school/cs-2")["id"]
+        code, output = uncanvas("list-courses")
+        assert code == 0 and "school/cs-2 is a copy of another course" in output and "CS 2" not in output
+        code, output = uncanvas("create-course", "CS 2", "--org", "school", "--no-dryrun")
+        assert code == 1 and "school/cs-2 is a copy of another course" in output
 
     def test_windows(self, github, uncanvas, course, content, tmp_path, monkeypatch):
         """it doesn't have fcntl"""

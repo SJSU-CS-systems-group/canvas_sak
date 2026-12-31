@@ -75,6 +75,9 @@ if you unpublish something that was on the web site, somebody can still have a c
 keep the repo private. `uncanvas-sak` doesn't work on a public one, because everybody could see what is
 not published.
 
+for the next semester make a new course with `create-course`, and bring the content over with
+`download-course-content` and `upload-course-content`. a fork or another copy of the repo doesn't work.
+
 when the course is over, archive the repo on github. the web site stays, but it is not built every day
 anymore, which uses about 30 minutes a month of what your organization has for github actions.
 
