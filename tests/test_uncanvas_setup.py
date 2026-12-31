@@ -2,9 +2,11 @@
 
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
+import webbrowser
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -146,6 +148,18 @@ def test_groups_of_other_schools(logins, groups, works):
     assert ("add customer=C... to [GOOGLE]" in result.output) == (not works)
 
 
+def test_school_with_more_than_one_id(logins, config):
+    """a department can be separate from the rest of the school. then the school doesn't forbid it"""
+    logins.google = FakeGoogle(email="prof@cs.school.edu", groups=["faculty@school.edu"])
+    for group in logins.google.groups.values():
+        group["parent"] = "customers/C99"
+    output = run().output
+    assert "group: does not work: not a domain of customers/C99" in output and "add customer=C... to [GOOGLE]" in output
+    # that is what the user did already
+    config.ini.write_text(config.ini.read_text() + "customer=C99\n")
+    assert "add customer" not in run().output
+
+
 def test_what_did_not_work_for_the_group(logins):
     """Google doesn't say what an invalid argument is, so it has to be clear what was asked"""
     logins.google.denied["GET .*searchDirectGroups"] = (400, "Request contains an invalid argument.")
@@ -276,7 +290,7 @@ def google_login(config):
     config.client.write_text(json.dumps({"installed": {
         "client_id": "i", "client_secret": "s", "redirect_uris": ["http://localhost"],
         "auth_uri": "https://accounts.google.com/o/oauth2/auth", "token_uri": "https://oauth2.googleapis.com/token"}}))
-    state = SimpleNamespace(asked=[], unchecked=set(), refresh_token=True)
+    state = SimpleNamespace(asked=[], unchecked=set(), refresh_token=True, no_browser=False)
 
     def login(*services):
         return google.login(oauth_client.read_client(config.client), services)
@@ -300,7 +314,13 @@ def google_login(config):
         response.request = requests.Request(method, url).prepare()
         return response
 
-    with patch("webbrowser.get", lambda *args: SimpleNamespace(open=browser)), \
+    def get_browser(*args):
+        if state.no_browser:
+            raise webbrowser.Error("could not locate runnable browser")
+        return SimpleNamespace(open=browser)
+    state.browser = browser
+
+    with patch("webbrowser.get", get_browser), \
             patch("requests_oauthlib.OAuth2Session.request", token):
         yield state
 
@@ -319,6 +339,21 @@ def test_login_again(config, google_login):
     google.save_login(session)
     saved = google.saved_login()
     assert google.granted(saved, ALL) == ["files"] and saved.credentials.refresh_token == "r3"
+
+
+def test_login_without_a_browser(google_login, monkeypatch, capsys):
+    """such as with ssh. the user opens the address somewhere else"""
+    google_login.no_browser = True
+    shown = []
+
+    def show(text, *args, **kwargs):
+        shown.append(text)
+        address = re.search(r"https://accounts\S+", text)
+        if address:
+            google_login.browser(address[0])
+    monkeypatch.setattr("builtins.print", show)
+    assert google.granted(google_login.login("files"), ALL) == ["files"]
+    assert "curl" in capsys.readouterr().err
 
 
 def test_login_that_allows_nothing(google_login):
@@ -383,7 +418,7 @@ class TestInterruptions:
     def test_ctrl_c_before_the_group_is_made(self, logins):
         logins.google.interrupt = ["GET .*searchDirectGroups"]
         result = run()
-        assert result.exit_code == 1 and "could not delete" not in result.output
+        assert result.exit_code == 1 and "could not delete" not in result.output and "might have made" not in result.output
         assert not self.left(logins.google) and not any("groups:lookup" in url for _, url, *_ in logins.google.calls)
 
     def test_ctrl_c_during_the_cleanup(self, logins):

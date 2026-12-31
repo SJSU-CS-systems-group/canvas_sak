@@ -170,6 +170,21 @@ def test_file_that_is_already_in_its_place(new):
         assert stat.S_IMODE(new.saved.stat().st_mode) == 0o600
 
 
+@pytest.mark.parametrize("same", ["another name", "another case"])
+def test_file_in_its_place_with_another_name(new, same):
+    """it would be deleted after moving it to itself, and Google doesn't show the secret again"""
+    new.download().rename(new.saved)
+    path = new.saved.with_name(new.saved.name.upper())
+    if same == "another name":
+        path = new.dir / "link.json"
+        os.link(new.saved, path)
+    elif not path.exists():
+        pytest.skip("the names of files are case sensitive here")
+    result = new.setup("y", path, "y", "", *LOGIN)
+    assert result.exit_code == 0, result.output
+    assert new.saved.exists() and path.exists()
+
+
 @pytest.mark.skipif(os.name != "posix", reason="there are no such permissions")
 @pytest.mark.parametrize("before, after", [(None, 0o600), (0o640, 0o640)])
 def test_permissions_of_the_config(new, before, after):
