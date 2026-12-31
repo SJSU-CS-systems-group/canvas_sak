@@ -177,6 +177,10 @@ def test_replacing_a_client_is_announced(new):
     ("# mine\n[GOOGLE]\ncustomer=C1\n\n[A]\nclient=x\n", "# mine\n[GOOGLE]\nclient={}\ncustomer=C1\n\n[A]\nclient=x\n"),
     ("[A]\nclient=x\n[GOOGLE]\ncustomer=C1\nclient = \n# mine", "[A]\nclient=x\n[GOOGLE]\nclient={}\ncustomer=C1\n# mine\n"),
     ("[GOOGLE]\nclient=/nowhere.json\n[A]\nb=1\n", "[GOOGLE]\nclient={}\n[A]\nb=1\n"),
+    # a line that is indented more than the one before it belongs to it
+    ("[GOOGLE]\n  client=/nowhere.json\n  customer=C1\n", "[GOOGLE]\n  client={}\n  customer=C1\n"),
+    ("[GOOGLE]\n# mine\n\n  customer=C1\n", "[GOOGLE]\n  client={}\n# mine\n\n  customer=C1\n"),
+    ("  [GOOGLE]\n  customer=C1\n  [A]\n  client=x\n", "  [GOOGLE]\n  client={}\n  customer=C1\n  [A]\n  client=x\n"),
 ])
 def test_the_rest_of_the_config_stays_as_it_is(new, before, after):
     new.ini.unlink() if before is None else new.ini.write_text(before)
@@ -184,6 +188,8 @@ def test_the_rest_of_the_config_stays_as_it_is(new, before, after):
     result = new.setup("y", "", *LOGIN)
     assert result.exit_code == 0, result.output
     assert new.ini.read_text() == after.format(new.saved)
+    assert google.google_config()["client"] == str(new.saved)
+    assert google.google_config().get("customer", "C1") == "C1"
 
 
 def test_percent_in_the_path(new, monkeypatch):

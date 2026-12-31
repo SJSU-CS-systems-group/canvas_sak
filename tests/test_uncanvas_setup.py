@@ -140,6 +140,15 @@ def test_groups_of_other_schools(logins, groups, works):
         group["groupKey"]["id"] = address
     result = run()
     assert ("group: works" in result.output) == works, result.output
+    # the id of another school can't work
+    assert ("add customer=C... to [GOOGLE]" in result.output) == (not works)
+
+
+def test_what_did_not_work_for_the_group(logins):
+    """Google doesn't say what an invalid argument is, so it has to be clear what was asked"""
+    logins.google.denied["GET .*searchDirectGroups"] = (400, "Request contains an invalid argument.")
+    result = run()
+    assert "group: does not work: looking up the id of your school: Request contains an invalid argument." in result.output
 
 
 @pytest.mark.parametrize("customer", ["C01", "customers/C01"])

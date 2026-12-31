@@ -139,9 +139,12 @@ def configure(client):
     if "GOOGLE" not in google.config():
         lines += [""] * bool(lines and lines[-1]) + ["[GOOGLE]"]
     start = next(i for i, line in enumerate(lines) if line.strip().startswith("[GOOGLE]")) + 1
-    end = next((i for i in range(start, len(lines)) if lines[i].startswith("[")), len(lines))
-    section = [line for line in lines[start:end] if not re.match(r"client\s*[=:]", line, re.IGNORECASE)]
-    lines[start:end] = ["client=" + client.replace("%", "%%"), *section]
+    end = next((i for i in range(start, len(lines)) if lines[i].lstrip().startswith("[")), len(lines))
+    # a line that is indented more than the one before it belongs to it, so the new one is indented like the others
+    options = [line for line in lines[start:end] if line.strip() and line.lstrip()[0] not in "#;"]
+    indent = re.match(r"\s*", options[0])[0] if options else ""
+    section = [line for line in lines[start:end] if not re.match(r"\s*client\s*[=:]", line, re.IGNORECASE)]
+    lines[start:end] = [f"{indent}client=" + client.replace("%", "%%"), *section]
     with open(google.config_ini, "w") as fd:
         fd.write("\n".join(lines) + "\n")
 
