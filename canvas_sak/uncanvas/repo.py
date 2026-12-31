@@ -1,6 +1,6 @@
 """Courses that are repos on GitHub.
 
-A command works on a checkout of the repo, and what it did is one commit that is pushed when it ends. If it is
+A command works on a checkout of the repo, and it pushes a single new commit when it finishes. If it is
 interrupted nothing is pushed, and the next command starts from what is on GitHub.
 """
 
