@@ -1,6 +1,6 @@
 """help-me-setup for uncanvas-sak"""
 
-import json
+import configparser
 import secrets
 import sys
 from typing import Callable, NamedTuple
@@ -8,25 +8,8 @@ from typing import Callable, NamedTuple
 import click
 
 from canvas_sak.core import error, info, output, warn
-from canvas_sak.uncanvas import google
+from canvas_sak.uncanvas import google, oauth_client
 from canvas_sak.uncanvas.google import Google, GoogleError
-
-APIS = ("forms.googleapis.com,sheets.googleapis.com,drive.googleapis.com,calendar-json.googleapis.com,"
-        "cloudidentity.googleapis.com,gmail.googleapis.com")
-
-INSTRUCTIONS = """
-uncanvas-sak needs an OAuth client to access Google as you. you have to do this once:
-
-1. go to https://console.cloud.google.com with your school account and create a project
-2. enable the APIs: https://console.cloud.google.com/flows/enableapi?apiid={apis}
-3. in "Google Auth Platform", set up the app with the audience "Internal". with "External" you
-   would have to log in again every 7 days
-4. in "Clients", create a client of the type "Desktop app" and download its JSON file
-5. add this to {config}:
-
-[GOOGLE]
-client=/path/to/the/file.json
-"""
 
 
 class Test(NamedTuple):
@@ -99,26 +82,20 @@ OPTIONAL = {
 }
 
 
-def fail(message):
-    error(message)
-    info(INSTRUCTIONS.format(apis=APIS, config=google.config_ini))
-    sys.exit(2)
-
-
-def client_file():
-    path = google.google_config().get("client")
-    if not path:
-        fail(f"there is no OAuth client in {google.config_ini}")
+def get_client():
+    """Return the file of the OAuth client, and whether it is a new one"""
     try:
-        with open(path) as fd:
-            content = json.load(fd)
+        try:
+            return oauth_client.configured_client(), False
+        except ValueError as e:
+            error(e)
+        oauth_client.get_client()
+        return oauth_client.configured_client(), True
+    except configparser.Error as e:
+        error(f"there was a problem reading {google.config_ini}: {e}")
     except OSError as e:
-        fail(f"can't read {path}: {e.strerror}")
-    except ValueError:
-        content = {}
-    if "installed" not in content:
-        fail(f"{path} is not the JSON file of a client of the type Desktop app")
-    return path
+        error(f"could not save the client: {e}")
+    sys.exit(2)
 
 
 def choose_services():
@@ -135,7 +112,8 @@ def choose_services():
 def log_in(path):
     """Return a Google, and the services that the login includes"""
     wanted = choose_services()
-    info("if the browser says that the access is blocked, press ctrl-c here to continue")
+    info("if the browser says that the access is blocked, press ctrl-c here to continue. if it also says "
+         "client_user_mismatch or org_internal, it is not the account that you made the client with")
 
     def attempt(services):
         """Return a Google and the services that the user allowed, or None if the login fails"""
@@ -207,7 +185,17 @@ def run_tests(client, services):
 
 def check_setup():
     """Log in to Google, and try everything that uncanvas-sak needs. exits with 0 if it is usable"""
-    client, services = log_in(client_file())
+    path, new = get_client()
+    if new:
+        oauth_client.enable_apis(path)
+    client, services = log_in(path)
+    client.patience = google.API_WAIT if new else 0
+    try:
+        client.email
+    except GoogleError as e:
+        if e.disabled and not new:  # the last time ended before they were turned on
+            oauth_client.enable_apis(path)
+            client.patience = google.API_WAIT
     try:
         info(f"you are logged in to Google as {client.email}")
     except GoogleError as e:

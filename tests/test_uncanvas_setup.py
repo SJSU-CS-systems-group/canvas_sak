@@ -8,11 +8,12 @@ import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import click
 import pytest
 from click.testing import CliRunner
 
 from canvas_sak import core, host
-from canvas_sak.uncanvas import google, setup
+from canvas_sak.uncanvas import google, oauth_client, setup
 from canvas_sak.uncanvas_sak import Uncanvas
 from tests.fake_google import FakeGoogle
 
@@ -27,8 +28,16 @@ def config(tmp_path, monkeypatch):
     ini.write_text(f"[GOOGLE]\nclient={client}\n")
     monkeypatch.setattr(google, "config_ini", str(ini))
     monkeypatch.setattr(google, "TOKEN_FILE", str(tmp_path / "token.json"))
+    # never the real gcloud, browser, and downloads
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "Downloads").mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    pages = []
+    monkeypatch.setattr(click, "launch", pages.append)
     host.use_host(Uncanvas())
-    yield SimpleNamespace(ini=ini, client=client, token=tmp_path / "token.json")
+    yield SimpleNamespace(ini=ini, client=client, token=tmp_path / "token.json", dir=tmp_path, pages=pages)
     host.use_host(None)
 
 
@@ -451,6 +460,7 @@ def test_lost_response_of_something_without_an_address(logins):
     ("", None, "OAuth client"),
     ("[GOOGLE]\nclient=/nowhere.json\n", None, "/nowhere.json"),
     (None, '{"web": {}}', "Desktop app"),
+    (None, '["installed"]', "Desktop app"),
     (None, 'nope', "Desktop app"),
 ])
 def test_bad_config(logins, config, ini, client, message):
@@ -458,10 +468,26 @@ def test_bad_config(logins, config, ini, client, message):
         config.ini.write_text(ini)
     if client is not None:
         config.client.write_text(client)
+    before = config.ini.read_text()
+    result = CliRunner().invoke(core.canvas_sak, ["help-me-setup"], input="")
+    assert result.exit_code != 0
+    assert message in result.output
+    assert oauth_client.PERSONAL_PAGE in result.output
+    assert not logins.attempts and not config.pages and config.ini.read_text() == before
+
+
+def test_client_in_the_home_directory(logins, config):
+    config.ini.write_text("[GOOGLE]\nclient=~/client.json\n")
+    result = run()
+    assert result.exit_code == 0, result.output
+
+
+def test_section_that_was_added_twice(logins, config):
+    config.ini.write_text(config.ini.read_text() * 2)
     result = run()
     assert result.exit_code == 2
-    assert message in result.output
-    assert "[GOOGLE]" in result.output
+    assert f"there was a problem reading {config.ini}" in result.output
+    assert "GOOGLE" in result.output
     assert not logins.attempts
 
 

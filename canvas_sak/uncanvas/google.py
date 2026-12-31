@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 import click
 
-from canvas_sak.core import config_ini
+from canvas_sak.core import config_ini, info
 
 TOKEN_FILE = click.get_app_dir("uncanvas_sak_google.json")
 
@@ -37,21 +37,38 @@ GROUP_LABEL = "cloudidentity.googleapis.com/groups.discussion_forum"
 # how long to wait for something that Google is still working on, and between looking, in seconds
 WAIT = 60
 POLL = 3
+# the same for an API that was just turned on
+API_WAIT = 300
+API_POLL = 10
 
 
 class GoogleError(Exception):
-    """uncertain is whether it might have worked anyway"""
+    """uncertain is whether it might have worked anyway, and disabled whether the API is not turned on"""
 
-    def __init__(self, message, uncertain=False, status=None):
+    def __init__(self, message, uncertain=False, status=None, disabled=False):
         super().__init__(message)
         self.uncertain = uncertain
         self.status = status
+        self.disabled = disabled
+
+
+def config():
+    parser = ConfigParser()
+    parser.read([config_ini])
+    return parser
 
 
 def google_config():
-    parser = ConfigParser()
-    parser.read([config_ini])
+    parser = config()
     return parser["GOOGLE"] if "GOOGLE" in parser else {}
+
+
+def write_private(path, text):
+    """Write a file that only the user can read, from the moment that it exists"""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fd:
+        os.chmod(path, 0o600)  # it can be there already
+        fd.write(text)
 
 
 def login(client_file, services):
@@ -80,10 +97,7 @@ def save_login(credentials):
     if not content.get("refresh_token"):
         raise GoogleError("Google did not give a refresh token, so the login can't be remembered")
     content["scopes"] = list(credentials.granted_scopes or content["scopes"])
-    os.makedirs(os.path.dirname(TOKEN_FILE), exist_ok=True)
-    # only the user can read it, from the moment that it exists
-    with open(os.open(TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fd:
-        json.dump(content, fd)
+    write_private(TOKEN_FILE, json.dumps(content))
 
 
 def saved_login():
@@ -112,20 +126,34 @@ class Google:
 
     def __init__(self, session):
         self.session = session
+        self.patience = 0  # how many seconds are left to wait for APIs that were just turned on
         self._email = None
 
-    def call(self, method, url, body=None, result=None, **params):
-        """Return the content of the response, or only its result, if that is given"""
+    def request(self, method, url, body, params):
+        """Return the response, and whether the API is not turned on"""
         try:
             response = self.session.request(method, url, json=body, params=params, timeout=60)
         except Exception as e:  # the network, or a login that has expired
             raise GoogleError(str(e), uncertain=method != "GET")
+        # the older APIs have another name for it
+        return response, response.status_code == 403 and any(
+            reason in response.text for reason in ("SERVICE_DISABLED", "accessNotConfigured"))
+
+    def call(self, method, url, body=None, result=None, **params):
+        """Return the content of the response, or only its result, if that is given"""
+        response, disabled = self.request(method, url, body, params)
+        while disabled and self.patience > 0:
+            if self.patience == API_WAIT:
+                info("Google is still turning on the APIs. that can take a few minutes")
+            self.patience -= API_POLL
+            time.sleep(API_POLL)
+            response, disabled = self.request(method, url, body, params)
         if response.status_code >= 400:
             try:
                 message = response.json()["error"]["message"]
             except (ValueError, KeyError, TypeError):
                 message = response.text[:200]
-            raise GoogleError(message or f"error {response.status_code}", status=response.status_code,
+            raise GoogleError(message or f"error {response.status_code}", status=response.status_code, disabled=disabled,
                               uncertain=method != "GET" and response.status_code >= 500)
         try:
             content = response.json() if response.content else {}

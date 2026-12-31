@@ -15,6 +15,7 @@ class FakeGoogle:
         self.denied = {}  # regular expression for "METHOD url": (status, message)
         self.lost = []  # regular expressions for requests that work, but whose response doesn't arrive
         self.garbled = {}  # regular expression for requests that work: the text of the response
+        self.starting = {}  # regular expression for "METHOD url": how many times its API is still turned off
         self.interrupt = []  # regular expressions for requests that work, but the user presses ctrl-c
         # how many lookups it takes until a group is there, or gone. None is never
         self.creating = self.deleting = 0
@@ -33,6 +34,12 @@ class FakeGoogle:
         for pattern, (status, message) in self.denied.items():
             if re.search(pattern, f"{method} {url}"):
                 return self.response(status, {"error": {"code": status, "message": message}})
+        for pattern, times in self.starting.items():
+            if times and re.search(pattern, f"{method} {url}"):
+                self.starting[pattern] -= 1
+                return self.response(403, {"error": {
+                    "code": 403, "message": "the API has not been used in project 1 before or it is disabled",
+                    "status": "PERMISSION_DENIED", "details": [{"reason": "SERVICE_DISABLED"}]}})
         for pattern, handler in self.handlers.items():
             m = re.fullmatch(pattern, f"{method} {url}")
             if m:

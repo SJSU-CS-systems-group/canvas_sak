@@ -1,0 +1,248 @@
+"""Tests for how help-me-setup of uncanvas-sak gets an OAuth client"""
+
+import json
+import os
+import stat
+from configparser import ConfigParser
+from types import SimpleNamespace
+
+import pytest
+from click.testing import CliRunner
+
+from canvas_sak import core
+from canvas_sak.uncanvas import google, oauth_client
+from tests.test_uncanvas_setup import config, logins  # noqa: F401, fixtures
+
+SERVER = "[SERVER]\nurl=https://canvas.school.edu\ntoken=t"
+LOGIN = ["y", "y", "y", "y"]  # the optional services, and making things for a test
+GCLOUD = """#!/bin/sh
+echo "$@" >> {log}
+if [ "$1" = auth ]; then echo other@gmail.com; echo prof@school.edu; exit 0; fi
+echo "gcloud says something"
+exit {status}
+"""
+
+
+@pytest.fixture
+def new(logins, config, monkeypatch):  # noqa: F811
+    """there is no client yet, only the config of canvas-sak"""
+    config.client.unlink()
+    config.ini.write_text(SERVER)
+    monkeypatch.setattr(google.time, "sleep", lambda seconds: new.slept.append(seconds))
+    downloads, log = config.dir / "Downloads", config.dir / "gcloud.log"
+
+    def download(name="client_secret_1.json", project="p-123456", kind="installed", age=0):
+        path = downloads / name
+        path.write_text(json.dumps({kind: {"client_id": name, **({"project_id": project} if project else {})}}))
+        os.utime(path, (path.stat().st_atime, path.stat().st_mtime - age))
+        return path
+
+    def gcloud(status=0):
+        path = config.dir / "bin" / "gcloud"
+        path.write_text(GCLOUD.format(log=log, status=status))
+        path.chmod(0o755)
+
+    def setup(*answers):
+        return CliRunner().invoke(core.canvas_sak, ["help-me-setup"], input="".join(f"{a}\n" for a in answers))
+
+    new = SimpleNamespace(
+        **vars(config), google=logins.google, logins=logins, download=download, gcloud=gcloud, setup=setup, slept=[],
+        saved=config.dir / "uncanvas_sak_client.json",
+        gcloud_calls=lambda: log.read_text().splitlines() if log.exists() else [])
+    return new
+
+
+def configured(new):
+    parser = ConfigParser()
+    parser.read(new.ini)
+    return parser["GOOGLE"]["client"]
+
+
+def test_from_nothing(new, monkeypatch):
+    new.gcloud()
+    monkeypatch.setattr(oauth_client.click, "launch", lambda page: (new.pages.append(page), new.download()))
+    # open the page, the file is there, move it, the account for gcloud
+    result = new.setup("y", "", "y", "2", *LOGIN)
+    assert result.exit_code == 0, result.output
+    assert new.pages == [oauth_client.PERSONAL_PAGE]
+    assert json.loads(new.saved.read_text())["installed"]["client_id"] == "client_secret_1.json"
+    if os.name == "posix":
+        assert stat.S_IMODE(new.saved.stat().st_mode) == 0o600
+    assert not list((new.dir / "Downloads").iterdir())
+    assert new.ini.read_text() == f"{SERVER}\n\n[GOOGLE]\nclient={new.saved}\n"
+    assert new.gcloud_calls()[1:] == [
+        "services enable forms.googleapis.com sheets.googleapis.com drive.googleapis.com calendar-json.googleapis.com "
+        "cloudidentity.googleapis.com gmail.googleapis.com --project=p-123456 --account=prof@school.edu"]
+    # and it isn't asked for again
+    result = new.setup(*LOGIN)
+    assert result.exit_code == 0, result.output
+    assert len(new.pages) == 1 and len(new.gcloud_calls()) == 2
+
+
+def test_what_the_user_has_to_do_is_explained(new):
+    result = new.setup()
+    for text in oauth_client.PERSONAL_PAGE, "school account", "Desktop app", "Continue", "Download JSON":
+        assert text in result.output
+    # nothing happens without an answer
+    assert result.exit_code == 1 and not new.pages and new.ini.read_text() == SERVER
+
+
+def test_file_that_is_already_there(new):
+    new.download("client_secret_old.json", age=1000, project="old-project")
+    new.download("client_secret_web.json", kind="web")
+    new.download("client_secret_new.json", age=10, project="new-project")
+    result = new.setup("y", "", *LOGIN)
+    assert result.exit_code == 0, result.output
+    assert "new-project" in result.output and "old-project" not in result.output
+    assert json.loads(new.saved.read_text())["installed"]["client_id"] == "client_secret_new.json"
+    assert sorted(p.name for p in (new.dir / "Downloads").iterdir()) == ["client_secret_old.json", "client_secret_web.json"]
+
+
+def test_nothing_is_moved_without_asking(new):
+    path = new.download()
+    new.setup("n")
+    assert path.exists() and not new.saved.exists() and new.ini.read_text() == SERVER
+
+
+@pytest.mark.parametrize("typed", ["{dir}/my client.json", "~/my client.json", "'{dir}/my client.json'"])
+def test_file_in_another_place(new, typed):
+    path = new.download("x.json").rename(new.dir / "my client.json")
+    # there is nothing in the downloads, and the first answers are wrong
+    result = new.setup("y", "", "/nowhere.json", new.dir, typed.format(dir=new.dir), "y", "", *LOGIN)
+    assert result.exit_code == 0, result.output
+    assert "Downloads" in result.output and "can't read /nowhere.json" in result.output
+    assert new.saved.exists() and not path.exists()
+
+
+def test_download_that_is_not_finished_yet(new, monkeypatch):
+    find, looks = oauth_client.downloaded_client, []
+    monkeypatch.setattr(oauth_client, "downloaded_client", lambda: (
+        looks.append(1), new.download() if len(looks) == 3 else None, find())[-1])
+    result = new.setup("y", "", "", "y", "", *LOGIN)
+    assert result.exit_code == 0, result.output
+    assert result.output.count("press enter to look again") == 1
+
+
+def test_file_of_another_type_of_client(new):
+    path = new.download("web.json", kind="web")
+    result = new.setup("y", path)
+    assert "not the JSON file of a client of the type Desktop app" in result.output
+    assert result.exit_code == 1 and path.exists() and not new.saved.exists()
+
+
+@pytest.mark.parametrize("answers", [["n"], ["y", "n"]])
+def test_without_personal_mode(new, answers):
+    """the page might not work for the school. what comes after it is the same"""
+    path = new.download("x.json").rename(new.dir / "client.json")
+    result = new.setup(*answers, path, "y", "", *LOGIN)
+    assert result.exit_code == 0, result.output
+    pages = ["/projectcreate", "/auth/overview and", "/auth/clients", "/auth/audience"]
+    positions = [result.output.index(page) for page in pages]
+    assert positions == sorted(positions)
+    for choice in "Audience: Internal", "Application type: Desktop app", "Download JSON", "IT", "External", "Test users", "7 days":
+        assert choice in result.output
+
+
+def test_file_that_is_already_in_its_place(new):
+    new.download().rename(new.saved)
+    result = new.setup("y", new.saved, "y", "", *LOGIN)
+    assert result.exit_code == 0, result.output
+    assert configured(new) == str(new.saved) and new.saved.exists()
+
+
+def test_replacing_a_client_is_announced(new):
+    new.saved.write_text("another one")
+    path = new.download()
+    result = new.setup("n")
+    assert "replace" in result.output and new.saved.read_text() == "another one" and path.exists()
+    path.unlink()
+    new.saved.unlink()
+    new.download()
+    assert "replace" not in new.setup("n").output
+
+
+@pytest.mark.parametrize("before, after", [
+    (None, "[GOOGLE]\nclient={}\n"),
+    ("", "[GOOGLE]\nclient={}\n"),
+    (SERVER + "\n", SERVER + "\n\n[GOOGLE]\nclient={}\n"),
+    ("# mine\n[GOOGLE]\ncustomer=C1\n\n[A]\nclient=x\n", "# mine\n[GOOGLE]\nclient={}\ncustomer=C1\n\n[A]\nclient=x\n"),
+    ("[A]\nclient=x\n[GOOGLE]\ncustomer=C1\nclient = \n# mine", "[A]\nclient=x\n[GOOGLE]\nclient={}\ncustomer=C1\n# mine\n"),
+    ("[GOOGLE]\nclient=/nowhere.json\n[A]\nb=1\n", "[GOOGLE]\nclient={}\n[A]\nb=1\n"),
+])
+def test_the_rest_of_the_config_stays_as_it_is(new, before, after):
+    new.ini.unlink() if before is None else new.ini.write_text(before)
+    new.download()
+    result = new.setup("y", "", *LOGIN)
+    assert result.exit_code == 0, result.output
+    assert new.ini.read_text() == after.format(new.saved)
+
+
+def test_percent_in_the_path(new, monkeypatch):
+    (new.dir / "100%").mkdir()
+    monkeypatch.setattr(google, "config_ini", str(new.dir / "100%" / "canvas_sak.ini"))
+    new.download()
+    result = new.setup("y", "", *LOGIN)
+    assert result.exit_code == 0, result.output
+    assert new.setup(*LOGIN).exit_code == 0
+
+
+class TestApis:
+    @pytest.mark.parametrize("gcloud, choice", [(None, []), (0, ["0"]), (1, ["2"])])
+    def test_without_gcloud(self, new, gcloud, choice):
+        if gcloud is not None:
+            new.gcloud(gcloud)
+        new.download()
+        result = new.setup("y", *choice, "", *LOGIN)
+        assert result.exit_code == 0, result.output
+        page, = new.pages
+        assert page in result.output
+        assert "/flows/enableapi?apiid=forms.googleapis.com," in page and page.endswith("&project=p-123456")
+        for name in "Google Forms API", "Cloud Identity API", "Gmail API":
+            assert name in result.output
+        assert len(new.gcloud_calls()) == {None: 0, 0: 1, 1: 2}[gcloud]
+
+    @pytest.mark.parametrize("project", [None, "p & rm", "--flag x"])
+    def test_file_without_a_usable_project(self, new, project):
+        new.gcloud()
+        new.download(project=project)
+        result = new.setup("y", "", *LOGIN)
+        assert result.exit_code == 0, result.output
+        assert new.gcloud_calls() == [] and "project=" not in new.pages[0]
+
+    def test_it_takes_a_while_until_they_are_on(self, new):
+        new.gcloud()
+        new.download()
+        new.google.starting = {"/drive/v3/about": 2, "forms$": 3, "gmail": 1}
+        result = new.setup("y", "2", *LOGIN)
+        assert result.exit_code == 0, result.output
+        assert "does not work" not in result.output
+        assert len(new.slept) == 6
+        assert result.output.count("still turning on") == 1
+
+    def test_waiting_ends(self, new):
+        new.gcloud()
+        new.download()
+        new.google.starting = {"gmail": 10 ** 6, "POST https://sheets": 10 ** 6}
+        result = new.setup("y", "2", *LOGIN)
+        assert result.exit_code == 2
+        assert "sheet: does not work: the API has not been used" in result.output
+        assert "gmail: does not work: the API has not been used" in result.output
+        # together, not for each
+        assert sum(new.slept) <= google.API_WAIT + google.API_POLL
+
+    def test_other_errors_are_not_waited_for(self, new):
+        new.gcloud()
+        new.download()
+        new.google.denied["gmail"] = (403, "not allowed by your administrator")
+        assert "gmail: does not work: not allowed" in new.setup("y", "2", *LOGIN).output
+        assert new.slept == []
+
+    def test_setup_that_was_stopped_before_they_were_on(self, new):
+        new.gcloud()
+        new.download()
+        assert new.setup("y").exit_code == 1
+        new.google.starting = {"/drive/v3/about": 2}
+        # the services, the account for gcloud, and making things
+        result = new.setup(*LOGIN[:3], "2", LOGIN[3])
+        assert result.exit_code == 0, result.output
+        assert new.gcloud_calls()[-1].startswith("services enable")
