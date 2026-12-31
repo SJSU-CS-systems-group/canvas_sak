@@ -221,6 +221,22 @@ class TestWithoutModulesFile:
         assert result.exit_code == 1 and "no modules file" in result.output
         assert not new.assignments
 
+    @pytest.mark.parametrize("args", [("--all",), (*ASSIGNMENTS, "--modules")])
+    @pytest.mark.parametrize("make", [lambda path: path.mkdir(), lambda path: path.symlink_to("gone")])
+    def test_modules_is_something_else(self, new, content, args, make):
+        make(content / "modules")
+        result = upload(new, content, *args)
+        assert result.exit_code == 1 and "no modules file" in result.output
+        assert not new.assignments
+
+    @pytest.mark.parametrize("dryrun", [False, True])
+    def test_wrong_directory(self, new, content, dryrun):
+        """nothing to upload at all is not what the user wanted"""
+        result = upload(new, content / "typo", "--all", dryrun=dryrun)
+        assert result.exit_code != 0 and "does not exist" in result.output
+        result = upload(new, content / "assignments", "--all", dryrun=dryrun)
+        assert result.exit_code == 1 and "no course content" in result.output
+
 
 class TestFileNames:
     """download_files replaces the spaces in names, but everything still has to refer to the same file"""

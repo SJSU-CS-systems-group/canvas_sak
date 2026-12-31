@@ -780,7 +780,7 @@ Usage: python -m canvas_sak upload-course-content [OPTIONS] course
 Options:
   --dryrun / --no-dryrun          show what would happen, but don't do it.
                                   [default: dryrun]
-  --modules / --no-modules        upload modules to the modules subdirectory.
+  --modules / --no-modules        upload modules from the modules file.
                                   [default: no-modules]
   --discussions / --no-discussions
                                   upload discussions to the discussions
@@ -802,7 +802,7 @@ Options:
   --all / --no-all                upload all content, except for
                                   announcements, from the corresponding
                                   directories  [default: no-all]
-  --source TEXT                   upload content parent directory.  [default:
+  --source DIRECTORY              upload content parent directory.  [default:
                                   .]
   --force / --no-force            overwrite existing content  [default: no-
                                   force]

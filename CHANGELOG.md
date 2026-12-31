@@ -12,6 +12,8 @@
   discussion in its place. that includes assignment files without a `title`
 - `upload-course-content --all` works without a `modules` file, and `--modules` says that
   there is none before it uploads anything, instead of crashing halfway
+- `upload-course-content`: a `--source` that doesn't exist, or has no course content with
+  `--all`, is an error
 - `upload-course-content`: links to something in the `files` directory work after
   uploading, like images do
 - `upload-course-content --files`: downloaded files go back to the folder that they
