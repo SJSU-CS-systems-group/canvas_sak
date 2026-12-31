@@ -340,9 +340,14 @@ def test_module_with_a_file_that_is_there(new, content, name, item, together):
     assert file.content == b"real" and new.modules[0].items[0].content_id == file.id
 
 
-def test_module_with_a_missing_file_twice(new, content):
+def test_module_with_a_missing_file_twice(new, content, monkeypatch):
+    """the second item refers to the file that was made for the first"""
+    uploads = []
+    real = new.upload
+    monkeypatch.setattr(new, "upload", lambda *args, **kwargs: uploads.append(kwargs) or real(*args, **kwargs))
     write_files(content, {"modules": "# M\n  * notes.pdf; File\n  * again; File; target=course files/notes.pdf\n"})
     assert upload(new, content, "--modules").exit_code == 0
+    assert len(uploads) == 1
     file, = new.files
     assert [item.content_id for item in new.modules[0].items] == [file.id, file.id]
 
