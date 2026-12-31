@@ -41,7 +41,7 @@ class FakeCourse:
         assert params["name"]
         self.assignments.append(self.new("assignments", **{
             "description": None, "points_possible": None, "assignment_group_id": self.groups[0].id, "published": False,
-            "submission_types": ["none"], "unlock_at": None, "due_at": None, "lock_at": None, **params}))
+            "grading_type": "points", "submission_types": ["none"], "unlock_at": None, "due_at": None, "lock_at": None, **params}))
         return self.assignments[-1]
 
     def create_discussion_topic(self, assignment=None, is_announcement=False, **params):
@@ -49,9 +49,17 @@ class FakeCourse:
             "message": None, "delayed_post_at": None, "lock_at": None, "allow_rating": False,
             "only_graders_can_rate": False, "published": True, "assignment_id": None, **params})
         topic.is_announcement = is_announcement
-        if assignment is not None:
-            topic.assignment_id = self.create_assignment(
-                {"name": params["title"], "submission_types": ["discussion_topic"], **assignment}).id
+
+        def update(assignment=None, **params):
+            topic.__dict__.update(params)
+            if assignment is not None and topic.assignment_id is None:
+                topic.assignment_id = self.create_assignment(
+                    {"name": topic.title, "submission_types": ["discussion_topic"], **assignment}).id
+            elif assignment is not None:
+                next(a for a in self.assignments if a.id == topic.assignment_id).edit(assignment)
+
+        topic.update = update
+        topic.update(assignment)
         self.topics.append(topic)
         return topic
 

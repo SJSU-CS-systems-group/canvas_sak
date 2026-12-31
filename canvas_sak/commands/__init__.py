@@ -16,7 +16,6 @@ __all__ = [
     "list_grades",
     "list_students",
     "message_students",
-    "min_grade_analyzer",
     "set_course_image",
     "set_due_dates",
     "settings_navigation",

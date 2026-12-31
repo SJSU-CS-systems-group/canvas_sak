@@ -264,8 +264,9 @@ def test_commands(command, module, option, tmp_path):
     assert rubrics.call_args.args[1] == str(tmp_path)
 
 
-def test_rubrics_are_uploaded_after_the_modules():
+def test_rubrics_are_uploaded_after_the_modules(tmp_path):
     """the modules create the assignments that the rubrics are attached to"""
+    (tmp_path / "modules").touch()
     path = "canvas_sak.commands.upload_canvas_course"
     calls = MagicMock()
     calls.rubrics.return_value = set()
@@ -273,7 +274,7 @@ def test_rubrics_are_uploaded_after_the_modules():
     with patch(f"{path}.get_canvas_object"), patch(f"{path}.get_course", return_value=make_course()), \
             patch.multiple(path, map_course_resource_records=MagicMock(),
                            **{f"upload_{n}": getattr(calls, n) for n in names}):
-        assert CliRunner().invoke(upload_course_content, ["C", "--all"]).exit_code == 0
+        assert CliRunner().invoke(upload_course_content, ["C", "--all", "--source", str(tmp_path)]).exit_code == 0
     assert [c[0] for c in calls.mock_calls][-2:] == ["modules", "rubrics"]
 
 

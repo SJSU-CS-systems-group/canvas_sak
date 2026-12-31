@@ -5,7 +5,7 @@ from string import Template
 from bs4 import BeautifulSoup
 
 from canvas_sak.commands.download_canvas_course import (assignment_headers, discussion_filename, ensure_dirs,
-                                                        render_content)
+                                                        render_content, topic_headers)
 from canvas_sak.commands.rubrics import rubric_files
 from canvas_sak.commands.upload_canvas_course import (CANVAS_FILES_ROOT, page_name_to_url,
                                                       template_identifiers)
@@ -232,7 +232,7 @@ class CourseExport:
                 return path
             local = f"{parent}files/{CANVAS_FILES_ROOT}/{path}"
             # upload-course-content uploads what these refer to
-            if tag_name not in ("img", "a") or resource.type not in ("Page", "Assignment", "Announcement"):
+            if tag_name not in ("img", "a") or resource.type not in ("Page", "Assignment", "Discussion", "Announcement"):
                 self.unresolved.add((resource.path, local))
             return local
         if kind == "CANVAS_COURSE_REFERENCE":
@@ -267,10 +267,7 @@ class CourseExport:
 
     def assignment_headers(self, assignment):
         def get(name):
-            value = child_text(assignment, name)
-            is_type = name == "submission_types"
-            # a graded discussion is a discussion, not an assignment
-            return "" if is_type and (assignment.tag != "assignment" or value == "discussion_topic") else value
+            return "" if name == "submission_types" and assignment.tag != "assignment" else child_text(assignment, name)
 
         return assignment_headers(get, self.groups.get(child_text(assignment, "assignment_group_identifierref")))
 
@@ -294,15 +291,11 @@ class CourseExport:
 
     def render_topic(self, resource):
         meta, soup = resource.data
-        headers = {"title": resource.title}
         assignment = meta.find("assignment")
-        if assignment is not None:
-            headers.update(self.assignment_headers(assignment))
-        for name in ("allow_rating", "only_graders_can_rate"):
-            if child_text(meta, name) == "true":
-                headers[name] = "true"
-        headers["published"] = str(child_text(meta, "workflow_state") != "unpublished").lower()
-        return render_content(headers, html_to_md(soup.decode_contents()))
+        graded = None if assignment is None else self.assignment_headers(assignment)
+        return render_content({"title": resource.title, **topic_headers(lambda name: child_text(meta, name), graded),
+                               "published": str(child_text(meta, "workflow_state") != "unpublished").lower()},
+                              html_to_md(soup.decode_contents()))
 
     def render_assignment(self, resource):
         root, soup = resource.data

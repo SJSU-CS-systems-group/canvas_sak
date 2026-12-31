@@ -1,6 +1,7 @@
 """Tests that download a course and upload it to another one, or upload it twice"""
 
 import re
+from datetime import datetime
 
 import pytest
 
@@ -209,6 +210,169 @@ class TestFiles:
         assert upload(new, content, *ASSIGNMENTS).exit_code == 0
         assert not new.files
         assert 'href="b.md"' in new.assignments[0].description
+
+
+DISCUSSIONS = ("--discussions",)
+
+
+class TestDiscussions:
+    def test_same_title(self, old, new, content):
+        old.create_discussion_topic(title="Week", message="<p>one</p>")
+        old.create_discussion_topic(title="Week", message="<p>two</p>")
+        download(old, content, *DISCUSSIONS)
+        result = upload(new, content, *DISCUSSIONS)
+        assert result.exit_code == 0, result.output
+        assert sorted((t.title, t.message) for t in new.topics) == [("Week", "<p>one</p>"), ("Week", "<p>two</p>")]
+
+        before = snapshot(new.topics)
+        assert upload(new, content, *DISCUSSIONS).exit_code == 0
+        assert snapshot(new.topics) == before
+        for dryrun in True, False:
+            result = upload(new, content, *DISCUSSIONS, "--force", dryrun=dryrun)
+            assert result.exit_code == 1
+            message = next(line for line in result.output.splitlines() if "can't match" in line)
+            assert all(part in message for part in ["Week.md", "Week-2.md", *(str(t["id"]) for t in before)])
+            assert snapshot(new.topics) == before
+
+    @pytest.mark.parametrize("dryrun", [True, False])
+    def test_downloaded_by_an_earlier_version(self, new, content, dryrun):
+        """without a title. an empty discussion in its place would look like the real one to the next upload"""
+        write_files(content, {"modules": "# Week 1\n  * Week; Discussion\n  * talk; Discussion; target=Week 2\n",
+                              "discussions/Week.md": "# Week\none\n", "discussions/b.md": "title: Week 2\n\ntwo\n"})
+        result = upload(new, content, *DISCUSSIONS, "--modules", dryrun=dryrun)
+        assert result.exit_code == 1 and "not uploaded: Discussion Week.md\n" in result.output
+        assert "skipping item Week in Week 1" in result.output
+        if not dryrun:
+            assert [t.title for t in new.topics] == ["Week 2"]
+            write_files(content, {"discussions/Week.md": "title: Week\n\none\n"})
+            assert upload(new, content, *DISCUSSIONS, "--modules").exit_code == 0
+            topic = next(t for t in new.topics if t.title == "Week")
+            assert topic.message == "<p>one</p>"
+            assert topic.id in [i.content_id for i in new.modules[0].items]
+
+    @pytest.mark.parametrize("graded", [True, False])
+    def test_force_keeps_the_grading_type(self, new, content, graded):
+        """there is no header for it"""
+        new.create_discussion_topic(title="Week", **({"assignment": {"grading_type": "letter_grade"}} if graded else {}))
+        write_files(content, {"discussions/a.md": "title: Week\npoints: 5\n\nx\n"})
+        assert upload(new, content, *DISCUSSIONS, "--force").exit_code == 0
+        assignment, = new.assignments
+        assert assignment.points_possible == 5
+        assert assignment.grading_type == ("letter_grade" if graded else "points")
+
+    def test_force_updates_the_only_one(self, old, new, content):
+        old.create_discussion_topic(title="Week", message="<p>one</p>")
+        topic = new.create_discussion_topic(title="Week", message="<p>old</p>")
+        download(old, content, *DISCUSSIONS)
+        assert upload(new, content, *DISCUSSIONS, "--force").exit_code == 0
+        assert topic.message == "<p>one</p>" and len(new.topics) == 1
+
+    @pytest.mark.parametrize("dates", [
+        {"delayed_post_at": "2030-01-07T18:00:00Z", "lock_at": "2030-01-14T18:00:00Z"},
+        {"delayed_post_at": "2030-01-07T18:00:00Z"}, {"lock_at": "2030-01-14T18:00:00Z"}])
+    def test_opening_and_closing_times(self, old, new, content, dates):
+        old.create_discussion_topic(title="Week", message="<p>x</p>", **dates)
+        download(old, content, *DISCUSSIONS)
+        assert upload(new, content, *DISCUSSIONS).exit_code == 0
+        topic, = new.topics
+        for name in "delayed_post_at", "lock_at":
+            assert same_time(getattr(topic, name), dates.get(name))
+        # the dates of an assignment would make it graded
+        assert topic.assignment_id is None and not new.assignments
+
+    def test_dates_of_a_graded_discussion_are_the_ones_of_its_assignment(self, old, new, content):
+        """canvas shows the date of the assignment as the one of the topic too"""
+        until = "2030-01-14T18:00:00Z"
+        old.create_discussion_topic(title="Week", message="<p>x</p>", lock_at=until, delayed_post_at="2030-01-07T18:00:00Z",
+                                    assignment={"points_possible": 2.0, "lock_at": until})
+        download(old, content, *DISCUSSIONS)
+        text = (content / "discussions/Week.md").read_text()
+        assert "until: " in text and "lock_at: " not in text and "publish_at: " in text
+        assert upload(new, content, *DISCUSSIONS).exit_code == 0
+        assert same_time(new.assignments[0].lock_at, until) and new.topics[0].lock_at is None
+        assert same_time(new.topics[0].delayed_post_at, "2030-01-07T18:00:00Z")
+
+    def test_bad_date_does_not_stop_the_others(self, new, content):
+        write_files(content, {"discussions/a.md": "title: A\nlock_at: tomorrow\n\nx\n", "discussions/b.md": "title: B\n\nx\n"})
+        result = upload(new, content, *DISCUSSIONS)
+        assert result.exit_code == 1 and "failed to upload A" in result.output
+        assert [t.title for t in new.topics] == ["B"]
+
+    def test_images(self, old, new, content, tmp_path):
+        (tmp_path / "x.png").write_text("png")
+        id = old.upload(str(tmp_path / "x.png"), parent_folder_path="", name="x.png")[1]["id"]
+        old.create_discussion_topic(title="Week", message=f'<p><img src="{HOST}/courses/1/files/{id}/preview" alt="x"></p>')
+        download(old, content, *DISCUSSIONS, "--files", "true")
+        assert upload(new, content, *DISCUSSIONS).exit_code == 0
+        assert f'src="/courses/9/files/{new.files[0].id}/preview"' in new.topics[0].message
+
+
+def test_announcement_keeps_its_closing_time_and_options(old, new, content):
+    old.create_discussion_topic(title="Hi", message="<p>x</p>", is_announcement=True, allow_rating=True,
+                                lock_at="2030-01-14T18:00:00Z")
+    download(old, content, "--announcements", "true")
+    assert upload(new, content, "--announcements", "true").exit_code == 0
+    topic, = new.topics
+    assert topic.message == "<p>x</p>" and topic.is_announcement
+    assert same_time(topic.lock_at, "2030-01-14T18:00:00Z") and str(topic.allow_rating).lower() == "true"
+
+
+def same_time(a, b):
+    return a == b or None not in (a, b) and datetime.fromisoformat(a) == datetime.fromisoformat(b.replace("Z", "+00:00"))
+
+
+class TestWithoutModulesFile:
+    @pytest.fixture(autouse=True)
+    def files(self, content):
+        write_files(content, {"assignments/lab.md": "title: Lab\n\nx\n"})
+
+    def test_all(self, new, content):
+        """a course doesn't need modules, as it doesn't need anything else"""
+        result = upload(new, content, "--all")
+        assert result.exit_code == 0 and "no modules file" in result.output
+        assert [a.name for a in new.assignments] == ["Lab"] and not new.modules
+
+    def test_modules(self, new, content):
+        """it was asked for, so it is a mistake. nothing is uploaded before that is noticed"""
+        result = upload(new, content, *ASSIGNMENTS, "--modules")
+        assert result.exit_code == 1 and "no modules file" in result.output
+        assert not new.assignments
+
+    @pytest.mark.parametrize("name, option, kind", [
+        ("modules", "--modules", "file"), ("ASSIGNMENT_RUBRICS.md", "--rubrics", "file"),
+        ("rubrics", "--rubrics", "directory"), ("pages", "--pages", "directory"), ("files", "--files", "directory"),
+        ("discussions", "--discussions", "directory")])
+    @pytest.mark.parametrize("is_link", [False, True])
+    def test_something_else(self, new, content, name, option, kind, is_link):
+        """nothing is uploaded before that is noticed, and it is not taken for something that isn't there"""
+        path = content / name
+        if is_link:
+            path.symlink_to("gone")
+        elif kind == "file":
+            path.mkdir()
+        else:
+            path.write_text("x")
+        for args in ("--all",), (*ASSIGNMENTS, option):
+            result = upload(new, content, *args)
+            assert result.exit_code == 1 and f"{name} in {content} is not a {kind}" in result.output, result.output
+            assert not new.assignments
+        # it doesn't matter for the others
+        assert upload(new, content, *ASSIGNMENTS).exit_code == 0
+
+    @pytest.mark.parametrize("name", ["modules", "announcements"])
+    def test_only_something_else(self, new, content, name):
+        (content / "wrong").mkdir()
+        (content / "wrong" / name).symlink_to("gone")
+        result = upload(new, content / "wrong", "--all")
+        assert result.exit_code == 1 and f"{name} in {content / 'wrong'} is not a" in result.output
+
+    @pytest.mark.parametrize("dryrun", [False, True])
+    def test_wrong_directory(self, new, content, dryrun):
+        """nothing to upload at all is not what the user wanted"""
+        result = upload(new, content / "typo", "--all", dryrun=dryrun)
+        assert result.exit_code != 0 and "does not exist" in result.output
+        result = upload(new, content / "assignments", "--all", dryrun=dryrun)
+        assert result.exit_code == 1 and "no course content" in result.output
 
 
 class TestFileNames:

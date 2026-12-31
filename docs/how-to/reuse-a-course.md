@@ -148,23 +148,25 @@ without a header is left as it is in the course. other settings, such as letter 
 instead of points, allowed file extensions, and peer reviews, are not transferred.
 
 only `.md` files are uploaded, so tests and starter code can be in the same directory. an
-`.md` file without a `title` is reported as not uploaded, and `--modules` then skips the items
-that are missing, because the file can be one of them. [ignore](ignore-files.md) the ones that
-are not for canvas.
+`.md` file without a `title`, also a discussion or announcement, is reported as not uploaded,
+and `--modules` then skips the items that are missing, because the file can be one of them.
+[ignore](ignore-files.md) the ones that are not for canvas.
+
 quizzes and graded discussions are not downloaded as assignments.
 
 images in the description, and links to something in the `files` directory, are uploaded
-with it. a downloaded assignment refers to the files of its course that way, so download it
-with `--files true` too: the students of another course can't see the original files.
+with it, also for discussions and announcements. what is downloaded refers to the files of
+its course that way, so download it with `--files true` too: the students of another course
+can't see the original files.
 
-several assignments can have the same title. they are all created in a course that has none
-of them. after that it isn't clear which file is which assignment, so with `--force` they are
-reported and skipped.
+several assignments, discussions, or announcements can have the same title. they are all
+created in a course that has none of them. after that it isn't clear which file is which, so
+with `--force` they are reported and skipped.
 
 ## announcement headers
 
-announcements have a `title` and an optional `publish_at`, in the due-dates file format, to
-post it later. an announcement with `published: false` is not posted.
+announcements have a `title` and optionally `publish_at` and `lock_at`, which work as for
+[discussions](#discussion-headers). an announcement with `published: false` is not posted.
 
 ## discussion headers
 
@@ -184,7 +186,9 @@ only_graders_can_rate: true
 reply with your own study question about this week's topic.
 ```
 
-`title`, `published`, and `publish_at` work as for pages. the graded headers —
+`title` and `published` work as for pages. `publish_at` and `lock_at` are when the
+discussion opens and closes, in the due-dates file format. they work for discussions that
+are not graded. the graded headers —
 `points`, `assignment_group`, `available`, `due`, and `until` — make the discussion
 a graded discussion: `points` is the score it is graded out of, `assignment_group`
 names an assignment group that must already exist in the course, and the dates use

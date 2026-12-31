@@ -39,7 +39,6 @@ you want. if you don't know where to start, read the
 - [`list-grades`](#list-grades) — list student ids, names, and grades for an...
 - [`list-students`](#list-students) — list the students in a course
 - [`message-students`](#message-students) — message students in a course
-- [`min-grade-analyzer`](#min-grade-analyzer) — see what the scores would look like with...
 - [`quiz`](#quiz) — get quiz logs for a student
 - [`rubrics`](#rubrics) — List rubrics and their associated assignments...
 - [`set-course-image`](#set-course-image) — Set or remove the course image.
@@ -424,19 +423,6 @@ Options:
   --help                          Show this message and exit.
 ```
 
-## min-grade-analyzer
-
-```
-Usage: python -m canvas_sak min-grade-analyzer [OPTIONS] COURSE
-
-  see what the scores would look like with minimum grade
-
-Options:
-  -m FLOAT  the minimum assignment grade. any score below this grade will be
-            set to this minimum score.  [default: 50.0]
-  --help    Show this message and exit.
-```
-
 ## quiz
 
 ```
@@ -780,7 +766,7 @@ Usage: python -m canvas_sak upload-course-content [OPTIONS] course
 Options:
   --dryrun / --no-dryrun          show what would happen, but don't do it.
                                   [default: dryrun]
-  --modules / --no-modules        upload modules to the modules subdirectory.
+  --modules / --no-modules        upload modules from the modules file.
                                   [default: no-modules]
   --discussions / --no-discussions
                                   upload discussions to the discussions
@@ -802,7 +788,7 @@ Options:
   --all / --no-all                upload all content, except for
                                   announcements, from the corresponding
                                   directories  [default: no-all]
-  --source TEXT                   upload content parent directory.  [default:
+  --source DIRECTORY              upload content parent directory.  [default:
                                   .]
   --force / --no-force            overwrite existing content  [default: no-
                                   force]
