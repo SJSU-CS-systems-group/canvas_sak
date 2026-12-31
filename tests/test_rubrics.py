@@ -90,6 +90,11 @@ CRITERIA = [
 ]
 
 
+def test_find_rubrics_by_the_title_that_is_displayed():
+    rubrics = [SimpleNamespace(title="Lab  Rubric"), SimpleNamespace(title="Lab Rubric 2")]
+    assert find_rubrics_by_name(rubrics, "Lab Rubric") == rubrics[:1]
+
+
 class TestRubricDefinitionRoundTrip:
     def test_display_output_parses_back_to_same_structure(self):
         """The displayed rubric must be usable as-is with --update-with."""

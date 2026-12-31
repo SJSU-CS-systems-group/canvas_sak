@@ -5,7 +5,7 @@ from canvasapi.page import Page
 from canvas_sak.core import *
 from canvas_sak.core import filter_ignored_paths
 from canvas_sak.commands.rubrics import (ASSIGNMENT_RUBRICS_FILE, RUBRICS_DIR, attach_rubrics,
-                                         parse_rubric_definitions, parse_rubrics_file,
+                                         one_line, parse_rubric_definitions, parse_rubrics_file,
                                          rubric_ids_by_title, save_rubric)
 from canvas_sak.commands.set_due_dates import parse_date
 from canvas_sak.md2fhtml import md2htmlstr, md2inlinehtmlstr
@@ -432,7 +432,7 @@ def upload_rubrics(course, source, dryrun, force):
     ASSIGNMENT_RUBRICS.md. rubrics are identified by their title."""
     rubric_ids = rubric_ids_by_title(course.get_rubrics())
     directory = os.path.join(source, RUBRICS_DIR)
-    uploaded = {}
+    definitions = defaultdict(list)
     for file in sorted(filter_ignored_paths(walk_relative_files(directory))):
         if not file.endswith(".md"):
             continue
@@ -441,27 +441,33 @@ def upload_rubrics(course, source, dryrun, force):
         if not specs:
             warn(f"no rubric found in {file}")
         for spec in specs:
-            title = spec['title']
-            if title in uploaded:
-                warn(f"skipping rubric {title} from {file}: it is also in {uploaded[title]}")
-                continue
-            uploaded[title] = file
-            existing = rubric_ids[title]
-            if existing and not force:
-                info(f"rubric {title} already exists")
-                continue
-            if len(existing) > 1:
-                warn(f"not updating rubric {title}: the course has {len(existing)} rubrics with that title")
-                continue
-            saved = save_rubric(course, spec, existing[0] if existing else None, dryrun)
-            if not existing and (saved or dryrun):
-                existing.append(saved)
+            definitions[one_line(spec['title'])].append((file, spec))
+
+    ambiguous = set()
+    for title, found in definitions.items():
+        spec = found[0][1]
+        if any(other['criteria'] != spec['criteria'] for _, other in found):
+            warn(f"skipping rubric {title}: it is defined differently in {', '.join(file for file, _ in found)}")
+            ambiguous.add(title)
+            continue
+        existing = rubric_ids[title]
+        if existing and not force:
+            info(f"rubric {title} already exists")
+            continue
+        if len(existing) > 1:
+            warn(f"not updating rubric {title}: the course has {len(existing)} rubrics with that title")
+            continue
+        saved = save_rubric(course, spec, existing[0] if existing else None, dryrun)
+        if not existing and (saved or dryrun):
+            # a dryrun has no id, but still has to tell the rubrics apart
+            existing.append(saved or title)
 
     associations = os.path.join(source, ASSIGNMENT_RUBRICS_FILE)
     if not os.path.exists(associations):
         return
     with open(associations, "r") as fd:
-        attach_rubrics(course, parse_rubrics_file(fd), rubric_ids, dryrun, force, partial=False)
+        parsed = [(title, names) for title, names in parse_rubrics_file(fd) if one_line(title) not in ambiguous]
+    attach_rubrics(course, parsed, rubric_ids, dryrun, force, partial=False)
 
 
 def upload_announcements(course, target, dryrun):

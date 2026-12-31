@@ -174,6 +174,57 @@ class TestUpload:
         assert self.associated(course) == []
         assert "2 rubrics" in capsys.readouterr().err
 
+    @pytest.mark.parametrize("dryrun", [True, False])
+    def test_assignment_listed_under_two_rubrics(self, source, capsys, dryrun):
+        (source / "rubrics" / "b.md").write_text(DEFINITION.replace("Lab", "B"))
+        (source / "ASSIGNMENT_RUBRICS.md").write_text("Lab Rubric (10 pts)\n  - Lab: 1\nB Rubric (10 pts)\n  - Lab: 1\n")
+        course = make_course(assignments=[assignment()])
+        course.create_rubric.side_effect = [{"rubric": SimpleNamespace(id=1)}, {"rubric": SimpleNamespace(id=2)}]
+        upload_rubrics(course, str(source), dryrun=dryrun, force=False)
+        assert self.associated(course) == ([] if dryrun else [(1, 5)])
+        err = capsys.readouterr().err
+        assert "Lab: 1 has a different rubric" in err
+        assert "attach B Rubric" not in err
+
+    @pytest.mark.parametrize("existing", [[], [existing]])
+    def test_different_rubrics_with_the_same_title(self, source, capsys, existing):
+        (source / "rubrics" / "b.md").write_text(DEFINITION.replace("Works", "Other"))
+        (source / "rubrics" / "c.md").write_text(DEFINITION.replace("Lab", "C"))
+        (source / "ASSIGNMENT_RUBRICS.md").write_text(
+            "Lab Rubric (10 pts)\n  - Lab: 1\nLab Rubric (10 pts)\n  - B\nC Rubric (10 pts)\n  - C\n")
+        course = make_course(existing, [assignment(), assignment("B", 6), assignment("C", 7)])
+        upload_rubrics(course, str(source), dryrun=False, force=True)
+        assert [c.kwargs["rubric"]["title"] for c in course.create_rubric.call_args_list] == ["C Rubric"]
+        course._requester.request.assert_not_called()
+        assert self.associated(course) == [(99, 7)]
+        err = capsys.readouterr().err
+        assert "Lab_1.md" in err and "b.md" in err
+
+    def test_identical_rubrics_with_the_same_title(self, source):
+        (source / "rubrics" / "b.md").write_text(DEFINITION)
+        course = make_course(assignments=[assignment()])
+        upload_rubrics(course, str(source), dryrun=False, force=False)
+        assert course.create_rubric.call_count == 1
+        assert self.associated(course) == [(99, 5)]
+
+    def test_names_that_are_cleaned_up_in_the_files(self, tmp_path):
+        course = make_course([SimpleNamespace(id=7, title="Lab  Rubric &amp; more", points_possible=10.0)],
+                             [assignment(" Lab  1 "), assignment("Lab 10", 6)])
+        course.get_rubric.return_value = SimpleNamespace(data=criteria(), associations=[
+            {"association_type": "Assignment", "association_id": 5}])
+        download_rubrics(course, str(tmp_path), dryrun=False)
+        upload_rubrics(course, str(tmp_path), dryrun=False, force=True)
+        course.create_rubric.assert_not_called()
+        assert course._requester.request.call_args.args == ("PUT", "courses/1/rubrics/7")
+        assert self.associated(course) == [(7, 5)]
+
+    def test_assignment_names_that_only_differ_in_spaces(self, source, capsys):
+        (source / "ASSIGNMENT_RUBRICS.md").write_text("Lab Rubric (10 pts)\n  - Lab 1\n")
+        course = make_course(assignments=[assignment("Lab 1"), assignment("Lab  1", 6)])
+        upload_rubrics(course, str(source), dryrun=False, force=True)
+        assert self.associated(course) == []
+        assert "matches" in capsys.readouterr().err
+
     def test_failure_does_not_stop_the_others(self, source, capsys):
         (source / "rubrics" / "b.md").write_text(DEFINITION.replace("Lab", "B"))
         course = make_course(assignments=[assignment()])

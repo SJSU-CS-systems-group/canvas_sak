@@ -16,14 +16,20 @@ def filter_assignment_associations(associations):
             if assoc.get('association_type') == 'Assignment']
 
 
-def find_rubrics_by_name(rubrics_list, name):
-    """Find rubrics by title: exact match first, then case-insensitive partial."""
-    exact = [r for r in rubrics_list if getattr(r, 'title', '') == name]
-    if exact:
+def find_by_name(items, name, get_name, partial=True):
+    """Find items by name: exact match first, then case-insensitive partial.
+
+    names are compared the way that they are written to files, so several items
+    can be an exact match."""
+    name = one_line(name)
+    exact = [i for i in items if one_line(get_name(i)) == name]
+    if exact or not partial:
         return exact
-    name_lower = name.lower()
-    return [r for r in rubrics_list
-            if name_lower in getattr(r, 'title', '').lower()]
+    return [i for i in items if name.lower() in one_line(get_name(i)).lower()]
+
+
+def find_rubrics_by_name(rubrics_list, name):
+    return find_by_name(rubrics_list, name, lambda r: getattr(r, 'title', ''))
 
 
 def _fmt_pts(points):
@@ -33,14 +39,14 @@ def _fmt_pts(points):
     return points
 
 
-def _one_line(text):
+def one_line(text):
     """Collapse text to a single line. canvas keeps the text of rubrics as escaped html"""
     return ' '.join(html.unescape(re.sub(r"<br\s*/?>", " ", text or "")).split())
 
 
 def _format_entry(name, points, long_description=None):
-    line = f"{_one_line(name)} (N/A)" if points in (None, 'N/A') else f"{_one_line(name)} ({_fmt_pts(points)} pts)"
-    return f"{line}: {_one_line(long_description)}" if long_description else line
+    line = f"{one_line(name)} (N/A)" if points in (None, 'N/A') else f"{one_line(name)} ({_fmt_pts(points)} pts)"
+    return f"{line}: {one_line(long_description)}" if long_description else line
 
 
 def format_rubric_definition(title, points, criteria):
@@ -128,11 +134,7 @@ def select_rubric_definitions(definitions, name):
     partial."""
     if len(definitions) == 1:
         return definitions
-    exact = [d for d in definitions if d['title'] == name]
-    if exact:
-        return exact
-    name_lower = name.lower()
-    return [d for d in definitions if name_lower in d['title'].lower()]
+    return find_by_name(definitions, name, lambda d: d['title'])
 
 
 def build_criteria_param(criteria):
@@ -171,11 +173,11 @@ def rubric_files(rubrics):
     """
     merged = {}
     for rubric in rubrics:
-        title = _one_line(rubric['title'])
+        title = one_line(rubric['title'])
         definition = "\n".join(format_rubric_definition(title, rubric['points'], rubric['criteria'])) + "\n"
         # canvas makes a copy of a rubric when it is used for another assignment
         assignments = merged.setdefault((title, definition), (rubric['points'], []))[1]
-        assignments.extend(_one_line(name) for name in rubric['assignments'])
+        assignments.extend(one_line(name) for name in rubric['assignments'])
 
     files, used, warnings, associations = {}, set(), [], []
     titles = [title for title, _ in merged]
@@ -239,22 +241,21 @@ def save_rubric(course, spec, rubric_id, dryrun):
     return rubric_id
 
 
-def find_assignments_by_name(assignments, name):
-    """Find assignments by name: exact match first, then case-insensitive partial."""
-    return ([a for a in assignments if a.name == name]
-            or [a for a in assignments if name.lower() in a.name.lower()])
-
-
 def attach_rubrics(course, associations, rubric_ids, dryrun, force, partial):
     """Attach rubrics to assignments.
 
     associations comes from parse_rubrics_file, and rubric_ids has the list of
-    ids for each title. force replaces the rubric of an assignment that already
-    has a different one. partial also accepts part of an assignment's name.
+    ids for each title (see rubric_ids_by_title). force replaces the rubric of
+    an assignment that already has a different one. partial also accepts part of
+    an assignment's name.
     """
     assignments = list(course.get_assignments())
+    # {assignment id: (rubric id, used for grading)}, kept up to date because the
+    # assignment can be listed again under another rubric
+    attached = {a.id: ((getattr(a, 'rubric_settings', None) or {}).get('id'),
+                       getattr(a, 'use_rubric_for_grading', True)) for a in assignments}
     for title, names in associations:
-        ids = rubric_ids.get(title, [])
+        ids = rubric_ids.get(one_line(title), [])
         if not ids:
             warn(f"rubric {title} not found")
             continue
@@ -262,40 +263,41 @@ def attach_rubrics(course, associations, rubric_ids, dryrun, force, partial):
             warn(f"not attaching rubric {title}: the course has {len(ids)} rubrics with that title")
             continue
         for name in names:
-            matches = find_assignments_by_name(assignments, name)
-            if not partial:
-                matches = [a for a in matches if a.name == name]
+            matches = find_by_name(assignments, name, lambda a: a.name, partial)
             if len(matches) != 1:
                 warn(f"cannot attach rubric {title}: " +
                      (f"{name} matches {[a.name for a in matches[:5]]}" if matches else f"assignment {name} not found"))
                 continue
             assignment = matches[0]
-            current = (getattr(assignment, 'rubric_settings', None) or {}).get('id')
-            graded = getattr(assignment, 'use_rubric_for_grading', True)
+            current, graded = attached[assignment.id]
             if current is not None and current == ids[0] and (graded or not force):
                 info(f"rubric {title} already attached to {assignment.name}")
             elif current is not None and not force:
                 warn(f"{assignment.name} has a different rubric. use --force to replace it with {title}")
-            elif dryrun:
-                info(f"would attach {title} to {assignment.name}")
             else:
-                try:
-                    course.create_rubric_association(rubric_association={
-                        'rubric_id': ids[0],
-                        'association_id': assignment.id,
-                        'association_type': 'Assignment',
-                        'use_for_grading': True,
-                        'purpose': 'grading'
-                    })
-                    info(f"attached {title} to {assignment.name}")
-                except Exception as e:
-                    warn(f"failed to attach {title} to {assignment.name}: {e}")
+                if dryrun:
+                    info(f"would attach {title} to {assignment.name}")
+                else:
+                    try:
+                        course.create_rubric_association(rubric_association={
+                            'rubric_id': ids[0],
+                            'association_id': assignment.id,
+                            'association_type': 'Assignment',
+                            'use_for_grading': True,
+                            'purpose': 'grading'
+                        })
+                        info(f"attached {title} to {assignment.name}")
+                    except Exception as e:
+                        warn(f"failed to attach {title} to {assignment.name}: {e}")
+                        continue
+                attached[assignment.id] = (ids[0], True)
 
 
 def rubric_ids_by_title(rubrics_list):
+    """Map each title, the way that it is written to files, to the ids of its rubrics"""
     ids = defaultdict(list)
     for rubric in rubrics_list:
-        ids[getattr(rubric, 'title', '')].append(rubric.id)
+        ids[one_line(getattr(rubric, 'title', ''))].append(rubric.id)
     return ids
 
 

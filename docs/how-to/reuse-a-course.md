@@ -150,10 +150,11 @@ Pub/Sub Rubric (20 pts)
 ```
 
 rubrics are matched by the title in the file, not by the filename, so two different rubrics
-need different titles. assignment names have to match exactly. a rubric that is already in
-the course, or an assignment that already has a different rubric, is only changed with
-`--force`. rubrics are uploaded last, because the assignments have to exist: `--modules`
-creates (empty) the ones that the modules mention.
+need different titles: if they share one, neither is uploaded or attached. assignment names
+have to match exactly. a rubric that is already in the course, or an assignment that already
+has a different rubric, is only changed with `--force`. rubrics are uploaded last, because
+the assignments have to exist: `--modules` creates (empty) the ones that the modules
+mention.
 
 ## sharing one style across pages
 
