@@ -100,6 +100,9 @@ def read_client(path):
         content = None
     if not isinstance(content, dict) or not isinstance(content.get("installed"), dict):
         raise ValueError(f"{path} is not the JSON file of a client of the type Desktop app")
+    for key in "client_id", "client_secret":
+        if not content["installed"].get(key) or not isinstance(content["installed"][key], str):
+            raise ValueError(f"there is no {key} in {path}. download the file again, or create another client")
     return content["installed"]
 
 
@@ -121,7 +124,13 @@ def configured_client():
 
 def downloaded_client():
     """Return the newest file of a client in the downloads, or None"""
-    for path in sorted(glob.glob(os.path.expanduser(DOWNLOADS)), key=os.path.getmtime, reverse=True):
+    def date(path):
+        try:
+            return os.path.getmtime(path)
+        except OSError:  # it is a link to nothing, or was deleted
+            return 0
+
+    for path in sorted(glob.glob(os.path.expanduser(DOWNLOADS)), key=date, reverse=True):
         try:
             read_client(path)
             return path
@@ -143,10 +152,22 @@ def configure(client):
     # a line that is indented more than the one before it belongs to it, so the new one is indented like the others
     options = [line for line in lines[start:end] if line.strip() and line.lstrip()[0] not in "#;"]
     indent = re.match(r"\s*", options[0])[0] if options else ""
-    section = [line for line in lines[start:end] if not re.match(r"\s*client\s*[=:]", line, re.IGNORECASE)]
+    section, old = [], None  # old is the indent of the client that is left out, as long as there can be more of it
+    for line in lines[start:end]:
+        if line.lstrip()[:1] in "#;":  # or there is nothing in it
+            section.append(line)
+        elif old is None or len(re.match(r"\s*", line)[0]) <= old:
+            is_client = re.match(r"(\s*)client\s*[=:]", line, re.IGNORECASE)
+            old = len(is_client[1]) if is_client else None
+            if not is_client:
+                section.append(line)
     lines[start:end] = [f"{indent}client=" + client.replace("%", "%%"), *section]
+    text = "\n".join(lines) + "\n"
+    if not os.path.exists(google.config_ini):
+        google.write_private(google.config_ini, text)  # the token for canvas can be added to it
+        return
     with open(google.config_ini, "w") as fd:
-        fd.write("\n".join(lines) + "\n")
+        fd.write(text)
 
 
 def use_client(path):
@@ -159,7 +180,9 @@ def use_client(path):
     if not click.confirm(f"found {path}, from {date}, for the project {project}.\n"
                          f"{move}and set it as the client in {google.config_ini}?", default=True):
         return False
-    if not in_place:
+    if in_place:
+        os.chmod(kept, 0o600)
+    else:
         with open(path) as fd:
             google.write_private(kept, fd.read())
     configure(kept)

@@ -102,7 +102,8 @@ class FakeGoogle:
 
     def my_groups(self, body, params):
         # the documentation says that it needs a label too, but this is the only one that Google takes
-        if params["query"] != f"member_key_id == '{self.email}'":
+        # an apostrophe would end the text
+        if params["query"] != "member_key_id == '{}'".format(self.email.replace("'", "\\'")):
             return self.response(400, {"error": {"code": 400, "message": "Request contains an invalid argument."}})
         return {"memberships": [{"group": name, "groupKey": group["groupKey"]} for name, group in self.groups.items()]}
 

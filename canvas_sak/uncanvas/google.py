@@ -4,6 +4,7 @@ import json
 import os
 import time
 from configparser import ConfigParser
+from types import SimpleNamespace
 from urllib.parse import quote
 
 import click
@@ -24,6 +25,8 @@ SCOPES = {
     "gmail": [_SCOPE + "gmail.modify"],
 }
 
+AUTH = "https://accounts.google.com/o/oauth2/auth"
+TOKEN = "https://oauth2.googleapis.com/token"
 DRIVE = "https://www.googleapis.com/drive/v3"
 FORMS = "https://forms.googleapis.com/v1/forms"
 SHEETS = "https://sheets.googleapis.com/v4/spreadsheets"
@@ -71,16 +74,32 @@ def write_private(path, text):
         fd.write(text)
 
 
-def login(client_file, services):
-    """Ask the user to log in with the browser, and remember it"""
+def libraries():
+    """Return what is used of Google's libraries, which are only there if uncanvas-sak was asked for"""
     try:
+        from google.auth.transport.requests import AuthorizedSession
+        from google.oauth2.credentials import Credentials
         from google_auth_oauthlib.flow import InstalledAppFlow
     except ImportError:
         raise GoogleError("the google libraries are missing. install them with: pip install 'canvas-sak[uncanvas]'")
+    return SimpleNamespace(AuthorizedSession=AuthorizedSession, Credentials=Credentials, InstalledAppFlow=InstalledAppFlow)
+
+
+def session_of(login):
+    """Return the session for what is known about a login"""
+    google = libraries()
+    return google.AuthorizedSession(google.Credentials.from_authorized_user_info(login))
+
+
+def login(client, services):
+    """Ask the user to log in with the browser, and return the session. client is what Google calls a client secret"""
+    flows = libraries().InstalledAppFlow
     # the user can leave out some of the scopes, which is not an error
     os.environ.setdefault("OAUTHLIB_RELAX_TOKEN_SCOPE", "1")
+    # the file has the addresses too, but with others somebody else would get the login
+    config = {"client_id": client["client_id"], "client_secret": client["client_secret"], "auth_uri": AUTH, "token_uri": TOKEN}
     try:
-        flow = InstalledAppFlow.from_client_secrets_file(client_file, [s for name in services for s in SCOPES[name]])
+        flow = flows.from_client_config({"installed": config}, [s for name in services for s in SCOPES[name]])
         # without consent Google only gives a refresh token to the first login, and it is needed after an hour
         credentials = flow.run_local_server(port=0, timeout_seconds=300, prompt="consent")
     except KeyboardInterrupt:
@@ -88,16 +107,17 @@ def login(client_file, services):
         raise GoogleError("stopped")
     except Exception as e:
         raise GoogleError(str(e) or type(e).__name__)
-    save_login(credentials)
-    return saved_login()
-
-
-def save_login(credentials):
     content = json.loads(credentials.to_json())
     if not content.get("refresh_token"):
         raise GoogleError("Google did not give a refresh token, so the login can't be remembered")
-    content["scopes"] = list(credentials.granted_scopes or content["scopes"])
-    write_private(TOKEN_FILE, json.dumps(content))
+    if credentials.granted_scopes is not None:
+        content["scopes"] = list(credentials.granted_scopes)
+    return session_of(content)
+
+
+def save_login(session):
+    """Remember a login for saved_login"""
+    write_private(TOKEN_FILE, session.credentials.to_json())
 
 
 def saved_login():
@@ -105,13 +125,9 @@ def saved_login():
     if not os.path.exists(TOKEN_FILE):
         return None
     try:
-        from google.auth.transport.requests import AuthorizedSession
-        from google.oauth2.credentials import Credentials
-    except ImportError:
-        raise GoogleError("the google libraries are missing. install them with: pip install 'canvas-sak[uncanvas]'")
-    try:
-        return AuthorizedSession(Credentials.from_authorized_user_file(TOKEN_FILE))
-    except ValueError as e:
+        with open(TOKEN_FILE) as fd:
+            return session_of(json.load(fd))
+    except (OSError, ValueError, AttributeError) as e:
         raise GoogleError(f"{TOKEN_FILE} is not usable: {e}")
 
 
@@ -166,7 +182,10 @@ class Google:
     @property
     def email(self):
         if not self._email:
-            self._email = self.call("GET", f"{DRIVE}/about", result="user", fields="user")["emailAddress"]
+            user = self.call("GET", f"{DRIVE}/about", result="user", fields="user")
+            if not isinstance(user, dict) or not user.get("emailAddress"):
+                raise GoogleError("it doesn't say who you are")
+            self._email = user["emailAddress"]
         return self._email
 
     def delete_file(self, id):
@@ -199,10 +218,11 @@ class Google:
         """Return the id that Google has for the school. only the groups that the user is in tell it"""
         if google_config().get("customer"):
             return "customers/" + google_config()["customer"].removeprefix("customers/")
+        email = self.email.replace("'", "\\'")
         try:
             # the documentation says that the query needs a label too, but Google doesn't take it with one
             found = self.call("GET", f"{IDENTITY}/groups/-/memberships:searchDirectGroups", pageSize=1000,
-                              query=f"member_key_id == '{self.email}'").get("memberships", [])
+                              query=f"member_key_id == '{email}'").get("memberships", [])
         except GoogleError as e:
             if not e.disabled:  # that says enough
                 e.args = (f"looking up the id of your school: {e}",)
@@ -243,8 +263,8 @@ class Google:
                 return result
         raise GoogleError(f"{what} was not finished after {WAIT} seconds", uncertain=True)
 
-    def create_group(self, address, name):
-        """Returns the resource name of the group, or None if Google didn't say it"""
+    def create_group(self, address, name, customer):
+        """Returns the resource name of the group, or None if Google didn't say it. customer is what customer() returns"""
         def is_there():
             try:
                 return {"name": self.find_group(address)}
@@ -252,7 +272,7 @@ class Google:
                 return None
 
         operation = self.call("POST", f"{IDENTITY}/groups", {
-            "parent": self.customer(), "groupKey": {"id": address}, "displayName": name, "labels": {GROUP_LABEL: ""}},
+            "parent": customer, "groupKey": {"id": address}, "displayName": name, "labels": {GROUP_LABEL: ""}},
             initialGroupConfig="WITH_INITIAL_OWNER")
         return self.finish(operation, f"making the group {address}", is_there).get("name")
 

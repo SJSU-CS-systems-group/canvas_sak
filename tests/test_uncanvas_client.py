@@ -38,7 +38,8 @@ def new(logins, config, monkeypatch):  # noqa: F811
 
     def download(name="client_secret_1.json", project="p-123456", kind="installed", age=0):
         path = downloads / name
-        path.write_text(json.dumps({kind: {"client_id": name, **({"project_id": project} if project else {})}}))
+        path.write_text(json.dumps({kind: {
+            "client_id": name, "client_secret": "s", **({"project_id": project} if project else {})}}))
         os.utime(path, (path.stat().st_atime, path.stat().st_mtime - age))
         return path
 
@@ -107,6 +108,13 @@ def test_file_that_is_already_there(new):
     assert sorted(p.name for p in (new.dir / "Downloads").iterdir()) == ["client_secret_old.json", "client_secret_web.json"]
 
 
+def test_download_that_is_gone(new):
+    (new.dir / "Downloads" / "client_secret_0.json").symlink_to(new.dir / "gone.json")
+    new.download()
+    result = new.setup("y", "", *LOGIN)
+    assert result.exit_code == 0, result.output
+
+
 def test_nothing_is_moved_without_asking(new):
     path = new.download()
     new.setup("n")
@@ -154,9 +162,22 @@ def test_without_personal_mode(new, answers):
 
 def test_file_that_is_already_in_its_place(new):
     new.download().rename(new.saved)
+    new.saved.chmod(0o644)
     result = new.setup("y", new.saved, "y", "", *LOGIN)
     assert result.exit_code == 0, result.output
     assert configured(new) == str(new.saved) and new.saved.exists()
+    if os.name == "posix":
+        assert stat.S_IMODE(new.saved.stat().st_mode) == 0o600
+
+
+@pytest.mark.skipif(os.name != "posix", reason="there are no such permissions")
+@pytest.mark.parametrize("before, after", [(None, 0o600), (0o640, 0o640)])
+def test_permissions_of_the_config(new, before, after):
+    """the token for canvas can be added to it. what the user chose stays"""
+    new.ini.chmod(before) if before else new.ini.unlink()
+    new.download()
+    assert new.setup("y", "", *LOGIN).exit_code == 0
+    assert stat.S_IMODE(new.ini.stat().st_mode) == after
 
 
 def test_replacing_a_client_is_announced(new):
@@ -180,6 +201,7 @@ def test_replacing_a_client_is_announced(new):
     # a line that is indented more than the one before it belongs to it
     ("[GOOGLE]\n  client=/nowhere.json\n  customer=C1\n", "[GOOGLE]\n  client={}\n  customer=C1\n"),
     ("[GOOGLE]\n# mine\n\n  customer=C1\n", "[GOOGLE]\n  client={}\n# mine\n\n  customer=C1\n"),
+    ("[GOOGLE]\nclient=\n  /nowhere.json\n  # mine\n\n  /b\ncustomer=C1\n", "[GOOGLE]\nclient={}\n  # mine\n\ncustomer=C1\n"),
     ("  [GOOGLE]\n  customer=C1\n  [A]\n  client=x\n", "  [GOOGLE]\n  client={}\n  customer=C1\n  [A]\n  client=x\n"),
 ])
 def test_the_rest_of_the_config_stays_as_it_is(new, before, after):
@@ -264,12 +286,13 @@ class TestApis:
 
     @pytest.mark.parametrize("answer, login, works", [
         ("y", "/bin/rm {expired}", True), ("y", "false", False), ("n", "/bin/rm {expired}", False)])
-    def test_gcloud_login_that_has_expired(self, new, answer, login, works):
+    def test_gcloud_login_that_has_expired(self, new, capfd, answer, login, works):
         new.gcloud(login=login.format(expired=new.dir / "expired"))
         new.download()
         result = new.setup("y", "2", answer, *([] if works else [""]), *LOGIN)
         assert result.exit_code == 0, result.output
-        assert "secret-token" not in result.output
+        # gcloud writes to the terminal itself
+        assert "secret-token" not in result.output + "".join(capfd.readouterr())
         calls = new.gcloud_calls()[1:]
         if answer == "y":
             # the account that is active stays the same
