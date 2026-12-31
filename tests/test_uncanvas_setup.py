@@ -291,7 +291,7 @@ def google_login(config, monkeypatch):
         "client_id": "i", "client_secret": "s", "redirect_uris": ["http://localhost"],
         "auth_uri": "https://accounts.google.com/o/oauth2/auth", "token_uri": "https://oauth2.googleapis.com/token"}}))
     state = SimpleNamespace(asked=[], unchecked=set(), refresh_token=True, no_browser=False)
-    monkeypatch.setenv("BROWSER", "the one below")
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
 
     def login(*services):
         return google.login(oauth_client.read_client(config.client), services)
@@ -342,17 +342,32 @@ def test_login_again(config, google_login):
     assert google.granted(saved, ALL) == ["files"] and saved.credentials.refresh_token == "r3"
 
 
-@pytest.mark.parametrize("variables, expected", [
-    ({"SSH_CONNECTION": "1"}, False), ({"DISPLAY": ":0"}, True), ({"SSH_CONNECTION": "1", "BROWSER": "w3m"}, True)])
-def test_browser_that_can_show_the_login(tmp_path, variables, expected):
-    """one for the terminal can't, and python waits until the user quits it. over ssh a mac opens it on its own screen"""
-    for name in "w3m", "www-browser", "firefox":
+@pytest.mark.parametrize("browsers, variables, expected", [
+    ("firefox w3m www-browser", {"DISPLAY": ":0"}, True), ("firefox", {"DISPLAY": ":0", "SSH_CONNECTION": "1"}, False),
+    ("firefox", {"BROWSER": "firefox", "SSH_CONNECTION": "1"}, False), ("firefox w3m", {"BROWSER": "w3m", "DISPLAY": ":0"}, False),
+    ("firefox w3m", {"BROWSER": "w3m %s", "DISPLAY": ":0"}, False),
+    *(pytest.param(name, {"DISPLAY": ":0"}, False, marks=pytest.mark.skipif(sys.platform != "linux", reason="has another one"))
+      for name in ("w3m", "www-browser", "lynx", "links", "elinks"))])
+def test_browser_that_can_show_the_login(tmp_path, browsers, variables, expected):
+    """one for the terminal can't, and python waits until the user quits it. over ssh it opens on the screen of the other
+    computer"""
+    for name in browsers.split():
         (tmp_path / name).write_text("#!/bin/sh\n")
         (tmp_path / name).chmod(0o755)
     code = "from canvas_sak.uncanvas import google; print(google.has_browser())"
+    inherited = {name: value for name, value in os.environ.items()
+                 if name not in ("BROWSER", "DISPLAY", "WAYLAND_DISPLAY", "SSH_CONNECTION")}
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env={
-        "PATH": str(tmp_path), "HOME": str(tmp_path), "TERM": "xterm", "PYTHONPATH": os.pathsep.join(sys.path), **variables})
+        **inherited, "PATH": str(tmp_path), "TERM": "xterm", "PYTHONPATH": os.pathsep.join(sys.path), **variables})
     assert result.stdout.strip() == str(expected), result.stderr
+
+
+def test_browser_with_arguments(monkeypatch):
+    """this is what python makes of $BROWSER on a mac"""
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
+    for command, expected in ("w3m %s", False), ("/usr/bin/firefox %s", True), ("", True):
+        monkeypatch.setattr(webbrowser, "get", lambda: webbrowser.GenericBrowser(command))
+        assert google.has_browser() == expected
 
 
 def test_login_without_a_browser(google_login, monkeypatch, capsys):
@@ -446,6 +461,22 @@ class TestInterruptions:
         with pytest.raises(KeyboardInterrupt):
             client.create_form("x")
         assert not client.is_changing
+
+    def test_ctrl_c_after_google_refused_the_group(self, logins, monkeypatch):
+        """it is prepared for a group that takes a while. nothing was made, so there is nothing to wait for or to delete"""
+        waited = []
+
+        def stop(seconds):
+            waited.append(seconds)
+            raise KeyboardInterrupt
+        monkeypatch.setattr(google.time, "sleep", stop)
+        logins.google.starting = {".*cloudidentity.*": 9}
+        client = google.Google(logins.google)
+        client._email, client.patience = "p@school.test", google.API_WAIT
+        monkeypatch.setattr(client, "customer", lambda: "customers/C1")
+        with pytest.raises(KeyboardInterrupt):
+            setup.run_tests(client, ["groups"], [test for test in setup.TESTS if test.name == "group"])
+        assert waited == [google.API_POLL] and not any("groups:lookup" in url for _, url, *_ in logins.google.calls)
 
     def test_ctrl_c_before_the_first_request_of_a_test(self, logins, monkeypatch):
         """the last request of the test before it was one that changes something"""

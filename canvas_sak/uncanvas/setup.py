@@ -46,6 +46,11 @@ def try_public_calendar(client, name, cleanup):
     client.publish_calendar(create_calendar(client, f"{name}-public", cleanup))
 
 
+def is_uncertain(client, e):
+    """Return whether Google might have done what was asked, although there was an error or ctrl-c"""
+    return client.is_changing if isinstance(e, KeyboardInterrupt) else e.uncertain
+
+
 def try_group(client, name, cleanup):
     address = f"{name}@{client.email.partition('@')[2]}"
     customer = client.customer()
@@ -54,8 +59,8 @@ def try_group(client, name, cleanup):
     cleanup.append((f"group {address}", lambda: client.delete_group(address, group)))
     try:
         group = client.create_group(address, name, customer)
-    except GoogleError as e:
-        if not e.uncertain:
+    except (GoogleError, KeyboardInterrupt) as e:
+        if not is_uncertain(client, e):
             cleanup.pop()
         raise
 
@@ -179,13 +184,13 @@ def run_tests(client, services, tests=TESTS, last=False):
                 if not interrupted:
                     output(f"{test.name}: does not work: {e}")
                     warn(f"    without it {test.advice}")
-                uncertain = client.is_changing if interrupted else e.uncertain
-                if uncertain and len(cleanup) == registered and test.makes_something:
+                if is_uncertain(client, e) and len(cleanup) == registered and test.makes_something:
                     error(f"Google might have made the test {test.name} anyway. look for {name}, and delete it")
                 if interrupted:
                     raise
                 usable = usable and not test.required
     finally:
+        client.patience = 0  # what was made has an API that is on
         interrupted = False
         for what, delete in reversed(cleanup):
             try:
