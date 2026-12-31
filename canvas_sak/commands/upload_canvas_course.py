@@ -443,12 +443,13 @@ def upload_rubrics(course, source, dryrun, force):
         for spec in specs:
             definitions[spec['title']].append((file, spec))
 
-    ambiguous = set()
+    # the titles that would attach the wrong criteria
+    not_attached = set()
     for title, found in definitions.items():
         spec = found[0][1]
         if any(other['criteria'] != spec['criteria'] for _, other in found):
             warn(f"skipping rubric {title}: it is defined differently in {', '.join(file for file, _ in found)}")
-            ambiguous.add(title)
+            not_attached.add(title)
             continue
         existing = rubric_ids[title]
         if existing and not force:
@@ -458,7 +459,9 @@ def upload_rubrics(course, source, dryrun, force):
             warn(f"not updating rubric {title}: the course has {len(existing)} rubrics with that title")
             continue
         saved = save_rubric(course, spec, existing[0] if existing else None, dryrun)
-        if not existing and (saved or dryrun):
+        if not saved and not dryrun:
+            not_attached.add(title)
+        elif not existing:
             # a dryrun has no id, but still has to tell the rubrics apart
             existing.append(saved or title)
 
@@ -466,7 +469,7 @@ def upload_rubrics(course, source, dryrun, force):
     if not os.path.exists(associations):
         return
     with open(associations, "r") as fd:
-        parsed = [(title, names) for title, names in parse_rubrics_file(fd) if title not in ambiguous]
+        parsed = [(title, names) for title, names in parse_rubrics_file(fd) if title not in not_attached]
     attach_rubrics(course, parsed, rubric_ids, dryrun, force, partial=False)
 
 
