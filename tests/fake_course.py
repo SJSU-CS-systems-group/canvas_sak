@@ -55,9 +55,11 @@ class FakeCourse:
         return topic
 
     def create_module(self, params):
-        module = Item(id=next(self.ids), name=params["name"], items=[])
+        module = Item(id=next(self.ids), name=params["name"], items=[], unlock_at=None, published=True,
+                      require_sequential_progress=False, prerequisite_module_ids=[])
         module.get_module_items = lambda: module.items
-        module.create_module_item = lambda item: module.items.append(Item(**item))
+        module.create_module_item = lambda item: module.items.append(
+            Item(**{"published": True, **item, "indent": int(item["indent"])}))
         self.modules.append(module)
         return module
 
@@ -71,8 +73,12 @@ class FakeCourse:
         file = Item(id=id, display_name=name, folder="/".join([ROOT, *folders]), content=content, size=len(content),
                     url=f"{HOST}/files/{id}/download?verifier=x")
         file.download = lambda target: open(target, "wb").write(content)
-        # canvas replaces a file that has the same name
-        self.files = [f for f in self.files if (f.folder, f.display_name) != (file.folder, name)] + [file]
+        # canvas replaces a file that has the same name, and changes the module items
+        replaced = [f for f in self.files if (f.folder, f.display_name) == (file.folder, name)]
+        self.files = [f for f in self.files if f not in replaced] + [file]
+        for item in (item for module in self.modules for item in module.items):
+            if getattr(item, "content_id", None) in [f.id for f in replaced]:
+                item.content_id = id
         return True, {"id": id, "url": file.url}
 
     def get_folders(self):
@@ -83,8 +89,11 @@ class FakeCourse:
     def get_discussion_topics(self, only_announcements=False):
         return [t for t in self.topics if t.is_announcement == only_announcements]
 
-    def get_assignments(self):
+    def get_assignments(self, include=()):
         return list(self.assignments)
+
+    def get_files(self):
+        return list(self.files)
 
     def get_assignment_groups(self):
         return self.groups
@@ -102,6 +111,7 @@ def run(command, course, *args):
     """Run a command on a course, as a new process would"""
     path = command.callback.__module__
     with patch(f"{path}.get_canvas_object"), patch(f"{path}.get_course", return_value=course), \
+            patch(f"{path}.get_courses", return_value=[course]), \
             patch.dict(core.rr4name, clear=True), patch.dict(core.rr4id, clear=True), \
             patch.dict(core.rr4url, clear=True), patch.dict(core.course_modules, clear=True):
         result = CliRunner().invoke(command, ["C", *args])

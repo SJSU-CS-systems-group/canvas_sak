@@ -268,6 +268,7 @@ def test_rubrics_are_uploaded_after_the_modules():
     """the modules create the assignments that the rubrics are attached to"""
     path = "canvas_sak.commands.upload_canvas_course"
     calls = MagicMock()
+    calls.rubrics.return_value = set()
     names = ["discussions", "assignments", "pages", "files", "announcements", "modules", "rubrics"]
     with patch(f"{path}.get_canvas_object"), patch(f"{path}.get_course", return_value=make_course()), \
             patch.multiple(path, map_course_resource_records=MagicMock(),
