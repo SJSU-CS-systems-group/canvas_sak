@@ -35,7 +35,7 @@ jobs:
       - name: install package and test deps
         run: |
           python -m pip install --upgrade pip
-          pip install -e . pytest
+          pip install -e '.[uncanvas]' pytest
 
       - name: run tests
         run: pytest -q
@@ -43,7 +43,7 @@ jobs:
       - name: how to reproduce this failure locally
         if: failure()
         run: |
-          echo "::notice::python -m venv .venv && .venv/bin/pip install -e . pytest && .venv/bin/pytest -q  (python ${{ matrix.python }} on ${{ matrix.os }})"
+          echo "::notice::python -m venv .venv && .venv/bin/pip install -e '.[uncanvas]' pytest && .venv/bin/pytest -q  (python ${{ matrix.python }} on ${{ matrix.os }})"
 
   # The layer that would have caught 1.0.29 and 1.0.30: both were released
   # because the *installed* package failed to resolve on a new python, while

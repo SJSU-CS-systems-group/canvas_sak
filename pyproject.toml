@@ -46,6 +46,9 @@ dependencies = [
 "urllib3>=1.26.16",
 ]
 
+[project.optional-dependencies]
+uncanvas = ["google-auth-oauthlib>=1.2"]
+
 [project.urls]
 Homepage = "https://sjsu-cs-systems-group.github.io/canvas_sak/"
 Source = "https://github.com/SJSU-CS-systems-group/canvas_sak"
@@ -57,3 +60,4 @@ include = ["canvas_sak*"]
 
 [project.scripts]
 canvas-sak = "canvas_sak.canvas_sak:main"
+uncanvas-sak = "canvas_sak.uncanvas_sak:main"
