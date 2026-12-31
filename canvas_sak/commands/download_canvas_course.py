@@ -1,7 +1,11 @@
+from bs4 import BeautifulSoup
+
 from canvas_sak.commands.rubrics import fetch_rubrics, rubric_files
-from canvas_sak.commands.upload_canvas_course import page_name_to_url
+from canvas_sak.commands.upload_canvas_course import ASSIGNMENT_DATES, page_name_to_url
 from canvas_sak.core import *
+from canvas_sak.html_to_md import html_to_md
 from canvas_sak.md2fhtml import *
+from canvas_sak.xml_util import format_points, utc_to_local
 
 
 def download_modules(course, target, dryrun):
@@ -91,8 +95,78 @@ def download_discussions(course, target, dryrun):
                     fd.write(html2mdstr(discussion.message))
 
 
+def render_content(headers, body):
+    """Return the content of a file for upload-course-content. body is markdown"""
+    # a header is one line
+    lines = [f"{key}: " + re.sub(r"\s*[\r\n]\s*", " ", value.strip()) + "\n" for key, value in headers.items()]
+    # the blank line keeps the body from being taken for a header
+    return "".join(lines) + "\n" + (body + "\n" if body else "")
+
+
+def assignment_headers(get, group):
+    """get returns the value of an attribute of a canvas assignment as a string, or something false"""
+    headers = {"points": get("points_possible") and format_points(get("points_possible")),
+               "assignment_group": group, "submission_types": get("submission_types")}
+    for header, name in ASSIGNMENT_DATES.items():
+        headers[header] = get(name) and utc_to_local(get(name))
+    return {k: v for k, v in headers.items() if v}
+
+
+def description_to_md(course, html):
+    """Convert the html that canvas has for an assignment or announcement"""
+    soup = BeautifulSoup(html or "", "html.parser")
+    for tag in soup.find_all(["link", "script"]):
+        tag.decompose()  # the style of the institution, which canvas adds
+    for tag in soup.find_all("a", href=True):
+        # everything is displayed at /courses/ID/KIND/ITEM, so this works in any course
+        tag["href"] = re.sub(rf"^(https?://[^/]+)?/courses/{course.id}/pages/", "../pages/", tag["href"])
+    return html_to_md(soup.decode_contents())
+
+
+def save_descriptions(course, items, target, dryrun):
+    """items are the (headers, html) of assignments or announcements"""
+    names = set()
+    for headers, html in items:
+        title = headers["title"]
+        name = discussion_filename(title)
+        stem, count = name[:-len(".md")], 1
+        while name in names:
+            count += 1
+            name = f"{stem}-{count}.md"
+        names.add(name)
+        target_file = os.path.join(target, name)
+        if os.path.exists(target_file):
+            info(f"{target_file} already exists for {title}")
+        elif dryrun:
+            info(f"would download {target_file} for {title}")
+        else:
+            info(f"downloading {target_file} for {title}")
+            with open(ensure_dirs(target_file), "w") as fd:
+                fd.write(render_content(headers, description_to_md(course, html)))
+
+
+def by_id(items):
+    # items that have the same title get the same filenames the next time
+    return sorted(items, key=lambda item: item.id)
+
+
 def download_assignments(course, target, dryrun):
-    pass
+    groups = {g.id: g.name for g in course.get_assignment_groups()}
+
+    def to_download():
+        for assignment in by_id(course.get_assignments()):
+            types = assignment.submission_types
+            if "online_quiz" in types or "discussion_topic" in types:
+                continue  # canvas has an assignment for each quiz and graded discussion
+
+            def get(name):
+                value = getattr(assignment, name, None)
+                return ",".join(value) if isinstance(value, list) else "" if value is None else str(value)
+
+            yield ({"title": assignment.name, **assignment_headers(get, groups.get(assignment.assignment_group_id)),
+                    "published": str(assignment.published).lower()}, assignment.description)
+
+    save_descriptions(course, to_download(), target, dryrun)
 
 
 def fix_links(text):
@@ -176,7 +250,14 @@ def download_rubrics(course, target, dryrun):
 
 
 def download_announcements(course, target, dryrun):
-    pass
+    def to_download():
+        for topic in by_id(course.get_discussion_topics(only_announcements=True)):
+            headers = {"title": topic.title}
+            if topic.delayed_post_at:
+                headers["publish_at"] = utc_to_local(topic.delayed_post_at)
+            yield headers, topic.message
+
+    save_descriptions(course, to_download(), target, dryrun)
 
 
 @canvas_sak.command()

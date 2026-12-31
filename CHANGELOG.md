@@ -2,6 +2,13 @@
 
 ## unreleased
 
+- `upload-course-content` and `download-course-content` handle assignments and
+  announcements, which were accepted and ignored. the files have the same
+  headers as the ones from `export-to-md`. `--all` now uploads assignments, but
+  not announcements, because students would be notified: use
+  `--announcements true`
+- `code-similarity` skips a submission that can't be downloaded, instead of
+  comparing the error page
 - `upload-course-content` and `download-course-content` handle rubrics with
   `--rubrics` (and `--all`): each rubric is a file in `rubrics/` named after
   its assignment, and `ASSIGNMENT_RUBRICS.md` has the assignments of each

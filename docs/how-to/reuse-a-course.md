@@ -54,8 +54,8 @@ some things to know:
   usually doesn't have the canvas url of other links, so those point to the local file,
   and the command lists them for you to fix before uploading.
 - quizzes are written in [text2qti](https://github.com/gpoore/text2qti) format, see below.
-- assignments, announcements, and `syllabus.md` are written for you to edit and keep, but
-  `upload-course-content` doesn't upload those yet.
+- `syllabus.md` is written for you to edit and keep, but `upload-course-content` doesn't
+  upload it yet.
 
 to put a quiz into a course, turn it into a qti file and upload that:
 
@@ -75,15 +75,17 @@ command lists them. questions that are only in a question bank are not converted
 
 ## choosing what to transfer
 
-`--all` covers everything. you can also pick individual kinds of content, each of which
-maps to a subdirectory:
+`--all` covers everything, except that it doesn't upload announcements: canvas notifies the
+students of each one, and last semester's are rarely what they need to hear. post them with
+`--announcements true`. you can also pick individual kinds of content, each of which maps to
+a subdirectory:
 
 | flag | directory |
 |---|---|
 | `--pages` | `pages/` |
-| `--assignments` | `assignments/` |
+| `--assignments true` | `assignments/` |
 | `--discussions` | `discussions/` |
-| `--announcements` | `announcements/` |
+| `--announcements true` | `announcements/` |
 | `--files` | `files/` |
 | `--modules` | `modules` |
 | `--rubrics` | `rubrics/` and `ASSIGNMENT_RUBRICS.md` |
@@ -107,6 +109,39 @@ the actual content of the page starts here, in ordinary markdown.
 recognised keys are `title`, `published`, `publish_at`, and `front_page`. parsing stops
 at the first line that isn't a recognised key, and that line onward is treated as
 content — so a document that happens to begin with `Note: something` won't lose it.
+
+## assignment headers
+
+assignment files have a `title`, which is how `upload-course-content` finds the assignment
+in the course, and any of these headers, followed by the description in markdown:
+
+```markdown
+title: Lab 1
+points: 20
+assignment_group: Labs
+submission_types: online_upload,online_url
+available: 2026-08-24-13:00
+due: 2026-08-31-13:00
+until: 2026-09-01-13:00
+published: false
+
+write a program that ...
+```
+
+`points`, `assignment_group`, and the dates mean the same as for
+[discussions](#discussion-headers). `submission_types` are the names that canvas uses:
+`online_upload`, `online_text_entry`, `online_url`, `on_paper`, `none`, and so on. a setting
+without a header is left as it is in the course. other settings, such as letter grades
+instead of points, allowed file extensions, and peer reviews, are not transferred.
+
+only `.md` files are uploaded, so tests and starter code can be in the same directory. an
+image that the description refers to is uploaded with it. quizzes and graded discussions
+are not downloaded as assignments.
+
+## announcement headers
+
+announcements have a `title` and an optional `publish_at`, in the due-dates file format, to
+post it later. an announcement with `published: false` is not posted.
 
 ## discussion headers
 
@@ -153,8 +188,7 @@ rubrics are matched by the title in the file, not by the filename, so two differ
 need different titles: if they share one, neither is uploaded or attached. assignment names
 have to match exactly. a rubric that is already in the course, or an assignment that already
 has a different rubric, is only changed with `--force`. rubrics are uploaded last, because
-the assignments have to exist: `--modules` creates (empty) the ones that the modules
-mention.
+the assignments have to exist.
 
 ## sharing one style across pages
 

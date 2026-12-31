@@ -1,3 +1,4 @@
+import posixpath
 from string import Template
 
 from canvasapi.page import Page
@@ -15,8 +16,8 @@ def boolean_option(key, params):
     return params[key].lower() == "true" if key in params else False
 
 
-def create_assignment(course, name, description=""):
-    rc = course.create_assignment({"name": name, "description": description})
+def create_assignment(course, name, description="", **params):
+    rc = course.create_assignment({"name": name, "description": description, **params})
     process_resource_record(ResourceRecord(rc.id, base_url(rc.html_url), "Assignment", name, not description))
     return rc
 
@@ -156,8 +157,49 @@ def extract_options(options):
             [o.split('=', 1) for o in options.split(';')]}
 
 
-DISCUSSION_KEYWORDS = set(["title", "published", "publish_at", "points", "assignment_group",
-                           "available", "due", "until", "allow_rating", "only_graders_can_rate"])
+# the headers of an assignment's dates, and what canvas calls them
+ASSIGNMENT_DATES = {"available": "unlock_at", "due": "due_at", "until": "lock_at"}
+GRADED_KEYWORDS = {"points", "assignment_group", *ASSIGNMENT_DATES}
+
+ASSIGNMENT_KEYWORDS = {"title", "published", "submission_types"} | GRADED_KEYWORDS
+ANNOUNCEMENT_KEYWORDS = {"title", "published", "publish_at"}
+DISCUSSION_KEYWORDS = {"title", "published", "publish_at", "allow_rating", "only_graders_can_rate"} | GRADED_KEYWORDS
+
+
+def take_graded_params(headers):
+    """Remove the GRADED_KEYWORDS from headers and return them as canvas assignment params.
+
+    Dates use the due-dates file format (YYYY-MM-DD-hh:mm, local time).
+
+    Returns (params, assignment_group_name). see assignment_group_finder for the name.
+    """
+    params = {}
+    if "points" in headers:
+        params["points_possible"] = float(headers.pop("points"))
+        params["grading_type"] = "points"
+    for header, name in ASSIGNMENT_DATES.items():
+        if header in headers:
+            params[name] = parse_date(headers.pop(header))
+    return params, headers.pop("assignment_group", None)
+
+
+def assignment_group_finder(course):
+    """Return a function that adds the id of a named assignment group to the params of an
+    assignment. it returns False if the course doesn't have the group."""
+    ids = {}
+
+    def add_group(params, group_name, title):
+        if group_name is None:
+            return True
+        if not ids:
+            ids.update({g.name: g.id for g in course.get_assignment_groups()})
+        if group_name not in ids:
+            error(f"assignment group not found for {title}: {group_name}")
+            return False
+        params["assignment_group_id"] = ids[group_name]
+        return True
+
+    return add_group
 
 
 def build_discussion_params(headers):
@@ -165,7 +207,6 @@ def build_discussion_params(headers):
 
     The graded headers (points, assignment_group, available, due, until) collect
     into an assignment sub-dict, which makes the discussion a graded discussion.
-    Dates use the due-dates file format (YYYY-MM-DD-hh:mm, local time).
 
     Returns (params, assignment_group_name); assignment_group is returned as a
     name for the caller to resolve to an id in params['assignment'].
@@ -174,17 +215,7 @@ def build_discussion_params(headers):
     for key in ("allow_rating", "only_graders_can_rate"):
         if key in params:
             params[key] = params[key].lower()
-    assignment = {}
-    if "points" in params:
-        assignment["points_possible"] = float(params.pop("points"))
-        assignment["grading_type"] = "points"
-    if "available" in params:
-        assignment["unlock_at"] = parse_date(params.pop("available"))
-    if "due" in params:
-        assignment["due_at"] = parse_date(params.pop("due"))
-    if "until" in params:
-        assignment["lock_at"] = parse_date(params.pop("until"))
-    group_name = params.pop("assignment_group", None)
+    assignment, group_name = take_graded_params(params)
     if assignment or group_name is not None:
         params["assignment"] = assignment
     return params, group_name
@@ -211,10 +242,43 @@ def parse_headers(content, keywords):
     return headers, page
 
 
+def markdown_files(source):
+    """Yield the path relative to source, and the content, of each .md file.
+    the other files are images and such, which are handled by the .md files that use them"""
+    for file in sorted(filter_ignored_paths(walk_relative_files(source))):
+        if file.endswith(".md"):
+            with open(os.path.join(source, file), "r") as fd:
+                yield file, fd.read()
+
+
+def titled_files(source, keywords):
+    """Yield (file, title, other headers, body) of each .md file that has a title"""
+    for file, content in markdown_files(source):
+        headers, body = parse_headers(content, keywords)
+        title = headers.pop("title", None)
+        if title:
+            yield file, title, headers, body
+        else:
+            warn(f"{file} does not have a title header. skipping")
+
+
+def start_upload(kind, title, file, exists, dryrun, force):
+    """Say what happens to title, and return whether it is to be uploaded"""
+    if exists:
+        info(f"{kind} {title} already exists")
+        if not force:
+            return False
+    if dryrun:
+        info(f"would {'update' if exists else 'create'} {title} from {file}")
+    else:
+        info(f"{'updating' if exists else 'creating'} {title} from {file}")
+    return True
+
+
 def upload_discussions(course, source, dryrun, force):
     all_files = list(walk_relative_files(source))
     to_upload = set(filter_ignored_paths(all_files))
-    assignment_groups = None
+    add_group = assignment_group_finder(course)
     for file in to_upload:
         with open(os.path.join(source, file), "r") as fd:
             page = fd.read()
@@ -222,37 +286,45 @@ def upload_discussions(course, source, dryrun, force):
         dict, group_name = build_discussion_params(headers)
         dict['message'] = md2htmlstr(page)
         dict['discussion_type'] = 'threaded'
-        if group_name is not None:
-            if assignment_groups is None:
-                assignment_groups = {g.name: g for g in course.get_assignment_groups()}
-            if group_name not in assignment_groups:
-                error(f"assignment group not found for {dict['title']}: {group_name}")
-                continue
-            dict['assignment']['assignment_group_id'] = assignment_groups[group_name].id
+        if not add_group(dict.get('assignment'), group_name, dict['title']):
+            continue
         rrkey = "Discussion" + dict['title']
         exists = rrkey in rr4name
+        if not start_upload("discussion", dict['title'], file, exists, dryrun, force) or dryrun:
+            continue
         if exists:
-            info(f"discussion {dict['title']} already exists")
-        do_upload = not exists if not force else True
-        if do_upload:
-            if exists:
-                if dryrun:
-                    info(f"would update {dict['title']} from {file}")
-                else:
-                    info(f"updating {dict['title']} from {file}")
-                    dt = course.get_discussion_topic(rr4name[rrkey].id)
-                    rc = dt.update(**dict)
+            dt = course.get_discussion_topic(rr4name[rrkey].id)
+            rc = dt.update(**dict)
+        else:
+            rc = course.create_discussion_topic(**dict)
+            process_resource_record(ResourceRecord(rc.id, base_url(rc.html_url), "Discussion", rc.title, False))
+
+
+def upload_assignments(course, source, dryrun, force):
+    add_group = assignment_group_finder(course)
+    for file, title, headers, body in titled_files(source, ASSIGNMENT_KEYWORDS):
+        try:
+            params, group_name = take_graded_params(headers)
+            if not add_group(params, group_name, title):
+                continue
+            if "submission_types" in headers:
+                params["submission_types"] = [t.strip() for t in headers["submission_types"].split(",") if t.strip()]
+            if "published" in headers:
+                params["published"] = boolean_option("published", headers)
+            existing = rr4name.get("Assignment" + title)
+            if not start_upload("assignment", title, file, existing, dryrun, force):
+                continue
+            description = resolve_local_links(course, md2htmlstr(body), source, file, dryrun, "assignments")
+            if dryrun:
+                continue
+            if existing:
+                params.pop("grading_type", None)  # the headers don't say if it was something else
+                course.get_assignment(existing.id).edit(
+                    assignment={"name": title, "description": description, **params})
             else:
-                if dryrun:
-                    info(f"would create {dict['title']} from {file}")
-                else:
-                    info(f"creating {dict['title']} from {file}")
-                    rc = course.create_discussion_topic(**dict)
-                    process_resource_record(ResourceRecord(rc.id, base_url(rc.html_url), "Discussion", rc.title, False))
-
-
-def upload_assignments(course, target, dryrun):
-    pass
+                create_assignment(course, title, description, **params)
+        except Exception as e:
+            error(f"failed to upload {title} from {file}: {e}")
 
 
 PAGE_KEYWORDS = set(["title", "published", "publish_at", "front_page"])
@@ -301,11 +373,21 @@ CANVAS_FILES_ROOT = "course files"
 IMG_SRC_RE = re.compile(r'(<img\b[^>]*?src=")([^"]+)(")')
 
 
-def resolve_page_images(course, body, source, page_file, dryrun):
+def course_file_path(path):
+    """Return where a file, given relative to the content directory, belongs in the course files"""
+    # the first is where upload_files puts it. the images of pages don't have a folder of their own
+    for prefix in (f"files/{CANVAS_FILES_ROOT}/", "pages/"):
+        if path.startswith(prefix):
+            return path[len(prefix):]
+    return path
+
+
+def resolve_page_images(course, body, source, page_file, dryrun, directory="pages"):
     """Rewrite <img> references to local image files into canvas file links.
 
-    Image srcs are relative to the page's file. An image that is not already
-    in the course files is uploaded to the folder matching its relative path.
+    directory is the name of source in the content directory. Image srcs are
+    relative to the page's file. An image that is not already in the course
+    files is uploaded to the folder matching its relative path.
     srcs that are external, absolute, or don't point at a local file are left
     alone.
     """
@@ -318,7 +400,8 @@ def resolve_page_images(course, body, source, page_file, dryrun):
         if not os.path.isfile(local):
             warn(f"{page_file}: image {src} not found at {local}. leaving the link alone.")
             return match.group(0)
-        rrkey = "File" + CANVAS_FILES_ROOT + "/" + rel
+        path = course_file_path(posixpath.normpath(posixpath.join(directory, rel)))
+        rrkey = "File" + CANVAS_FILES_ROOT + "/" + path
         if rrkey in rr4name:
             file_id = rr4name[rrkey].id
         elif dryrun:
@@ -326,15 +409,15 @@ def resolve_page_images(course, body, source, page_file, dryrun):
             return match.group(0)
         else:
             info(f"uploading image {rel} for {page_file}")
-            success, response = course.upload(local, parent_folder_path=os.path.dirname(rel),
-                                              name=os.path.basename(rel))
+            success, response = course.upload(local, parent_folder_path=os.path.dirname(path),
+                                              name=os.path.basename(path))
             # response can be a dict or a File object depending on canvasapi version
             if isinstance(response, dict):
                 file_id, file_url = response["id"], response["url"]
             else:
                 file_id, file_url = response.id, response.url
             process_resource_record(ResourceRecord(file_id, base_url(file_url), "File",
-                                                   CANVAS_FILES_ROOT + "/" + rel, False))
+                                                   CANVAS_FILES_ROOT + "/" + path, False))
         return f'{match.group(1)}/courses/{course.id}/files/{file_id}/preview{match.group(3)}'
 
     return IMG_SRC_RE.sub(resolve, body)
@@ -362,40 +445,29 @@ def resolve_module_links(course, body, page_file):
     return MODULE_MACRO_RE.sub(resolve, body)
 
 
+def resolve_local_links(course, body, source, file, dryrun, directory):
+    body = resolve_page_images(course, body, source, file, dryrun, directory)
+    return resolve_module_links(course, body, file)
+
+
 def upload_pages(course, source, dryrun, force):
-    # got to watch out for windows \\ when using join!
-    all_files = list(walk_relative_files(source))
-    to_upload = set(filter_ignored_paths(all_files))
-    for file in to_upload:
-        if not file.endswith(".md"):
-            continue  # images and other assets are handled by the pages that reference them
-        with open(os.path.join(source, file), "r") as fd:
-            page = fd.read()
+    for file, page in markdown_files(source):
         dict = prepare_page(page, os.path.dirname(source))
         rrkey = "Page" + dict['title']
         exists = rrkey in rr4name
+        if not start_upload("page", dict['title'], file, exists, dryrun, force):
+            continue
+        dict["body"] = resolve_local_links(course, dict["body"], source, file, dryrun, "pages")
+        if dryrun:
+            continue
         if exists:
-            info(f"page {dict['title']} already exists")
-        do_upload = not exists if not force else True
-        if do_upload:
-            dict["body"] = resolve_page_images(course, dict["body"], source, file, dryrun)
-            dict["body"] = resolve_module_links(course, dict["body"], file)
-            if exists:
-                if dryrun:
-                    info(f"would update {dict['title']} from {file}")
-                else:
-                    info(f"updating {dict['title']} from {file}")
-                    p: Page = course.get_page(rr4name[rrkey].url)
-                    # the canvas pages API silently ignores attributes that
-                    # are not wrapped in wiki_page
-                    rc = p.edit(wiki_page=dict)
-            else:
-                if dryrun:
-                    info(f"would create {dict['title']} from {file}")
-                else:
-                    info(f"creating {dict['title']} from {file}")
-                    rc = course.create_page(dict)
-                    process_resource_record(ResourceRecord(rc.page_id, rc.url, "Page", rc.title, False))
+            p: Page = course.get_page(rr4name[rrkey].url)
+            # the canvas pages API silently ignores attributes that
+            # are not wrapped in wiki_page
+            rc = p.edit(wiki_page=dict)
+        else:
+            rc = course.create_page(dict)
+            process_resource_record(ResourceRecord(rc.page_id, rc.url, "Page", rc.title, False))
 
 
 def upload_files(course, target, dryrun):
@@ -473,8 +545,34 @@ def upload_rubrics(course, source, dryrun, force):
     attach_rubrics(course, parsed, rubric_ids, dryrun, force, partial=False)
 
 
-def upload_announcements(course, target, dryrun):
-    pass
+def upload_announcements(course, source, dryrun, force):
+    existing = defaultdict(list)
+    for topic in course.get_discussion_topics(only_announcements=True):
+        existing[topic.title].append(topic)
+    for file, title, headers, body in titled_files(source, ANNOUNCEMENT_KEYWORDS):
+        if "published" in headers and not boolean_option("published", headers):
+            # canvas doesn't have unpublished announcements
+            info(f"skipping {file}: {title} is not published")
+            continue
+        try:
+            params = {"title": title}
+            if "publish_at" in headers:
+                params["delayed_post_at"] = parse_date(headers["publish_at"])
+            topics = existing.get(title, [])
+            if force and len(topics) > 1:
+                warn(f"not updating {title} from {file}: the course has {len(topics)} announcements with that title")
+                continue
+            if not start_upload("announcement", title, file, topics, dryrun, force):
+                continue
+            params["message"] = resolve_local_links(course, md2htmlstr(body), source, file, dryrun, "announcements")
+            if dryrun:
+                continue
+            if topics:
+                topics[0].update(**params)
+            else:
+                course.create_discussion_topic(is_announcement=True, **params)
+        except Exception as e:
+            error(f"failed to upload {title} from {file}: {e}")
 
 
 @canvas_sak.command()
@@ -491,12 +589,13 @@ def upload_announcements(course, target, dryrun):
 @click.option('--files/--no-files', default=False, show_default=True,
               help=f"upload files to the {click.style('files', underline=True, italic=True)} subdirectory.")
 @click.option('--announcements', default=False, show_default=True,
-              help=f"upload announcements to the {click.style('announcements', underline=True, italic=True)} subdirectory.")
+              help=f"post the announcements in the {click.style('announcements', underline=True, italic=True)} subdirectory. "
+                   "students are notified, so --all does not include them.")
 @click.option('--rubrics/--no-rubrics', default=False, show_default=True,
               help=f"upload rubrics from the {click.style('rubrics', underline=True, italic=True)} subdirectory, and "
                    f"attach them as in {click.style('ASSIGNMENT_RUBRICS.md', underline=True, italic=True)}.")
 @click.option('--all/--no-all', default=False, show_default=True,
-              help="upload all content to corresponding directories")
+              help="upload all content, except for announcements, from the corresponding directories")
 @click.option("--source", default='.', show_default=True, help="upload content parent directory.")
 @click.option("--force/--no-force", default=False, show_default=True, help="overwrite existing content")
 def upload_course_content(course_name, dryrun, modules, discussions, assignments, pages, files, announcements, rubrics, all,
@@ -508,7 +607,10 @@ def upload_course_content(course_name, dryrun, modules, discussions, assignments
     map_course_resource_records(course)
 
     if all:
-        modules = discussions = assignments = pages = files = announcements = rubrics = True
+        modules = discussions = assignments = pages = files = rubrics = True
+        if not announcements and os.path.isdir(os.path.join(source, 'announcements')):
+            warn("not posting the announcements because students would be notified. "
+                 "use --announcements true to post them")
 
     if not (modules or discussions or assignments or pages or files or announcements or rubrics):
         error("nothing selected to upload")
@@ -517,13 +619,13 @@ def upload_course_content(course_name, dryrun, modules, discussions, assignments
     if discussions:
         upload_discussions(course, os.path.join(source, 'discussions'), dryrun, force)
     if assignments:
-        upload_assignments(course, os.path.join(source, 'assignments'), dryrun)
+        upload_assignments(course, os.path.join(source, 'assignments'), dryrun, force)
     if pages:
         upload_pages(course, os.path.join(source, 'pages'), dryrun, force)
     if files:
         upload_files(course, os.path.join(source, 'files'), dryrun)
     if announcements:
-        upload_announcements(course, os.path.join(source, 'announcements'), dryrun)
+        upload_announcements(course, os.path.join(source, 'announcements'), dryrun, force)
     if modules:
         upload_modules(course, os.path.join(source, 'modules'), dryrun)
     if rubrics:
