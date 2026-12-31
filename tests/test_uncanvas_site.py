@@ -476,6 +476,20 @@ class TestContent:
         site = build()
         assert "pages.html" not in site and "pages/a.html" in site and ">Pages<" not in site["index.html"]
 
+    @pytest.mark.parametrize("front_page", [True, False])
+    def test_files_of_a_hidden_list_of_modules(self, course, build, tmp_path, front_page):
+        """nobody can see that they are there, unless the modules are on the front page"""
+        add_module(course, course.get_file(add_file(course, tmp_path, "notes.txt", "SECRET")))
+        topic = course.create_discussion_topic(title="News", message="x", is_announcement=True)
+        if front_page:
+            course.create_page({"title": "Welcome", "published": True, "front_page": True, "body": "hi"})
+        for tab in course.get_tabs():
+            if tab.id != "home":
+                tab.update(hidden=True)
+        site = build()
+        assert ("files/notes.txt" in site) == (not front_page)
+        assert topic.path in site and "modules.html" not in site
+
     @pytest.mark.parametrize("as_url", [False, True])
     def test_image(self, course, build, tmp_path, as_url):
         id = add_file(course, tmp_path, "my banner.png")

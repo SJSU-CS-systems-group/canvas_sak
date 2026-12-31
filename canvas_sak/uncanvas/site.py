@@ -396,9 +396,10 @@ class Site:
                 f"<li>{self.link(page.path, page.title, 'pages.html')}</li>" for page in
                 sorted(available, key=lambda page: page.title.lower())) + "</ul>"}
         for tab, content in lists.items():
-            html = content()  # it can add pages
             if tab in self.tabs:
-                self.add(f"{tab}.html", TABS[tab], html, tab)
+                self.add(f"{tab}.html", TABS[tab], content(), tab)
+            elif tab == "announcements":
+                content()  # it adds the pages. the files of modules that nobody sees must not be public
 
         front = next((page for page in available if page.front_page), None)
         self.add("index.html", front.title if front else course.name, self.banner() + (

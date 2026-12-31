@@ -466,7 +466,8 @@ class TestLinksToModules:
 
 
 def same_time(a, b):
-    return a == b or None not in (a, b) and datetime.fromisoformat(a) == datetime.fromisoformat(b.replace("Z", "+00:00"))
+    a, b = (date and datetime.fromisoformat(date.replace("Z", "+00:00")) for date in (a, b))
+    return a == b
 
 
 class TestWithoutModulesFile:
