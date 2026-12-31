@@ -94,6 +94,8 @@ class TestFailures:
         assert "not uploaded: Assignment a.md\n" in result.output
         assert "skipping item Lab 3 in Week 1" in result.output
         assert "would create item Lab 3" not in result.output
+        # it is known that this one is in b.md
+        assert "skipping item Lab 4" not in result.output
         if not dryrun:
             assert [a.name for a in new.assignments] == ["Lab 5", "Lab 4"]
             # only what can be missing because of it
@@ -315,6 +317,65 @@ def test_announcement_keeps_its_closing_time_and_options(old, new, content):
     topic, = new.topics
     assert topic.message == "<p>x</p>" and topic.is_announcement
     assert same_time(topic.lock_at, "2030-01-14T18:00:00Z") and str(topic.allow_rating).lower() == "true"
+
+
+@pytest.mark.parametrize("date", [{}, {"delayed_post_at": "2030-01-07T18:00:00Z"}], ids=["", "with a date"])
+def test_announcement_that_is_not_published(old, new, content, date):
+    """nobody could see it in the old course"""
+    old.create_discussion_topic(title="Draft", message="<p>x</p>", is_announcement=True, published=False, **date)
+    old.create_discussion_topic(title="Hi", message="<p>x</p>", is_announcement=True)
+    download(old, content, "--announcements", "true")
+    result = upload(new, content, "--announcements", "true")
+    assert result.exit_code == 0, result.output
+    if date and isinstance(old, FakeCourse):
+        # canvas also says that it is not published if it is scheduled
+        later = next(t for t in new.topics if t.title == "Draft")
+        assert same_time(later.delayed_post_at, date["delayed_post_at"])
+    else:
+        assert [t.title for t in new.topics] == ["Hi"]
+        assert "Draft is not published" in result.output
+
+
+class TestLinksToModules:
+    @pytest.fixture(autouse=True)
+    def files(self, content):
+        text = "title: {}\n\n[w](MODULE[Week 1]) [x](MODULE[Week 2])\n"
+        write_files(content, {
+            "modules": "# Week 1\n  * a; Page\n# Week 2;published=false\n  * b; Assignment\n",
+            **{f"{directory}/x.md": text.format(title) for directory, title in (
+                ("pages", "a"), ("assignments", "b"), ("discussions", "c"), ("announcements", "d"))}})
+
+    EVERYTHING = ("--all", "--announcements", "true")
+
+    def bodies(self, course):
+        return [course.pages[0].body, course.assignments[0].description, *(topic.message for topic in course.topics)]
+
+    def test_new_course(self, new, content):
+        """the modules can only get their items after everything else, but the links need their ids"""
+        result = upload(new, content, *self.EVERYTHING)
+        assert result.exit_code == 0 and "not found" not in result.output, result.output
+        first, second = new.modules
+        links = [f"/courses/9/modules/{module.id}" for module in (first, second)]
+        bodies = self.bodies(new)
+        assert len(bodies) == 4 and all(re.findall('href="(.*?)"', body) == links for body in bodies)
+        assert (first.published, second.published) == (True, False)
+        assert [[item.title for item in module.get_module_items()] for module in (first, second)] == [["a"], ["b"]]
+        assert result.output.count("creating Week 1 module") == 1 and "already present" not in result.output
+        # and nothing is made again
+        assert upload(new, content, *self.EVERYTHING).exit_code == 0
+        assert [len(module.get_module_items()) for module in new.modules] == [1, 1]
+
+    def test_dryrun(self, new, content):
+        result = upload(new, content, *self.EVERYTHING, dryrun=True)
+        assert result.exit_code == 0 and "not found" not in result.output, result.output
+        assert result.output.count("would create Week 1 module") == 1 and "would create item a in Week 1" in result.output
+        assert not new.modules
+
+    @pytest.mark.parametrize("dryrun", [True, False])
+    def test_module_that_is_nowhere(self, new, content, dryrun):
+        write_files(content, {"modules": "# Week 1\n"})
+        output = upload(new, content, "--all", dryrun=dryrun).output
+        assert "module Week 2 not found" in output and "module Week 1 not found" not in output
 
 
 def same_time(a, b):

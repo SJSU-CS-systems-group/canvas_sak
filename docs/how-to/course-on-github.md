@@ -32,9 +32,9 @@ the files are the ones that `canvas-sak` uses, so a course can move from canvas
 
 ```bash
 canvas-sak download-course-content "CS 146 Fall 2026" --all --no-dryrun
-uncanvas-sak upload-course-content "CS 146 Spring 2027" --all --inactive             # preview
-uncanvas-sak upload-course-content "CS 146 Spring 2027" --all --inactive --no-dryrun
-uncanvas-sak set-due-dates "CS 146 Spring 2027" dates.txt --no-dryrun
+uncanvas-sak upload-course-content "CS 146 Spring 2027" --all             # preview
+uncanvas-sak upload-course-content "CS 146 Spring 2027" --all --no-dryrun
+uncanvas-sak set-due-dates "CS 146 Spring 2027" dates.txt --inactive --no-dryrun   # it has not started yet
 ```
 
 every command that changes the course makes one commit, so `git revert` undoes it. if a command is

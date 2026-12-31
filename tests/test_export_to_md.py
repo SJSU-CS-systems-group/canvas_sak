@@ -12,7 +12,7 @@ from click.testing import CliRunner
 from canvas_sak import core
 from canvas_sak.commands.export_to_md import (export_to_md, html_to_md, normalize_html,
                                               utc_to_local)
-from canvas_sak.commands.upload_canvas_course import (DISCUSSION_KEYWORDS, parse_headers,
+from canvas_sak.commands.upload_canvas_course import (DISCUSSION_KEYWORDS, create_modules, parse_headers,
                                                       prepare_page, upload_modules)
 from canvas_sak.md2fhtml import md2htmlstr
 
@@ -139,6 +139,7 @@ def test_modules_are_accepted_by_upload(exported):
     names = {k: record for k in ("PageWelcome", "Filecourse files/pics/a b.png", "DiscussionTalk: One",
                                  "QuizQuiz 1", "AssignmentLab 1")}
     with patch.dict(core.rr4name, names, clear=True), patch.dict(core.course_modules, {}, clear=True):
+        create_modules(course, str(exported / "modules"), dryrun=False)
         upload_modules(course, str(exported / "modules"), dryrun=False)
     assert [c.args[0]["published"] for c in course.create_module.call_args_list] == [True, False]
     items = [c.args[0] for c in course.create_module.return_value.create_module_item.call_args_list]
@@ -251,6 +252,7 @@ def test_course_without_modules(tmp_path):
     run(path, tmp_path / "out", "--no-dryrun")
     assert (tmp_path / "out" / "modules").read_text() == ""
     course = MagicMock()
+    create_modules(course, str(tmp_path / "out" / "modules"), dryrun=False)
     upload_modules(course, str(tmp_path / "out" / "modules"), dryrun=False)
     course.create_module.assert_not_called()
 

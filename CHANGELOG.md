@@ -16,6 +16,10 @@
 - `upload-course-content` exits with status 1 if something could not be uploaded, or a
   rubric could not be attached, and `--modules` no longer makes an empty assignment or
   discussion in its place. that includes files without a `title`
+- `upload-course-content`: links to modules (`MODULE[Name]`) work in a new course too. the
+  modules are created before everything else
+- `upload-course-content --dryrun`: a file without a title doesn't make it look like the
+  module items of the other ones would be skipped
 - `upload-course-content --all` works without a `modules` file, and `--modules` says that
   there is none before it uploads anything, instead of crashing halfway
 - `upload-course-content`: a `--source` that doesn't exist, or has no course content with

@@ -31,7 +31,7 @@ class FakeCourse:
         self.name = f"Course {id}"
         self.groups = [Item(id=id * 1000 + i, name=name) for i, name in enumerate(groups)]
         self.ids = itertools.count(id * 100 + 1)
-        self.assignments, self.topics, self.modules, self.files = [], [], [], []
+        self.assignments, self.topics, self.modules, self.files, self.pages = [], [], [], [], []
 
     def new(self, kind, **attributes):
         id = next(self.ids)
@@ -64,7 +64,7 @@ class FakeCourse:
         return topic
 
     def create_module(self, params):
-        module = Item(id=next(self.ids), name=params["name"], items=[], unlock_at=None, published=True,
+        module = Item(id=next(self.ids), name=params["name"], items=[], unlock_at=None, published=params.get("published", True),
                       require_sequential_progress=False, prerequisite_module_ids=[])
         module.get_module_items = lambda: module.items
         module.create_module_item = lambda item: module.items.append(
@@ -117,10 +117,18 @@ class FakeCourse:
     def get_modules(self):
         return self.modules
 
+    def create_page(self, params):
+        page = Item(page_id=next(self.ids), url=params["title"].lower().replace(" ", "-"), **{"body": None, **params})
+        self.pages.append(page)
+        return page
+
     def get_pages(self, include=()):
+        return list(self.pages)
+
+    def get_quizzes(self):
         return []
 
-    get_quizzes = get_rubrics = get_pages
+    get_rubrics = get_quizzes
 
 
 @contextmanager

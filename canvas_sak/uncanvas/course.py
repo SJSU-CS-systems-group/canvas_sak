@@ -335,6 +335,11 @@ class Announcement(Discussion):
     directory = "announcements"
     is_announcement = True
 
+    @property
+    def workflow_state(self):
+        """as in the exports of canvas"""
+        return "active" if self.published else "unpublished"
+
 
 class Quiz(Document):
     directory, body_name = "quizzes", "description"

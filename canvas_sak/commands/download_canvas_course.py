@@ -301,10 +301,18 @@ def download_rubrics(course, target, dryrun):
                 fd.write(content)
 
 
+def is_draft(announcement):
+    """canvas doesn't have drafts of announcements. it says that one is not published if it is scheduled, but a course of
+    uncanvas-sak can have a draft with a date, and tells the difference"""
+    return not announcement.published and (
+        not announcement.delayed_post_at or getattr(announcement, "workflow_state", None) == "unpublished")
+
+
 def download_announcements(course, target, dryrun):
     def to_download():
         for topic in by_id(course.get_discussion_topics(only_announcements=True)):
-            yield {"title": topic.title, **topic_headers(attributes(topic))}, topic.message
+            yield ({"title": topic.title, **topic_headers(attributes(topic)),
+                    **({"published": "false"} if is_draft(topic) else {})}, topic.message)
 
     save_descriptions(course, to_download(), target, dryrun)
 

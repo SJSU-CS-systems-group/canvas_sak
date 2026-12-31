@@ -21,6 +21,7 @@ class LocalCourse(Course):
     assignments = property(lambda self: self.get_assignments())
     topics = property(lambda self: self.get_discussion_topics() + self.get_discussion_topics(only_announcements=True))
     modules = property(lambda self: self.get_modules())
+    pages = property(lambda self: self.get_pages())
 
     @property
     def files(self):

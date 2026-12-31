@@ -258,6 +258,16 @@ class TestSaving:
         code, output = uncanvas(*args)
         assert code == 1 and "hi" in github.text("school/cs-1", "pages/a.html")
 
+    def test_file_that_is_too_large(self, uncanvas, course, tmp_path, monkeypatch):
+        """something that ends the command isn't the failure of one discussion, after which the others are saved"""
+        monkeypatch.setattr("canvas_sak.uncanvas.course.MAX_FILE_SIZE", 10)
+        before = course("log", "--format=%H")
+        code, output = uncanvas(*write_content(tmp_path / "content", {
+            "discussions/a.md": "title: A\n\n![](small.png) ![](large.png)\n", "discussions/b.md": "title: B\n\nx\n",
+            "discussions/small.png": "x", "discussions/large.png": "x" * 11}))
+        assert code == 1 and "large.png is larger than 100 MB" in output and "nothing was saved" in output, output
+        assert course("log", "--format=%H") == before
+
     @pytest.mark.parametrize("error", [KeyboardInterrupt, click.Abort, RuntimeError, click.ClickException("stop")])
     def test_interrupted(self, github, uncanvas, course, content, monkeypatch, error):
         """half of a course is not what the user wanted"""
