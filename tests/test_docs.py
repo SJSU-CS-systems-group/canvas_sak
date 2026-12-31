@@ -15,6 +15,9 @@ PAGES = [path for path in (ROOT / "README.md", *sorted((ROOT / "docs").rglob("*.
 PROGRAMS = {"canvas-sak": canvas_sak.core.canvas_sak, "uncanvas-sak": make_program(Uncanvas())}
 
 
+QUOTED = r"""(?:"(?:\\.|[^"\\])*"|'[^']*')"""
+
+
 def code(text):
     """Yield (line number, line) of what is in code blocks, with continued lines as one"""
     fence = start = None
@@ -39,12 +42,12 @@ def commands(text):
         if not re.search(r"canvas-sak\b", line):
             continue
         # the files are not for the command, and neither is what comes before it
-        line = re.sub(r"""("[^"]*"|'[^']*')|\d*[<>]+(&\d|\s*[^\s;|&]+)""", lambda found: found[1] or " ", line)
+        line = re.sub(rf"({QUOTED})|(\d*|&)([<>]+(&\d|\s*({QUOTED}|[^\s;|&()]+)))", lambda found: found[1] or " ", line)
         lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
         words = []
         for word in (*lexer, ";"):
-            if not re.fullmatch(r"[();|&]+", word):
+            if not re.fullmatch(r"[();|&<>]+", word):
                 if words or word != "$" and not re.match(r"\w+=", word):
                     words.append(word)
                 continue
@@ -94,6 +97,9 @@ def test_they_are_found():
     ("canvas-sak list-courses 2>/dev/null", False), ("canvas-sak list-courses 2>&1 | less", False),
     ("canvas-sak list-courses 2> a.txt --bad", True), ("canvas-sak set-course-image CS https://x.test/a.png", False),
     ("canvas-sak list-students FA26:CMPE-30,[x]", False), ("canvas-sak list-students CS '2' more", True),
+    ('canvas-sak list-students CS > "a b.txt"', False), ('canvas-sak list-students CS > "a b.txt" --bad', True),
+    ('canvas-sak list-students "a \\"b\\" > c"', False), ("canvas-sak list-courses &> a.txt --bad", True),
+    ("diff <(canvas-sak list-courses) <(canvas-sak list-courses --bad)", True), ("cd x; canvas-sak list-courses --bad", True),
     ("canvas-sak list-students 'a > b' > 'a.txt'", False), ('canvas-sak list-students "a <b" --bad', True)])
 def test_mistakes_are_found(line, wrong):
     found = [problem(PROGRAMS[program], words) for _, program, words in commands(f"```bash\n{line}\n```\ncanvas-sak --bad\n")]

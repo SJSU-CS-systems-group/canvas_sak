@@ -176,6 +176,12 @@ class TestMadeByHand:
         draft.update(message="z")
         assert draft.posted_at == posted.posted_at
 
+    def test_draft_whose_date_is_removed(self, course):
+        date = to_utc(datetime.now(timezone.utc) + timedelta(days=30))
+        draft = course.create_discussion_topic(title="Exam", message="x", is_announcement=True, delayed_post_at=date, published=False)
+        draft.update(published=True, delayed_post_at=None)
+        assert parse_utc(draft.posted_at) <= datetime.now(timezone.utc)
+
     @pytest.mark.parametrize("days, posted_now", [(30, True), (-30, False)])
     def test_schedule_of_an_announcement_that_is_removed(self, course, tmp_path, days, posted_now):
         date = to_utc(datetime.now(timezone.utc) + timedelta(days=days))

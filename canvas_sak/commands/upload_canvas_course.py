@@ -1,5 +1,6 @@
 import html
 import posixpath
+from collections import Counter
 from string import Template
 
 from canvasapi.page import Page
@@ -99,31 +100,35 @@ def hide(thing, kind):
         thing.edit(**{kind: {"published": False}})
 
 
-def prerequisites(title, names, known):
-    """Return the names of the modules that names has. there are commas between them, and there can be some in them"""
-    parts = names.split(",") if names else []
-    found = []
-    while parts:
-        ends = [end for end in range(len(parts), 0, -1) if ",".join(parts[:end]).strip() in known]
-        if not ends:
-            error(f"module {title}: there is no module {','.join(parts).strip()} before it, for prereqs")
-            sys.exit(1)
-        found.append(",".join(parts[:ends[0]]).strip())
-        parts = parts[ends[0]:]
-    return found
+def split_names(parts, known):
+    """Return the names in known that the parts of a list with commas are, or None. names can have commas too"""
+    if not parts:
+        return []
+    for end in range(len(parts), 0, -1):
+        name = ",".join(parts[:end]).strip()
+        others = split_names(parts[end:], known) if name in known else None
+        if others is not None:
+            return [name, *others]
+
+
+def split_module(line):
+    """Return the title and the options of a line of the modules file"""
+    title, _, options = line[2:].partition(";")
+    return title.strip(), extract_options(options)
 
 
 def module_params(line, known):
     """Return what canvas needs to create the module of a line of the modules file, with the names of the prerequisites
     in place of their ids. they have to be in known"""
-    title, _, options = line[2:].strip().partition(";")
-    options = extract_options(options)
+    title, options = split_module(line)
     params = {"name": title, "published": is_published(options)}
     if options.get("sequential") == "" or boolean_option("sequential", options):
         params["require_sequential_progress"] = True
-    names = prerequisites(title, options.get("prereqs"), known)
-    if names:
-        params["prerequisite_module_ids"] = names
+    if options.get("prereqs"):
+        params["prerequisite_module_ids"] = split_names(options["prereqs"].split(","), known)
+        if params["prerequisite_module_ids"] is None:
+            error(f"module {title}: there is no module {options['prereqs']} before it, for prereqs")
+            sys.exit(1)
     date = options.get("unlock")
     if date:
         try:
@@ -174,7 +179,7 @@ def upload_modules(course, source, dryrun, failed=frozenset()):
         for line in fd.readlines():
             m = re.match(r"^((  )+) ?\*\s+([^;]+)(;(.*)$)?", line)
             if line.startswith("# "):
-                title = line[2:].strip().split(";", 1)[0]
+                title, _ = split_module(line)
                 last_module_seen = course_modules[title]
                 # a dryrun didn't create it
                 items = last_module_seen.get_module_items() if last_module_seen else []
@@ -708,13 +713,13 @@ def is_draft(announcement):
 
 
 def upload_announcements(course, source, dryrun, force):
-    skipped = set()
+    skipped = Counter()
 
     def published(file, title, headers, body):
         if "published" in headers and not boolean_option("published", headers):
             # canvas doesn't have unpublished announcements
             info(f"skipping {file}: {title} is not published")
-            skipped.add(title)
+            skipped[title] += 1
             return False
         return True
 
@@ -724,9 +729,10 @@ def upload_announcements(course, source, dryrun, force):
         return params
 
     files = [file for file in titled_files(source, ANNOUNCEMENT_KEYWORDS) if published(*file)]
+    topics = list(course.get_discussion_topics(only_announcements=True))
+    drafts = Counter(topic.title for topic in topics if is_draft(topic))
     # the draft of a file that is skipped is not what another file with the same title is for
-    existing = [(topic.title, topic) for topic in course.get_discussion_topics(only_announcements=True)
-                if topic.title not in skipped or not is_draft(topic)]
+    existing = [(topic.title, topic) for topic in topics if not is_draft(topic) or drafts[topic.title] > skipped[topic.title]]
     return upload_titled(course, "announcement", files, source, existing, dryrun, force, make_params, "message",
                          lambda params: course.create_discussion_topic(is_announcement=True, **params),
                          lambda topic, params: topic.update(**params, **({"published": True} if is_draft(topic) else {})))

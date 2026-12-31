@@ -416,9 +416,9 @@ class Site:
         image = self.course.image
         if not image:
             return ""
-        # an address, a path on the web site, or the id of a file
-        address = urljoin(self.course.site + "/", image) if isinstance(image, str) else f"files/{image}"
-        url = self.resolve(address, _Source("the image of the course", "index.html"), f"/courses/{self.course.id}/")
+        if isinstance(image, str):  # an address, or somebody wrote the path of a file in course.yml
+            image = next((file.id for file in self.course.get_files() if f"files/{file.path}" == image.strip("/")), image)
+        url = self.resolve(image if isinstance(image, str) else f"files/{image}", _Source("the image of the course", "index.html"), f"/courses/{self.course.id}/")
         return f'<img class="banner" src="{escape(url)}" alt="">' if url else ""
 
     def say_what_is_missing(self):

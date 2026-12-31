@@ -362,6 +362,16 @@ def test_draft_with_the_title_of_another_announcement(old, new, content, make_co
         assert {(t.published, re.sub("</?p>", "", t.message).strip()) for t in topics} == expected
 
 
+def test_one_of_two_drafts_is_published(old, content):
+    """nothing tells which one it is for"""
+    for _ in range(2):
+        old.create_discussion_topic(title="Reminder", message="x", is_announcement=True, published=False)
+    write_files(content, {"announcements/a.md": "title: Reminder\n\nx\n", "announcements/b.md": "title: Reminder\npublished: false\n\nx\n"})
+    result = upload(old, content, "--announcements", "true", "--force")
+    assert result.exit_code == 1 and "can't match" in result.output
+    assert [topic.published for topic in old.get_discussion_topics(only_announcements=True)] == [False, False]
+
+
 class TestSettingsOfModules:
     """without them the students can see what they shouldn't, or can't see what they should"""
 
@@ -393,6 +403,27 @@ class TestSettingsOfModules:
         assert {module.name: [names[id] for id in module.prerequisite_module_ids] for module in new.modules} == (
             {"Week 1": []} if dryrun else
             {"Week 1": [], "Lists, trees": [], "trees": [], "Exam": ["Week 1", "Lists, trees"], "End": ["trees"]})
+
+    @pytest.mark.parametrize("names, prereqs, expected", [
+        (["Part 1", "Part 1,2", "2, 3"], "Part 1,2, 3", ["Part 1", "2, 3"]), (["Part 1", "Part 1,2"], "Part 1,2", ["Part 1,2"]),
+        (["Week 1 ; sequential"], "Week 1", ["Week 1"]), (["A", "B"], " A , B ", ["A", "B"])])
+    def test_names_of_prerequisites(self, new, content, names, prereqs, expected):
+        write_files(content, {"modules": "".join(f"# {name}\n" for name in names) + f"# Exam; prereqs={prereqs}\n  * x; SubHeader\n"})
+        for _ in range(2):  # the second time they are there
+            result = upload(new, content, "--modules")
+            assert result.exit_code == 0, result.output
+            assert len(new.modules) == len(names) + 1
+        ids = {module.id: module.name for module in new.modules}
+        assert [ids[id] for id in new.modules[-1].prerequisite_module_ids] == expected
+
+    def test_module_whose_name_ends_with_a_space(self, old, new, content):
+        first = old.create_module({"name": "Week 1 ", "require_sequential_progress": True})
+        old.create_module({"name": "Week 2", "prerequisite_module_ids": [first.id]})
+        new.create_module({"name": "Week 1 "})
+        download(old, content, "--modules")
+        result = upload(new, content, "--modules")
+        assert result.exit_code == 0, result.output
+        assert len(new.modules) == 2 and new.modules[1].prerequisite_module_ids == [new.modules[0].id]
 
     @pytest.mark.parametrize("dryrun", [True, False])
     def test_prerequisite_that_is_not_there(self, new, content, dryrun):

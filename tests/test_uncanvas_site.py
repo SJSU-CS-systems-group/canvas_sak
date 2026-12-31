@@ -490,21 +490,25 @@ class TestContent:
         assert ("files/notes.txt" in site) == (not front_page)
         assert topic.path in site and "modules.html" not in site
 
-    @pytest.mark.parametrize("image", [None, "{site}/files/my%20banner.png", "files/my banner.png"])
+    @pytest.mark.parametrize("image", ["", "{site}/files/my%20%23banner.png", "files/my #banner.png", "/files/my #banner.png",
+                                       "/courses/{course}/files/{id}"])
     def test_image(self, course, build, tmp_path, image):
         """somebody can write the path of the file in course.yml"""
-        id = add_file(course, tmp_path, "my banner.png")
-        course.update({"image_url": image.format(site=course.site)} if image else {"image_id": id})
+        id = add_file(course, tmp_path, "my #banner.png")
+        image = image.format(site=course.site, course=course.id, id=id)
+        course.update({"image_url": image} if image else {"image_id": id})
         site = build()
-        assert "files/my banner.png" in site and 'src="files/my%20banner.png"' in site["index.html"]
+        assert "files/my #banner.png" in site and 'src="files/my%20%23banner.png"' in site["index.html"]
 
     def test_image_that_is_somewhere_else(self, course, build):
         course.update({"image_url": "https://x.test/a?b=1&c=2"})
         assert 'src="https://x.test/a?b=1&amp;c=2"' in build()["index.html"]
 
-    def test_image_that_is_not_there(self, course, build):
-        course.update({"image_id": 12345})
+    @pytest.mark.parametrize("image", [12345, "files/typo.png", "/files/typo.png", "typo.png"])
+    def test_image_that_is_not_there(self, course, build, image):
+        course.update({"image_id": image})
         assert "banner" not in BeautifulSoup(build()["index.html"], "html.parser").main.decode()
+        assert any("the image of the course" in message and "not in the course" in message for message in build.messages)
 
 
 class TestOutput:
