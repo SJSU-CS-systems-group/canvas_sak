@@ -2,6 +2,7 @@
 
 import json
 import os
+import time
 from configparser import ConfigParser
 from urllib.parse import quote
 
@@ -12,12 +13,13 @@ from canvas_sak.core import config_ini
 TOKEN_FILE = click.get_app_dir("uncanvas_sak_google.json")
 
 _SCOPE = "https://www.googleapis.com/auth/"
-# what to ask for, for each kind of service. these are the narrowest that work: with
-# drive.file and calendar.app.created only the files and calendars that uncanvas-sak made
-# are accessible. gmail doesn't have anything like that
+# what to ask for, for each kind of service. these are the narrowest that work, but only the
+# first two are limited to what uncanvas-sak made. the others include everything that the user
+# has, so they are optional, and help-me-setup says what they allow
 SCOPES = {
     "files": [_SCOPE + "drive.file"],  # forms and sheets too
-    "calendar": [_SCOPE + "calendar.app.created", _SCOPE + "calendar.acls"],
+    "calendar": [_SCOPE + "calendar.app.created"],
+    "calendar sharing": [_SCOPE + "calendar.acls"],
     "groups": [_SCOPE + "cloud-identity.groups"],
     "gmail": [_SCOPE + "gmail.modify"],
 }
@@ -32,8 +34,18 @@ GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me"
 GROUP_LABEL = "cloudidentity.googleapis.com/groups.discussion_forum"
 
 
+# how long to wait for something that Google is still working on, and between looking, in seconds
+WAIT = 60
+POLL = 3
+
+
 class GoogleError(Exception):
-    pass
+    """uncertain is whether it might have worked anyway"""
+
+    def __init__(self, message, uncertain=False, status=None):
+        super().__init__(message)
+        self.uncertain = uncertain
+        self.status = status
 
 
 def google_config():
@@ -53,6 +65,9 @@ def login(client_file, services):
     try:
         flow = InstalledAppFlow.from_client_secrets_file(client_file, [s for name in services for s in SCOPES[name]])
         credentials = flow.run_local_server(port=0, timeout_seconds=300)
+    except KeyboardInterrupt:
+        # when something is blocked Google says so in the browser, and there is no answer to wait for
+        raise GoogleError("stopped")
     except Exception as e:
         raise GoogleError(str(e) or type(e).__name__)
     save_login(credentials)
@@ -94,13 +109,14 @@ class Google:
         try:
             response = self.session.request(method, url, json=body, params=params, timeout=60)
         except Exception as e:  # the network, or a login that has expired
-            raise GoogleError(str(e))
+            raise GoogleError(str(e), uncertain=method != "GET")
         if response.status_code >= 400:
             try:
                 message = response.json()["error"]["message"]
             except (ValueError, KeyError, TypeError):
                 message = response.text[:200]
-            raise GoogleError(message or f"error {response.status_code}")
+            raise GoogleError(message or f"error {response.status_code}", status=response.status_code,
+                              uncertain=method != "GET" and response.status_code >= 500)
         return response.json() if response.content else {}
 
     @property
@@ -151,19 +167,49 @@ class Google:
         raise GoogleError("you are not in a group that tells the customer id of your school. "
                           "if you know the id, add customer=C... to [GOOGLE]")
 
+    def find_group(self, address):
+        return self.call("GET", f"{IDENTITY}/groups:lookup", **{"groupKey.id": address})["name"]
+
+    def finish(self, operation, what, is_done):
+        """Return the response of an operation on a group, which can be an error, or not be there yet.
+
+        an operation that isn't done can't be asked for, so is_done looks at the group. it returns None
+        as long as the operation has no effect"""
+        if operation.get("error"):
+            raise GoogleError(operation["error"].get("message") or f"{what} failed")
+        if operation.get("done"):
+            return operation.get("response", {})
+        for _ in range(WAIT // POLL):
+            time.sleep(POLL)
+            result = is_done()
+            if result is not None:
+                return result
+        raise GoogleError(f"{what} was not finished after {WAIT} seconds", uncertain=True)
+
     def create_group(self, address, name):
+        """Returns the resource name of the group"""
+        def is_there():
+            try:
+                return {"name": self.find_group(address)}
+            except GoogleError:
+                return None
+
         operation = self.call("POST", f"{IDENTITY}/groups", {
             "parent": self.customer(), "groupKey": {"id": address}, "displayName": name, "labels": {GROUP_LABEL: ""}},
             initialGroupConfig="WITH_INITIAL_OWNER")
-        if operation.get("error"):
-            raise GoogleError(operation["error"].get("message", "the group could not be created"))
-        if "response" in operation:
-            return operation["response"]["name"]
-        # Google is still working on it
-        return self.call("GET", f"{IDENTITY}/groups:lookup", **{"groupKey.id": address})["name"]
+        return self.finish(operation, f"making the group {address}", is_there)["name"]
 
-    def delete_group(self, name):
-        self.call("DELETE", f"{IDENTITY}/{name}")
+    def delete_group(self, address, name=None):
+        """name is the resource name, if it is known"""
+        def is_gone():
+            try:
+                self.find_group(address)
+            except GoogleError as e:
+                # any other error doesn't say that it is gone
+                return {} if e.status == 404 else None
+
+        operation = self.call("DELETE", f"{IDENTITY}/{name or self.find_group(address)}")
+        self.finish(operation, f"deleting the group {address}", is_gone)
 
     def check_gmail(self):
         self.call("GET", f"{GMAIL}/profile")

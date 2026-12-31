@@ -48,8 +48,13 @@ def logins(config):
         yield logins
 
 
-def run(command="help-me-setup", *args, input="y\ny\ny\n"):
-    return CliRunner().invoke(core.canvas_sak, [command, *args], input=input)
+OPTIONAL = ["calendar sharing", "groups", "gmail"]
+
+
+def run(command="help-me-setup", *args, include=OPTIONAL, create=True):
+    """include are the optional services that the user agrees to"""
+    answers = [service in include for service in OPTIONAL] + [create]
+    return CliRunner().invoke(core.canvas_sak, [command, *args], input="".join("y\n" if a else "n\n" for a in answers))
 
 
 def test_everything_works(logins):
@@ -65,7 +70,7 @@ def test_everything_works(logins):
 
 
 def test_nothing_is_created_without_asking(logins):
-    result = run(input="n\n")
+    result = run(create=False)
     assert result.exit_code == 2
     assert [c for c in logins.google.calls if c[0] != "GET"] == []
 
@@ -111,21 +116,152 @@ def test_customer_id_needs_a_group(logins, config):
     assert "group: works" in run().output
 
 
-def test_login_without_what_is_blocked(logins):
-    """a login that asks for something that is blocked fails completely"""
-    logins.fail = {"gmail"}
+@pytest.mark.parametrize("blocked", [{x} for x in OPTIONAL] + [{"groups", "gmail"}, set(OPTIONAL)],
+                         ids=lambda blocked: "+".join(sorted(blocked)))
+def test_login_without_what_is_blocked(logins, blocked):
+    """a login that asks for something that is blocked fails completely, and doesn't say what it was"""
+    logins.fail = blocked
     result = run()
-    assert logins.attempts == [ALL, [s for s in ALL if s != "gmail"]]
     assert result.exit_code == 0, result.output
-    assert "gmail: does not work: the login does not include it" in result.output
-    assert not any("gmail" in url for _, url, *_ in logins.google.calls)
+    assert logins.attempts[:2] == [ALL, ["files", "calendar"]]
+    # each one gets a chance, whatever happens to the others
+    assert all(any(a[-1] == service for a in logins.attempts[2:]) for service in OPTIONAL)
+    names = {"calendar sharing": "public calendar", "groups": "group", "gmail": "gmail"}
+    for service, name in names.items():
+        assert (f"{name}: does not work: the login does not include it" in result.output) == (service in blocked)
+        assert (f"{name}: works" in result.output) == (service not in blocked)
+    # the session that is used, and saved, is the last one that worked
+    worked = [a for a in logins.attempts if not blocked & set(a)][-1]
+    assert set(worked) == set(ALL) - blocked
 
 
-def test_login_fails(logins):
-    logins.fail = set(ALL)
+def test_first_login_fails_by_accident(logins):
+    """such as closing the browser. nothing is blocked"""
+    login = google.login
+    failures = iter([True])
+
+    def flaky(client, services):
+        session = login(client, services)
+        if next(failures, False):
+            raise google.GoogleError("stopped")
+        return session
+
+    with patch.object(google, "login", flaky):
+        result = run()
+    assert result.exit_code == 0 and "does not work" not in result.output
+    assert logins.attempts[-1] == ALL
+
+
+def test_required_login_fails(logins):
+    logins.fail = {"calendar"}
     result = run()
     assert result.exit_code == 2
-    assert logins.attempts[-1] == ["files", "calendar"]
+    assert logins.attempts == [ALL, ["files", "calendar"]]
+
+
+def test_the_user_decides_what_is_included(logins):
+    result = run(include=["gmail"])
+    assert result.exit_code == 0, result.output
+    assert logins.attempts == [["files", "calendar", "gmail"]]
+    assert "public calendar: does not work: the login does not include it" in result.output
+    assert "delete them again: form, sheet, calendar?" in result.output
+    assert not any("/acl" in url or "cloudidentity" in url for _, url, *_ in logins.google.calls)
+
+    logins.attempts.clear()
+    logins.fail = {"files"}
+    assert run(include=[]).exit_code == 2
+    assert logins.attempts == [["files", "calendar"]]
+
+
+def test_broad_access_is_disclosed_before_the_login(logins):
+    shown = []
+    with patch.object(google, "login", lambda client, services: shown.append(True) or pytest.fail("not yet")):
+        result = CliRunner().invoke(core.canvas_sak, ["help-me-setup"], input="")  # stops at the first question
+    assert not shown
+    assert "every calendar that you own" in result.output
+    output = run().output
+    assert "every group that you can access" in output and "all of your mail" in output
+
+
+def test_blocked_login_can_be_interrupted(config):
+    """Google shows the reason in the browser, and never answers"""
+    flow = pytest.importorskip("google_auth_oauthlib.flow").InstalledAppFlow
+    with patch.object(flow, "from_client_secrets_file") as make:
+        make.return_value.run_local_server.side_effect = KeyboardInterrupt
+        with pytest.raises(google.GoogleError, match="stopped"):
+            google.login("client.json", ["files"])
+
+
+class TestGroupOperations:
+    """what Google answers can be an error, or that it is still working on it"""
+
+    @pytest.fixture(autouse=True)
+    def no_waiting(self, monkeypatch):
+        self.waits = []
+        monkeypatch.setattr(google.time, "sleep", self.waits.append)
+
+    def left(self, logins):
+        fake = logins.google
+        return [g["groupKey"]["id"] for name, g in fake.groups.items() if name not in fake.existing_groups]
+
+    def test_failed_delete(self, logins):
+        logins.google.operation_error["delete"] = "it is in use"
+        result = run()
+        address, = self.left(logins)
+        line = next(line for line in result.output.splitlines() if "could not delete" in line)
+        assert address in line and "it is in use" in line
+
+    def test_failed_create(self, logins):
+        logins.google.operation_error["create"] = "the name is reserved"
+        result = run()
+        assert "group: does not work: the name is reserved" in result.output
+        assert "could not delete" not in result.output
+
+    def test_slow(self, logins):
+        logins.google.creating = logins.google.deleting = 3
+        result = run()
+        assert "group: works" in result.output, result.output
+        assert not self.left(logins) and self.waits
+        assert "could not delete" not in result.output
+
+    def test_create_that_does_not_finish_in_time(self, logins):
+        logins.google.creating = None
+        result = run()
+        assert "group: does not work" in result.output
+        address = next(c[2]["groupKey"]["id"] for c in logins.google.calls if c[0] == "POST" and c[2].get("groupKey"))
+        line = next(line for line in result.output.splitlines() if "could not delete" in line)
+        assert address in line
+        assert sum(self.waits) <= 120
+
+    def test_create_that_finishes_too_late(self, logins):
+        """it is there when the test is over"""
+        logins.google.creating = google.WAIT // google.POLL + 1
+        result = run()
+        assert "group: does not work" in result.output
+        assert not self.left(logins)
+
+    def test_delete_that_does_not_finish_in_time(self, logins):
+        logins.google.deleting = None
+        result = run()
+        address, = self.left(logins)
+        line = next(line for line in result.output.splitlines() if "could not delete" in line)
+        assert address in line
+
+    def test_lost_response(self, logins):
+        logins.google.lost = ["POST https://cloudidentity"]
+        result = run()
+        assert "group: does not work: read timed out" in result.output
+        assert not self.left(logins)
+
+
+def test_lost_response_of_something_without_an_address(logins):
+    """it can't be found again, so the user has to look for it"""
+    logins.google.lost = ["POST https://sheets"]
+    result = run()
+    assert result.exit_code == 2
+    sheet, = logins.google.files.values()
+    line = next(line for line in result.output.splitlines() if "might have made" in line)
+    assert sheet["properties"]["title"] in line
 
 
 @pytest.mark.parametrize("ini, client, message", [

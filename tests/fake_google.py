@@ -12,6 +12,11 @@ class FakeGoogle:
         self.email = email
         self.files, self.calendars, self.groups = {}, {}, {}
         self.denied = {}  # regular expression for "METHOD url": (status, message)
+        self.lost = []  # regular expressions for requests that work, but whose response doesn't arrive
+        # how many lookups it takes until a group is there, or gone. None is never
+        self.creating = self.deleting = 0
+        self.operation_error = {}  # "create" or "delete": message
+        self.pending = {}  # address: [lookups to go, what to do then]
         self.calls = []
         self.ids = itertools.count(1)
         for address in groups:
@@ -28,6 +33,10 @@ class FakeGoogle:
             m = re.fullmatch(pattern, f"{method} {url}")
             if m:
                 result = handler(self, json or {}, params or {}, *(unquote(g) for g in m.groups()))
+                if any(re.search(lost, f"{method} {url}") for lost in self.lost):
+                    raise ConnectionError("read timed out")
+                if isinstance(result, SimpleNamespace):
+                    return result
                 return self.response(200, result) if result is not None else self.response(204, None)
         raise AssertionError(f"unexpected request: {method} {url}")
 
@@ -83,13 +92,35 @@ class FakeGoogle:
 
     def create_group(self, body, params):
         assert params == {"initialGroupConfig": "WITH_INITIAL_OWNER"} and body["parent"] == "customers/C01"
+        if "create" in self.operation_error:
+            return {"done": True, "error": {"code": 9, "message": self.operation_error["create"]}}
         name = f"groups/{next(self.ids)}"
-        self.groups[name] = body
-        return {"done": True, "response": {"name": name}}
+        return self.operation(self.creating, body["groupKey"]["id"], lambda: self.groups.update({name: body}),
+                              {"name": name})
 
     def delete_group(self, body, params, id):
-        del self.groups[f"groups/{id}"]
-        return {"done": True}
+        if "delete" in self.operation_error:
+            return {"done": True, "error": {"code": 9, "message": self.operation_error["delete"]}}
+        address = self.groups[f"groups/{id}"]["groupKey"]["id"]
+        return self.operation(self.deleting, address, lambda: self.groups.pop(f"groups/{id}"), {})
+
+    def operation(self, lookups, address, action, response):
+        if lookups == 0:
+            action()
+            return {"done": True, "response": response}
+        self.pending[address] = [lookups, action]
+        return {"name": "operations/1"}
+
+    def lookup_group(self, body, params):
+        address = params["groupKey.id"]
+        if self.pending.get(address, [None])[0]:
+            self.pending[address][0] -= 1
+            if self.pending[address][0] == 0:
+                self.pending.pop(address)[1]()
+        for name, group in self.groups.items():
+            if group["groupKey"]["id"] == address:
+                return {"name": name}
+        return self.response(404, {"error": {"code": 404, "message": "no such group"}})
 
     def gmail_profile(self, body, params):
         return {"emailAddress": self.email, "messagesTotal": 3}
@@ -106,6 +137,7 @@ class FakeGoogle:
         r"DELETE https://www.googleapis.com/calendar/v3/calendars/([^/]+)": delete_calendar,
         r"GET https://cloudidentity.googleapis.com/v1/groups/-/memberships:searchDirectGroups": my_groups,
         r"GET https://cloudidentity.googleapis.com/v1/groups/([^/]+)": get_group,
+        r"GET https://cloudidentity.googleapis.com/v1/groups:lookup": lookup_group,
         r"POST https://cloudidentity.googleapis.com/v1/groups": create_group,
         r"DELETE https://cloudidentity.googleapis.com/v1/groups/([^/]+)": delete_group,
         r"GET https://gmail.googleapis.com/gmail/v1/users/me/profile": gmail_profile,

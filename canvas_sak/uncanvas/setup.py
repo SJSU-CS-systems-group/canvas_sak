@@ -61,23 +61,39 @@ def try_public_calendar(client, name, cleanup):
 
 def try_group(client, name, cleanup):
     address = f"{name}@{client.email.partition('@')[2]}"
-    group = client.create_group(address, name)
-    cleanup.append((f"group {address}", lambda: client.delete_group(group)))
+    group = None
+    try:
+        group = client.create_group(address, name)
+    except GoogleError as e:
+        if not e.uncertain:
+            raise
+        # it can still appear
+        cleanup.append((f"group {address}", lambda: client.delete_group(address)))
+        raise
+    cleanup.append((f"group {address}", lambda: client.delete_group(address, group)))
 
 
 TESTS = [
     Test("form", "files", try_form, "there can't be quizzes", required=True),
     Test("sheet", "files", try_sheet, "there can't be grades", required=True),
     Test("calendar", "calendar", create_calendar, "there can't be a course calendar", required=True),
-    Test("public calendar", "calendar", try_public_calendar,
+    Test("public calendar", "calendar sharing", try_public_calendar,
          "you have to share the calendar with the students yourself"),
     Test("group", "groups", try_group, "you have to make the group by hand at https://groups.google.com"),
     Test("gmail", "gmail", lambda client, name, cleanup: client.check_gmail(),
          "discussions, message-students, and archive-inbox can't work"),
 ]
 
-# a login fails completely if the school blocks something that it asks for
-LOGINS = [["files", "calendar", "groups", "gmail"], ["files", "calendar", "groups"], ["files", "calendar"]]
+REQUIRED = ["files", "calendar"]
+
+# what the other services allow, which is more than uncanvas-sak needs, and what they are for
+OPTIONAL = {
+    "calendar sharing": ("see and change who has access to every calendar that you own",
+                         "show the course calendar to the students"),
+    "groups": ("see, change, create, and delete every group that you can access, and its members",
+               "make the group for the discussions"),
+    "gmail": ("read, write, and send all of your mail", "read the discussions, send messages to students, and archive your inbox"),
+}
 
 
 def fail(message):
@@ -102,19 +118,46 @@ def client_file():
     return path
 
 
+def choose_services():
+    """Say what the login allows, and return the services that the user agrees to"""
+    info("uncanvas-sak needs access to the files and calendars that it makes itself. it can't see your other ones.\n"
+         "the rest is optional. Google has no way to limit it to what uncanvas-sak uses:")
+    services = list(REQUIRED)
+    for service, (allows, purpose) in OPTIONAL.items():
+        if click.confirm(f"{service}: this lets it {allows}. it is used to {purpose}. include it?", default=True):
+            services.append(service)
+    return services
+
+
 def log_in(path):
-    """Return a Google, and the services that the login asked for"""
-    for i, services in enumerate(LOGINS):
+    """Return a Google, and the services that the login includes"""
+    wanted = choose_services()
+    info("if the browser says that the access is blocked, press ctrl-c here to continue")
+
+    def attempt(services):
         info(f"log in with your school account in the browser, for {', '.join(services)}")
         try:
-            return Google(google.login(path, services)), services
+            return Google(google.login(path, services))
         except GoogleError as e:
             error(f"the login failed: {e}")
-        if i + 1 < len(LOGINS):
-            blocked = ", ".join(s for s in services if s not in LOGINS[i + 1])
-            if not click.confirm(f"your school might block {blocked}. try without {blocked}?", default=True):
-                break
-    sys.exit(2)
+            return None
+
+    client = attempt(wanted)
+    if client:
+        return client, wanted
+    if wanted == REQUIRED:
+        sys.exit(2)
+    # it fails completely if the school blocks one of the services, and Google doesn't tell which
+    info("your school might block some of it. adding the services one by one, to find out which")
+    services = REQUIRED
+    client = attempt(services)
+    if not client:
+        sys.exit(2)
+    for service in wanted[len(REQUIRED):]:
+        added = attempt(services + [service])
+        if added:
+            client, services = added, services + [service]
+    return client, services
 
 
 def run_tests(client, services):
@@ -124,6 +167,7 @@ def run_tests(client, services):
     usable = True
     try:
         for test in TESTS:
+            registered = len(cleanup)
             try:
                 if test.service not in services:
                     raise GoogleError("the login does not include it")
@@ -132,13 +176,15 @@ def run_tests(client, services):
             except GoogleError as e:
                 output(f"{test.name}: does not work: {e}")
                 warn(f"    without it {test.advice}")
+                if e.uncertain and len(cleanup) == registered:
+                    error(f"    Google might have made it anyway. look for {name}, and delete it")
                 usable = usable and not test.required
     finally:
         for what, delete in reversed(cleanup):
             try:
                 delete()
             except GoogleError as e:
-                error(f"could not delete the test {what} ({name}): {e}. please delete it yourself")
+                error(f"could not delete the test {what} ({name}): {e}. please check if it is there, and delete it")
     return usable
 
 
@@ -150,7 +196,8 @@ def check_setup():
     except GoogleError as e:
         error(f"problem accessing Google: {e}")
         sys.exit(2)
-    if not click.confirm("your school decides what you can do. to find out, is it ok to create a test form, sheet, "
-                         "2 calendars, and a group, and to delete them again?"):
+    made = ", ".join(test.name for test in TESTS if test.service in services and test.service != "gmail")
+    if not click.confirm(f"your school decides what you can do. to find out, is it ok to make these for a test, "
+                         f"and delete them again: {made}?"):
         sys.exit(2)
     sys.exit(0 if run_tests(client, services) else 2)
