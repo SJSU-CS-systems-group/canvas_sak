@@ -91,7 +91,7 @@ class FakeGitHub:
     def graphql(self, body):
         def node(name):
             text = self.text(name)
-            return {"databaseId": self.repos[name]["id"], "nameWithOwner": name, "url": str(self.path(name))[:-4],
+            return {"databaseId": self.repos[name]["id"], "nameWithOwner": name, "isPrivate": self.repos[name]["private"], "url": str(self.path(name))[:-4],
                     "viewerPermission": self.permission.get(name, "ADMIN"), "defaultBranchRef": {"name": "main"},
                     "object": text and {"text": text}}
         if "variables" in body:

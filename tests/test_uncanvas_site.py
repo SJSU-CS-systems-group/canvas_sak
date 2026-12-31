@@ -1,6 +1,7 @@
 """Tests for the web site of a course. everything on it is public"""
 
 import datetime
+import os
 import posixpath
 import re
 from urllib.parse import unquote, urljoin, urlparse
@@ -8,6 +9,7 @@ from urllib.parse import unquote, urljoin, urlparse
 import pytest
 from bs4 import BeautifulSoup
 
+from canvas_sak.uncanvas.course import CourseError
 from canvas_sak.uncanvas.site import MARKER, build_site
 from tests.fake_course import write_files
 from tests.local_course import LocalCourse
@@ -50,7 +52,7 @@ def add_file(course, tmp_path, name="a.pdf", content="pdf"):
 
 
 def add_module(course, *targets, **settings):
-    module = course.create_module({"name": f"Week {len(course.modules) + 1}", **settings})
+    module = course.create_module({"name": f"Week {len(course.get_modules()) + 1}", **settings})
     for target in targets:
         kind = type(target).__name__
         item = {"title": f"item {target.id}", "type": kind, "indent": 0}
@@ -62,7 +64,7 @@ class TestWhatIsNotShown:
     """SECRET must not be anywhere, and a title that says SECRET neither"""
 
     def check(self, site):
-        assert not [path for path, text in site.items() if "SECRET" in text or "SECRET" in path.upper()]
+        assert not [path for path, text in site.items() if "SECRET" in (path + text).upper()]
 
     @pytest.mark.parametrize("settings", [{"published": False}, {"published": True, "publish_at": FUTURE},
                                           {"published": False, "publish_at": FUTURE}])
@@ -72,7 +74,7 @@ class TestWhatIsNotShown:
         site = build()
         page = site["pages/a.html"]
         assert "answers" in page and "not available" in page
-        self.check({path: text.replace("secret", "") for path, text in site.items()})
+        self.check(site)
 
     def test_scheduled_page_appears(self, course, build):
         course.create_page({"title": "a", "published": False, "publish_at": FUTURE, "body": "x"})
@@ -129,6 +131,55 @@ class TestWhatIsNotShown:
         assert site["files/shown 1.pdf"] == "for students" and site["files/in module.pdf"] == "module"
         assert "key.pdf" not in " ".join(site) and "answers.pdf" in " ".join(build.messages)
 
+    @pytest.mark.parametrize("kind", ["Page", "File"])
+    def test_unpublished_items_of_modules(self, course, build, tmp_path, kind):
+        """they don't show it, and they don't open it either"""
+        target = course.create_page({"title": "a", "published": True, "body": "SECRET"}) if kind == "Page" else \
+            course.get_file(add_file(course, tmp_path, "key.pdf", "SECRET"))
+        add_module(course, target).items[0].published = False
+        course.save_modules()
+        add_module(course, target, unlock_at=FUTURE)
+        site = build()
+        self.check(site)
+        assert f"item {target.id}" in site["modules.html"] and "key.pdf" not in " ".join(site)
+
+    def test_links_to_modules_in_other_case(self, course, build):
+        """canvas doesn't care about it either"""
+        page = course.create_page({"title": "exam info", "published": True, "body": "SECRET"})
+        add_module(course, page, unlock_at=FUTURE).items[0].page_url = "Exam-Info"
+        course.save_modules()
+        self.check(build())
+
+    def test_graded_discussions(self, course, build):
+        topic = course.create_discussion_topic(title="SECRET", message="SECRET", assignment={"points_possible": 5})
+        assert course.get_assignment(topic.assignment_id).published
+        add_module(course, course.get_assignment(topic.assignment_id))
+        site = build()
+        self.check(site)
+        assert f"item {topic.assignment_id}" not in site["modules.html"]
+
+    def test_other_things_with_the_same_id(self, course, build):
+        """ids are only used once, but somebody can write them by hand"""
+        locked = course.create_page({"title": "a", "published": True, "body": "SECRET"})
+        add_module(course, locked, unlock_at=FUTURE)
+        write_files(course.directory, {"assignments/x.html": f"---\nid: {locked.id}\nname: x\npublished: true\n---\n"})
+        add_module(course.reopen(), next(a for a in course.reopen().get_assignments()))
+        self.check(build())
+
+    @pytest.mark.parametrize("path", ["files/handout.txt", "announcements/news.html", "pages/a.html"])
+    def test_links_to_other_files(self, course, build, path):
+        """they are followed when GitHub builds the site, so anything in the repo could be public"""
+        write_files(course.directory, {"notes.txt": "SECRET", "files/x.txt": "x", "announcements/x.html": "", "pages/x.html": ""})
+        os.symlink("../notes.txt", os.path.join(course.directory, path))
+        with pytest.raises(CourseError, match=f"{path} is a link"):
+            build()
+
+    def test_a_link_to_a_directory(self, course, build, tmp_path):
+        write_files(tmp_path / "outside", {"a.html": "---\npublished: true\n---\nSECRET"})
+        os.symlink(tmp_path / "outside", os.path.join(course.directory, "pages"))
+        with pytest.raises(CourseError, match="is a link"):
+            build()
+
     def test_what_is_not_there_yet(self, course, build):
         """quizzes and discussions come later"""
         quiz = course.create_quiz({"title": "SECRET", "description": "SECRET", "published": True})
@@ -157,6 +208,66 @@ class TestWhatIsNotShown:
     def test_the_repo_is_not_in_the_site(self, course, build):
         write_files(course.directory, {"notes.txt": "SECRET", ".github/workflows/site.yml": "SECRET", "pages/x.txt": "SECRET"})
         self.check(build())
+
+
+class TestAvailabilityDate:
+    """the students can see that something is coming, and when"""
+    SOON, LATER = "2026-03-10T17:00:00Z", "2026-04-01T17:00:00Z"
+    SOON_TEXT, LATER_TEXT = "available Mar 10, 2026, 10:00 AM", "available Apr 1, 2026, 10:00 AM"
+
+    @pytest.fixture
+    def shown(self, course, build):
+        def shown(assignment):
+            """Return what is said about it in the list, in the modules, and on its page"""
+            site = {path: BeautifulSoup(text, "html.parser") for path, text in build().items() if path.endswith(".html")}
+            def text(tag):
+                return " ".join(tag.get_text(" ").split())
+            row, = (text(tr) for tr in site["assignments.html"].find_all("tr") if assignment.name in tr.get_text())
+            items = [text(li) for li in site["modules.html"].main.find_all("li") if f"item {assignment.id}" in li.get_text()]
+            return row, items, text(site[assignment.path].main)
+        return shown
+
+    @pytest.fixture
+    def lab(self, course):
+        return course.create_assignment({"name": "Lab", "published": True, "description": "do it"})
+
+    def test_assignment(self, course, shown, lab):
+        lab.edit({"unlock_at": self.LATER})
+        add_module(course, lab)
+        row, (item,), page = shown(lab)
+        assert self.LATER_TEXT in row and self.LATER_TEXT in item and self.LATER_TEXT in page and "do it" not in page
+
+    def test_not_when_it_is_there(self, course, shown, lab):
+        lab.edit({"unlock_at": PAST})
+        add_module(course, lab)
+        row, (item,), page = shown(lab)
+        assert "available" not in row and "available" not in item and "do it" in page
+
+    def test_only_in_a_locked_module(self, course, shown, lab):
+        add_module(course, lab, unlock_at=self.LATER)
+        add_module(course, lab, unlock_at=self.SOON)
+        row, items, page = shown(lab)
+        assert self.SOON_TEXT in row and self.SOON_TEXT in page
+        # the second module says it already
+        assert self.SOON_TEXT in items[0] and "available" not in items[1]
+
+    @pytest.mark.parametrize("module, own, text", [(SOON, LATER, LATER_TEXT), (LATER, SOON, LATER_TEXT)])
+    def test_the_later_one(self, course, shown, lab, module, own, text):
+        lab.edit({"unlock_at": own})
+        add_module(course, lab, unlock_at=module)
+        row, items, page = shown(lab)
+        assert text in row and text in page
+
+    def test_first_section(self, course, shown, lab):
+        lab.edit({"unlock_at": self.LATER})
+        lab.create_override({"course_section_id": course.get_sections()[0].id, "unlock_at": self.SOON})
+        assert self.SOON_TEXT in shown(lab)[0]
+
+    def test_no_date(self, course, shown, lab):
+        """nobody knows when the module will be published"""
+        add_module(course, lab, published=False)
+        row, _, page = shown(lab)
+        assert "not available yet" in row and "not available yet" in page
 
 
 class TestLinks:
@@ -254,6 +365,23 @@ class TestContent:
         assert "all &lt;of&gt; it" in site[lab.path]
         assert "Projects" in site["assignments.html"] and "40%" in site["assignments.html"]
 
+    @pytest.mark.parametrize("groups", [True, False])
+    def test_assignment_without_a_group(self, course, build, groups):
+        """somebody made it by hand"""
+        write_files(course.directory, {"assignments/a.html": "---\nname: Homework\npublished: true\n---\n"})
+        if not groups:
+            course.settings["assignment_groups"] = []
+            course.get_assignment_groups().clear()
+            course.save_settings()
+        assert "Homework" in build()["assignments.html"]
+
+    def test_small_files(self, course, build, tmp_path):
+        """only a file that upload-course-content made in place of a missing one is not shown"""
+        real, stub = (add_file(course, tmp_path, name, content) for name, content in (("real", "0"), ("stub", " ")))
+        add_module(course, course.get_file(real), course.get_file(stub))
+        site = build()
+        assert site["files/real"] == "0" and "files/stub" not in site
+
     def test_hidden_navigation(self, course, build):
         """what is linked is still there"""
         page = course.create_page({"title": "a", "published": True})
@@ -280,6 +408,21 @@ class TestOutput:
         with pytest.raises(Exception, match="not a site"):
             build_site(course, str(tmp_path / "site"), NOW)
         assert (tmp_path / "site" / "thesis.txt").read_text() == "mine"
+
+    def test_current_directory(self, course, tmp_path, monkeypatch):
+        """it is still the current directory of the shell after that"""
+        (tmp_path / "here").mkdir()
+        monkeypatch.chdir(tmp_path / "here")
+        for _ in range(2):
+            build_site(course, ".", NOW)
+            assert os.path.exists("index.html") and os.path.samefile(".", tmp_path / "here")
+
+    def test_a_link_as_the_directory(self, course, tmp_path):
+        (tmp_path / "real").mkdir()
+        (tmp_path / "link").symlink_to(tmp_path / "real")
+        for _ in range(2):
+            build_site(course, str(tmp_path / "link"), NOW)
+            assert (tmp_path / "link").is_symlink() and (tmp_path / "real" / "index.html").exists()
 
     def test_same_input_same_output(self, build):
         assert build() == build()

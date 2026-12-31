@@ -117,7 +117,7 @@ def create_course(name, org, repo_name, start, end, time_zone, sections, install
     directory = checkout.open()
     if not os.path.exists(os.path.join(directory, "course.yml")):
         dates = {key: date and date.isoformat() for key, date in (("start_at", start), ("end_at", end))}
-        new_course(directory, there["id"], name, None, time_zone, sections=sections, install=install, **dates)
+        new_course(directory, there["id"], name, None, time_zone, sections=sections, **dates)
         course = Course(directory)
         for key in dates:  # as the other dates
             if hasattr(course, key):
@@ -133,6 +133,7 @@ def create_course(name, org, repo_name, start, end, time_zone, sections, install
         course.settings["site"] = pages["html_url"]
         course.save_settings()
         write_file(os.path.join(directory, "README.md"), README.format(name=course.name, site=pages["html_url"]))
-        checkout.save(course, "uncanvas-sak create-course")
+        write_file(os.path.join(directory, repo.WORKFLOW), repo.site_workflow(course, checkout.branch, install))
+        checkout.push("uncanvas-sak create-course")
     info(f"{course.name} is ready. {pages['html_url']} is there in a few minutes")
     warn(public)

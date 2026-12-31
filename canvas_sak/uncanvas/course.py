@@ -12,8 +12,10 @@ zone is in the time zone of the course.
 
 import datetime
 import glob
+import itertools
 import os
 import posixpath
+import re
 import shutil
 from types import SimpleNamespace
 from urllib.parse import quote
@@ -96,6 +98,10 @@ def to_list(value):
     return [value] if isinstance(value, str) else list(value or [])
 
 
+# editors on windows end the lines differently, and can put a mark in front
+SETTINGS_START = re.compile(r"\ufeff?---[ \t]*\r?\n")
+SETTINGS = re.compile(SETTINGS_START.pattern + r"(.*?)^---[ \t]*(?:\r?\n|\Z)", re.DOTALL | re.MULTILINE)
+
 BOOLEANS = ("published", "front_page", "omit_from_final_grade", "peer_reviews", "use_rubric_for_grading",
             "allow_rating", "only_graders_can_rate", "require_sequential_progress", "new_tab")
 DATES = ("unlock_at", "due_at", "lock_at", "publish_at", "delayed_post_at", "posted_at")
@@ -116,20 +122,30 @@ class Thing:
     def convert(self, name, value):
         if name in BOOLEANS:
             return to_bool(value)
+        if name == "overrides":
+            return [self.convert_override(dict(override)) for override in to_list(value)]
         if name in LISTS:
             return to_list(value)
+        if name in ("name", "title"):
+            return "" if value is None else str(value)
         if name in ("points_possible", "group_weight"):
             return to_number(value)
         if name in DATES:
             return self.course.to_utc(value, name)
         return value
 
+    def convert_override(self, override):
+        sections = {section.id: section.name for section in self.course.get_sections()}
+        override["id"] = self.course.use_id(override.get("id"))
+        override.setdefault("title", sections.get(override.get("course_section_id"), "some students"))
+        return {name: self.course.to_utc(value, name) if name in DATES else value for name, value in override.items()}
+
     def change(self, params):
         for name, value in params.items():
             if name in self.settings:
                 setattr(self, name, self.convert(name, value))
             else:
-                warn(f"uncanvas-sak does not have {name} for {getattr(self, 'title', None) or self.name}")
+                warn(f"uncanvas-sak does not have {name} for {getattr(self, 'title', '') or getattr(self, 'name', '') or 'this'}")
 
     def values(self):
         """what has to be written to get the same thing"""
@@ -153,18 +169,19 @@ class Document(Thing):
 
     @classmethod
     def read(cls, course, path):
-        text = read_file(os.path.join(course.directory, path))
+        text = course._read(path)
         settings, body = {}, text
-        if text.startswith("---\n"):
-            head, end, rest = text[4:].partition("\n---\n")
-            if end:
-                settings, body = read_yaml(head, path), rest
-        if not isinstance(settings, dict):
-            raise CourseError(f"{path} is not usable: it has to start with its settings, between lines of ---")
+        if SETTINGS_START.match(text):
+            # without its settings something could be public that shouldn't be
+            found = SETTINGS.match(text)
+            settings = read_yaml(found[1], path) if found else None
+            if not isinstance(settings, dict):
+                raise CourseError(f"{path} is not usable: it has to start with its settings, between lines of ---")
+            body = text[found.end():]
         settings.setdefault(cls.title_name, os.path.splitext(os.path.basename(path))[0])
-        id = settings.pop("id", None)
-        document = cls(course, id or course.new_id(), path, body, **settings)
-        if id is None:  # somebody made the file by hand
+        next_id = course.settings["next_id"]
+        document = cls(course, course.use_id(settings.pop("id", None)), path, body, **settings)
+        if course.settings["next_id"] != next_id:  # somebody made it by hand
             course.unsaved.append(document.save)
         return document
 
@@ -276,15 +293,18 @@ class Discussion(Document):
     def update(self, params=None, **attributes):
         params = {**(params or {}), **attributes}
         assignment = params.pop("assignment", None)
+        if params.get("delayed_post_at"):
+            params["posted_at"] = params["delayed_post_at"]
         super().update(params)
-        if assignment is not None:
-            if self.assignment_id:
-                self.course.get_assignment(self.assignment_id).edit(assignment)
-            else:
-                self.assignment_id = self.course.create_assignment(
-                    {"name": self.title, "submission_types": ["discussion_topic"], "published": self.published,
-                     **assignment}).id
-                self.save()
+        # the assignment of a graded discussion has the same name, and is published with it
+        if self.assignment_id:
+            self.course.get_assignment(self.assignment_id).edit(
+                {"name": self.title, "published": self.published, **(assignment or {})})
+        elif assignment is not None:
+            self.assignment_id = self.course.create_assignment(
+                {"name": self.title, "submission_types": ["discussion_topic"], "published": self.published,
+                 **assignment}).id
+            self.save()
         return self
 
     def get_topic_entries(self):
@@ -334,7 +354,8 @@ class ModuleItem(Thing):
         if self.type not in kinds:
             return None
         return next((thing for thing in kinds[self.type]() if
-                     (thing.url == self.page_url if self.type == "Page" else thing.id == self.content_id)), None)
+                     (thing.url.lower() == str(getattr(self, "page_url", "")).lower() if self.type == "Page" else
+                      thing.id == getattr(self, "content_id", None))), None)
 
 
 class Module(Thing):
@@ -343,7 +364,7 @@ class Module(Thing):
 
     def __init__(self, course, id, items=(), **values):
         super().__init__(course, id, **values)
-        self.items = [ModuleItem(course, item.pop("id", None) or course.new_id(), **item)
+        self.items = [ModuleItem(course, course.use_id(item.pop("id", None)), **item)
                       for item in (dict(item) for item in items)]
 
     def values(self):
@@ -392,12 +413,19 @@ class File:
         self.path = path
         self.display_name = posixpath.basename(path)
         self.folder = posixpath.join(CANVAS_FILES_ROOT, posixpath.dirname(path)).rstrip("/")
-        self.local = os.path.join(course.directory, "files", *path.split("/"))
+        self.local = course._path(f"files/{path}")
         self.size = os.path.getsize(self.local)
         self.url = f"{course.site}/files/{quote(path)}"
 
     def __str__(self):
         return self.display_name
+
+    def is_stub(self):
+        """Whether upload-course-content made it in place of a file that is missing"""
+        if self.size != 1:
+            return False
+        with open(self.local, "rb") as fd:
+            return fd.read() == b" "
 
     def download(self, target):
         shutil.copyfile(self.local, target)
@@ -443,6 +471,7 @@ class Course:
         self._opened = opened
         self._documents = {}
         self._warned = set()
+        self._is_loaded = False
         # saves what somebody made by hand, without an id. that comes with the first change, not when only looking
         self.unsaved = []
         if directory is not None:
@@ -494,9 +523,28 @@ class Course:
 
     # files
 
+    def load(self):
+        """Read everything, always in the same order, so that what has no id gets the same one whatever is needed
+        first, and before something new gets one"""
+        if not self._is_loaded:
+            self._is_loaded = True
+            self.get_sections(), self.get_assignment_groups()
+            for kind in Page, Assignment, Discussion, Announcement, Quiz:
+                self.documents(kind)
+            self.get_modules(), self.get_rubrics(), self.get_files()
+
+    def _path(self, path):
+        """Return where something is. GitHub follows links when it builds the web site, so one to something that is
+        private would make it public"""
+        full = os.path.join(self.directory, *path.split("/"))
+        real = os.path.join(os.path.realpath(self.directory), *path.split("/"))
+        if os.path.normcase(os.path.realpath(full)) != os.path.normcase(real):
+            raise CourseError(f"{path} is a link. a course can only have files")
+        return full
+
     def _read(self, path, default=None):
         try:
-            return read_file(os.path.join(self.directory, path))
+            return read_file(self._path(path))
         except FileNotFoundError:
             if default is None:
                 raise CourseError(f"{self.directory} is not a course: there is no {path}")
@@ -506,15 +554,24 @@ class Course:
         """Every change ends up here"""
         while self.unsaved:
             self.unsaved.pop()()
-        write_file(os.path.join(self.directory, path), text)
+        write_file(self._path(path), text)
         if path == "course.yml":
             self._saved_id = self.settings["next_id"]
         elif self._saved_id != self.settings["next_id"]:
             self.save_settings()
 
     def new_id(self):
+        self.load()
         id = self.settings["next_id"]
         self.settings["next_id"] = id + 1
+        return id
+
+    def use_id(self, id):
+        """Return the id of something that was read. it gets one if it has none"""
+        if id is None:
+            return self.new_id()
+        if isinstance(id, int) and id >= self.settings["next_id"]:  # somebody wrote it by hand
+            self.settings["next_id"] = id + 1
         return id
 
     def to_utc(self, date, name):
@@ -548,14 +605,19 @@ class Course:
         return self.settings.get("image")
 
     def get_sections(self):
+        self.load()
+        for section in self.settings.get("sections") or []:
+            section["id"] = self.use_id(section.get("id"))
         return [SimpleNamespace(**section) for section in self.settings.get("sections") or []]
 
     def get_tabs(self):
         return [Tab(self, id, label, position) for position, (id, label) in enumerate(TABS.items(), 1)]
 
     def get_assignment_groups(self, include=()):
+        self.load()
         if "_groups" not in self.__dict__:
-            self._groups = [AssignmentGroup(self, **group) for group in self.settings.get("assignment_groups") or []]
+            self._groups = [AssignmentGroup(self, self.use_id(group.pop("id", None)), **group)
+                            for group in map(dict, self.settings.get("assignment_groups") or [])]
         return self._groups
 
     def create_assignment_group(self, **params):
@@ -567,12 +629,17 @@ class Course:
     # documents
 
     def documents(self, kind):
+        self.load()
         if kind not in self._documents:
             directory = self.directory
             self._documents[kind] = []
             for path in sorted(glob.glob(os.path.join(glob.escape(directory), kind.directory, "*.html"))):
                 self._documents[kind].append(kind.read(self, f"{kind.directory}/{os.path.basename(path)}"))
             self._documents[kind].sort(key=lambda document: document.id)
+            for one, other in itertools.pairwise(self._documents[kind]):
+                if one.id == other.id:
+                    raise CourseError(f"{one.path} and {other.path} have the same id, {one.id}. "
+                                      "remove that line from the one that is a copy")
         return self._documents[kind]
 
     def _get(self, kind, id):
@@ -639,9 +706,10 @@ class Course:
     # modules
 
     def get_modules(self):
+        self.load()
         if "_modules" not in self.__dict__:
             next_id = self.settings["next_id"]
-            self._modules = [Module(self, module.pop("id", None) or self.new_id(), **module) for module in
+            self._modules = [Module(self, self.use_id(module.pop("id", None)), **module) for module in
                              read_yaml(self._read("modules.yml", ""), "modules.yml") or []]
             if self.settings["next_id"] != next_id:
                 self.unsaved.append(self.save_modules)
@@ -659,9 +727,10 @@ class Course:
     # rubrics
 
     def get_rubrics(self):
+        self.load()
         if "_rubrics" not in self.__dict__:
             next_id = self.settings["next_id"]
-            self._rubrics = [Rubric(self, rubric.pop("id", None) or self.new_id(), **rubric) for rubric in
+            self._rubrics = [Rubric(self, self.use_id(rubric.pop("id", None)), **rubric) for rubric in
                              read_yaml(self._read("rubrics.yml", ""), "rubrics.yml") or []]
             if self.settings["next_id"] != next_id:
                 self.unsaved.append(self.save_rubrics)
@@ -694,8 +763,9 @@ class Course:
     # files
 
     def get_files(self):
+        self.load()
         if "_files" not in self.__dict__:
-            root = os.path.join(self.directory, "files")
+            root = self._path("files")
             there = {os.path.relpath(os.path.join(parent, name), root).replace(os.sep, "/")
                      for parent, _, names in os.walk(root) for name in names}
             known = read_yaml(self._read("files.yml", ""), "files.yml") or {}
@@ -730,13 +800,17 @@ class Course:
         if folders[:1] == [CANVAS_FILES_ROOT]:
             folders.pop(0)
         path = "/".join([*folders, name or os.path.basename(file)])
-        if any(part in ("", ".", "..") or part.lower() == ".git" for part in path.split("/")):
+        # a course can also be used on windows, where \\ is the same as /
+        if any(part in ("", ".", "..") or part.lower() == ".git" for part in re.split(r"[/\\]", path)):
             raise CourseError(f"{path} can't be the name of a file")
         if os.path.getsize(file) > MAX_FILE_SIZE:
             raise CourseError(f"{path} is larger than 100 MB, which GitHub does not take")
         files = self.get_files()
-        existing = next((f for f in files if f.path == path), None)
-        target = os.path.join(self.directory, "files", *path.split("/"))
+        target = self._path(f"files/{path}")
+        # for some computers a.txt and A.txt are the same file. then it keeps its name
+        existing = next((f for f in files if f.path == path or os.path.exists(target) and os.path.samefile(f.local, target)),
+                        None)
+        path = existing.path if existing else path
         os.makedirs(os.path.dirname(target), exist_ok=True)
         shutil.copyfile(file, target)
         new = File(self, existing.id if existing else self.new_id(), path)
@@ -745,12 +819,11 @@ class Course:
         return True, {"id": new.id, "url": new.url}
 
 
-def new_course(directory, id, name, site, time_zone, start_at=None, end_at=None, sections=(), groups=("Assignments",),
-               **settings):
+def new_course(directory, id, name, site, time_zone, start_at=None, end_at=None, sections=(), groups=("Assignments",)):
     """Make the files of a course that has nothing in it"""
     ids = iter(range(1, 1000000))
     course = {"id": id, "name": name, "site": site, "time_zone": time_zone, "start_at": start_at, "end_at": end_at,
               "sections": [{"id": next(ids), "name": section} for section in sections],
-              "assignment_groups": [{"id": next(ids), "name": group} for group in groups], **settings}
+              "assignment_groups": [{"id": next(ids), "name": group} for group in groups]}
     course = {key: value for key, value in course.items() if value not in (None, [])}
     write_file(os.path.join(directory, "course.yml"), write_yaml({**course, "next_id": next(ids)}))

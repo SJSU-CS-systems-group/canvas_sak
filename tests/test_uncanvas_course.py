@@ -14,7 +14,7 @@ from canvas_sak.commands.update_assignment import update_assignment
 from canvas_sak.commands.update_assignment_groups import update_assignment_groups
 from canvas_sak.commands.upload_canvas_course import upload_course_content
 from canvas_sak.commands.validate_course_setup import validate_course_setup
-from canvas_sak.uncanvas.course import CourseError
+from canvas_sak.uncanvas.course import CourseError, read_yaml, write_yaml
 from tests.fake_course import run, write_files
 from tests.local_course import LocalCourse
 
@@ -99,13 +99,41 @@ class TestMadeByHand:
         write_files(course.directory, {
             "pages/a.html": "a", "files/x.txt": "x", "modules.yml": "- name: M\n  items:\n  - title: I\n",
             "rubrics.yml": "- title: R\n"})
-        again = course.reopen()
-        before = ids(again)
+        before = ids(course.reopen())
+        again = course.reopen()  # it has only looked at the assignments
         again.get_assignment(lab.id).create_override({"course_section_id": again.get_sections()[0].id, "due_at": "2026-02-01"})
         last = course.reopen()
         assert ids(last) == before and len(set(before.values())) == len(before) == 6
         override = last.get_assignment(lab.id).overrides[0]["id"]
         assert last.create_page({"title": "new"}).id > max(override, *before.values()) and override not in before.values()
+
+    def test_id_that_is_written_by_hand(self, course):
+        write_files(course.directory, {"pages/a.html": "---\nid: 5000\n---\n"})
+        assert course.reopen().create_page({"title": "b"}).id > 5000
+
+    def test_copied_file(self, course):
+        page = course.create_page({"title": "a"})
+        with open(os.path.join(course.directory, page.path)) as fd:
+            write_files(course.directory, {"pages/b.html": fd.read()})
+        with pytest.raises(CourseError, match=f"pages/a.html and pages/b.html have the same id, {page.id}.*remove"):
+            course.reopen().get_pages()
+
+    def test_sections_and_groups_without_ids(self, course):
+        settings = read_yaml(files(course)["course.yml"].decode(), "course.yml")
+        settings.update(sections=[{"name": "A"}, {"name": "B"}], assignment_groups=[{"name": "G"}])
+        write_files(course.directory, {"course.yml": write_yaml(settings)})
+        again = course.reopen()
+        lab = again.create_assignment({"name": "Lab"})
+        lab.create_override({"course_section_id": again.get_sections()[1].id, "due_at": "2026-02-01"})
+        last = course.reopen()
+        assert last.get_assignments()[0].assignment_group_id == last.get_assignment_groups()[0].id
+        assert last.get_assignments()[0].overrides[0]["course_section_id"] == last.get_sections()[1].id
+        assert last.get_assignments()[0].overrides[0]["title"] == "B"
+
+    def test_module_items_without_a_target(self, course):
+        write_files(course.directory, {"modules.yml": "- name: M\n  items:\n  - {title: a, type: Page}\n  - {title: b, type: File}\n",
+                                       "pages/a.html": "", "files/x": "x"})
+        assert [item.target() for item in course.reopen().get_modules()[0].items] == [None, None]
 
     @pytest.mark.parametrize("date, utc", [
         ("2026-02-01T10:00", "2026-02-01T18:00:00Z"), ("2026-07-01 10:00:00", "2026-07-01T17:00:00Z"),
@@ -114,7 +142,27 @@ class TestMadeByHand:
         write_files(course.directory, {"pages/a.html": f"---\npublish_at: {date}\n---\n"})
         assert course.reopen().get_pages()[0].publish_at == utc
 
+    @pytest.mark.parametrize("text, body", [
+        ("---\r\ntitle: T\r\npublished: false\r\n---\r\na\r\nb", "a\r\nb"), ("\ufeff---\ntitle: T\npublished: false\n---\nx", "x"),
+        ("---\ntitle: T\npublished: false\n---", ""), ("--- \ntitle: T\npublished: false\n---  \n---\nx", "---\nx")])
+    def test_settings_are_found(self, course, text, body):
+        """other editors, and Windows, write them differently. announcements are published without them"""
+        write_files(course.directory, {"announcements/a.html": text})
+        topic, = course.reopen().get_discussion_topics(only_announcements=True)
+        assert (topic.title, topic.published, topic.message) == ("T", False, body)
+
+    def test_overrides(self, course):
+        section = course.get_sections()[0]
+        write_files(course.directory, {"assignments/a.html": (
+            f"---\nname: A\noverrides:\n- course_section_id: {section.id}\n  unlock_at: 2027-02-01\n---\n")})
+        again = course.reopen()
+        override, = again.get_assignments()[0].overrides
+        assert override["unlock_at"] == "2027-02-01T08:00:00Z" and override["title"] == section.name
+        again.get_assignments()[0].get_override(override["id"]).edit({"due_at": "2027-02-02"})
+        assert course.reopen().get_assignments()[0].overrides == [{**override, "due_at": "2027-02-02T08:00:00Z"}]
+
     @pytest.mark.parametrize("path, content, message", [
+        ("announcements/a.html", "---\npublished: false\n\nx", "announcements/a.html is not usable"),
         ("pages/a.html", "---\npublish_at: soon\n---\n", "publish_at is not a date: soon"),
         ("pages/a.html", "---\na: [\n---\n", "pages/a.html is not usable"),
         ("pages/a.html", "---\njust text\n---\n", "pages/a.html is not usable"),
@@ -122,7 +170,8 @@ class TestMadeByHand:
     def test_mistakes(self, course, path, content, message):
         write_files(course.directory, {path: content})
         with pytest.raises(CourseError, match=message):
-            course.reopen().get_pages()
+            again = course.reopen()
+            again.get_pages(), again.get_discussion_topics(only_announcements=True)
 
     def test_what_is_not_known_is_kept(self, course):
         write_files(course.directory, {"pages/a.html": "---\nid: 5\ntitle: a\nowner: me\n---\nx"})
@@ -134,6 +183,35 @@ class TestMadeByHand:
         file, = course.reopen().get_files()
         assert (str(file), file.folder) == ("b.txt", "course files/a")
         assert [str(folder) for folder in course.reopen().get_folders()] == ["course files", "course files/a"]
+
+
+def test_the_assignment_of_a_discussion_follows_it(course):
+    topic = course.create_discussion_topic(title="a", message="", assignment={"points_possible": 5})
+    topic.update(title="b", published=False)
+    assignment = course.reopen().get_assignment(topic.assignment_id)
+    assert (assignment.name, assignment.published, assignment.points_possible) == ("b", False, 5)
+
+
+def test_names_that_only_differ_in_case(course, tmp_path):
+    """on some computers that is the same file, and GitHub has to find it"""
+    for name in "A.txt", "a.txt":
+        (tmp_path / "x").write_text(name)
+        id = course.upload(str(tmp_path / "x"), "", name)[1]["id"]
+    again = course.reopen()
+    assert sorted(file.path for file in again.get_files()) == sorted(os.listdir(os.path.join(course.directory, "files")))
+    with open(again.get_file(id).local) as fd:
+        assert fd.read() == "a.txt"
+
+
+def test_settings_that_are_not_known(course, capsys):
+    page = course.create_page({"colour": "red", "title": "a"})
+    assert page.title == "a" and "does not have colour" in capsys.readouterr().err
+
+
+def test_the_date_of_an_announcement(course):
+    topic = course.create_discussion_topic(title="a", message="", is_announcement=True, delayed_post_at="2026-02-01")
+    topic.update(delayed_post_at="2026-03-01")
+    assert topic.posted_at == topic.delayed_post_at == "2026-03-01T08:00:00Z"
 
 
 class TestPages:
@@ -156,7 +234,8 @@ class TestPages:
         assert page.publish_at is None and page.published is False
 
 
-@pytest.mark.parametrize("folder, name", [("..", "x"), ("a/../..", "x"), ("", ".."), (".git", "x"), ("", "a/../../x")])
+@pytest.mark.parametrize("folder, name", [("..", "x"), ("a/../..", "x"), ("", ".."), (".git", "x"), ("", "a/../../x"),
+                                          ("", "..\\..\\x"), ("", ".git\\config"), ("a\\..\\..", "x")])
 def test_files_stay_in_the_course(course, tmp_path, folder, name):
     (tmp_path / "x").write_text("x")
     with pytest.raises(CourseError):

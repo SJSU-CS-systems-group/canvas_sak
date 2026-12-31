@@ -60,13 +60,23 @@ these stay in the private repo:
 
 - what is not published, and pages with a `publish_at` that hasn't come yet
 - the description of an assignment before its `available` date. its name, points, and dates are shown
-- what is only in modules that are locked or not published
+- what is only in modules that are locked or not published. the names of a locked module and of what is in
+  it are shown, and when it is available
 
 github updates the web site when one of those dates comes. that is often a few minutes late, and can
 take two hours or more if github is busy, so don't rely on it for something that has to appear on the
 minute, such as an exam.
 
+if you add a date by editing a file on github, instead of with `uncanvas-sak`, it can take a day. the next
+command that changes the course sets the time.
+
 if you unpublish something that was on the web site, somebody can still have a copy.
+
+keep the repo private. `uncanvas-sak` doesn't work on a public one, because everybody could see what is
+not published.
+
+when the course is over, archive the repo on github. the web site stays, but it is not built every day
+anymore, which uses about 30 minutes a month of what your organization has for github actions.
 
 ## what is different from canvas
 

@@ -36,6 +36,7 @@ th, td { padding: .5rem .75rem; text-align: left; vertical-align: top; border-bo
 .indent-4 { margin-left: 6rem; } .indent-5 { margin-left: 7.5rem; }
 .unavailable { color: var(--soft); }
 .locked { color: var(--note); }
+td .locked { display: block; }
 .facts { display: flex; flex-wrap: wrap; gap: .5rem 2.5rem; margin: 1rem 0 1.5rem; padding: 1rem 1.25rem; background: var(--panel); border-radius: .5rem; }
 .facts:empty { display: none; }
 .facts dt { color: var(--soft); font-size: .875rem; }

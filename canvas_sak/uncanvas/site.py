@@ -12,7 +12,8 @@ from urllib.parse import quote, unquote, urljoin, urlparse
 
 from bs4 import BeautifulSoup, Comment
 
-from canvas_sak.uncanvas.course import TABS, CourseError, parse_utc
+from canvas_sak.commands.upload_canvas_course import is_plain_assignment
+from canvas_sak.uncanvas.course import TABS, AssignmentGroup, CourseError, parse_utc
 from canvas_sak.xml_util import format_points
 
 STYLE = os.path.join(os.path.dirname(__file__), "site.css")
@@ -50,8 +51,8 @@ class Site:
         for module in course.get_modules():
             for item in module.items:
                 target = item.target()
-                if target:
-                    self.in_modules.setdefault(target.id, []).append(module)
+                if target and item.published:
+                    self.in_modules.setdefault((type(target), target.id), []).append(module)
 
     # what the students can see
 
@@ -65,13 +66,13 @@ class Site:
         """Whether the students can see that it is there"""
         kind = type(thing).__name__
         if kind == "File":
-            return thing.size > 1  # otherwise it is a placeholder that upload-course-content made
+            return not thing.is_stub()
         if kind == "Page":
             return self.is_past(thing.publish_at) if thing.publish_at else thing.published
         if kind == "Announcement":
             return thing.published and self.is_past(thing.delayed_post_at)
         # quizzes and discussions are not on the site yet
-        return kind == "Assignment" and thing.published
+        return kind == "Assignment" and thing.published and is_plain_assignment(thing)
 
     def opens(self, assignment):
         """Return the date when the first section can see it, or None. everybody can see what is on the site"""
@@ -80,10 +81,34 @@ class Site:
 
     def is_available(self, thing):
         """Whether the students can see what is in it"""
-        modules = self.in_modules.get(thing.id)
+        modules = self.in_modules.get((type(thing), thing.id))
         if not self.is_listed(thing) or modules and not any(self.is_open(module) for module in modules):
             return False
         return type(thing).__name__ != "Assignment" or self.is_past(self.opens(thing))
+
+    def availability(self, thing, module=None):
+        """Return what the students are told if they can't see what is in it yet. a module that it is in has its
+        own date, which isn't repeated"""
+        if self.is_available(thing):
+            return ""
+        dates = []
+        if type(thing).__name__ == "Assignment" and self.opens(thing):
+            dates.append(self.opens(thing))
+        modules = self.in_modules.get((type(thing), thing.id))
+        if modules:
+            opening = [m.unlock_at for m in modules if m.published]
+            if not opening:
+                return self.note("not available yet")  # nobody knows when the module will be published
+            if all(opening):
+                dates.append(min(opening))
+        date = max(dates, default=None)
+        if module and date == module.unlock_at:
+            return ""
+        return self.note(f"available {self.date(date)}" if date else "not available yet")
+
+    @staticmethod
+    def note(html):
+        return f'<small class="locked">{html}</small>'
 
     # links
 
@@ -233,7 +258,7 @@ class Site:
             rubric = next((r for r in course.get_rubrics() if r.id == assignment.rubric_id), None)
             content += self.rubric(rubric) if rubric else ""
         else:
-            content += '<p class="locked">the description is not available yet</p>'
+            content += f"<p>the description is {self.availability(assignment)}</p>"
         self.add(assignment.path, assignment.name, content, "assignments")
 
     def rubric(self, rubric):
@@ -254,23 +279,21 @@ class Site:
         for module in self.course.get_modules():
             if not module.published:
                 continue
-            closed = "" if self.is_open(module) else f'<p class="locked">available {self.date(module.unlock_at)}</p>'
-            items = "".join(self.module_item(item, source, bool(closed)) for item in module.items)
+            closed = "" if self.is_open(module) else f'<p>{self.note(f"available {self.date(module.unlock_at)}")}</p>'
+            items = "".join(self.module_item(item, source, module, bool(closed)) for item in module.items)
             html += (f'<section class="module" id="module-{module.id}"><h2>{escape(module.name)}</h2>{closed}'
                      f'{f"<ul>{items}</ul>" if items else ""}</section>\n')
         return html or "<p>there are no modules yet</p>"
 
-    def module_item(self, item, source, closed):
+    def module_item(self, item, source, module, closed):
+        if not item.published:
+            return ""
         target = item.target()
-        note, link = "", None
+        note, available, link = "", "", None
         if item.type == "SubHeader":
-            if not item.published:
-                return ""
             text = f"<h3>{escape(item.title)}</h3>"
         else:
             if item.type.startswith("External"):
-                if not item.published:
-                    return ""
                 url = getattr(item, "external_url", None) or ""
                 if not closed and urlparse(url).scheme in ("http", "https"):
                     new_tab = ' target="_blank" rel="noopener"' if item.new_tab else ""
@@ -283,19 +306,25 @@ class Site:
                 if item.type == "Assignment":
                     note = " · ".join(html if name == "Points" else f"{name.lower()} {html}" for name, html in
                                       self.facts(target) if name in ("Points", "Due"))
+                available = self.availability(target, module)
             text = link or f'<span class="unavailable" title="not available yet">{escape(item.title)}</span>'
         kind = {"SubHeader": "", "ExternalUrl": "link", "ExternalTool": "link"}.get(item.type, item.type.lower())
         return (f'<li class="indent-{min(item.indent, 5)}">{f"<small class=kind>{kind}</small>" if kind else ""}{text}'
-                f'{f"<small>{note}</small>" if note else ""}</li>')
+                f'{f"<small>{note}</small>" if note else ""}{available}</li>')
 
     def assignments(self):
         html = ""
         listed = [a for a in self.course.get_assignments() if self.is_listed(a)]
-        for group in self.course.get_assignment_groups():
+        groups = list(self.course.get_assignment_groups())
+        ids = {group.id for group in groups}
+        # somebody who makes an assignment by hand can forget the group
+        groups.append(AssignmentGroup(self.course, None, name="Other assignments" if groups else "Assignments"))
+        for group in groups:
             rows = "".join(
-                f"<tr><td>{self.link(a.path, a.name, 'assignments.html')}</td><td>{dict(self.facts(a)).get('Due', '')}</td>"
+                f"<tr><td>{self.link(a.path, a.name, 'assignments.html')}{self.availability(a)}</td><td>{dict(self.facts(a)).get('Due', '')}</td>"
                 f"<td>{dict(self.facts(a)).get('Points', '')}</td></tr>"
-                for a in sorted(listed, key=lambda a: (a.due_at or "9", a.id)) if a.assignment_group_id == group.id)
+                for a in sorted(listed, key=lambda a: (a.due_at or "9", a.id))
+                if (a.assignment_group_id if a.assignment_group_id in ids else None) == group.id)
             weight = f" <small>{format_points(group.group_weight)}% of the grade</small>" if group.group_weight else ""
             if rows:
                 html += (f"<h2>{escape(group.name)}{weight}</h2>"
@@ -384,9 +413,10 @@ def build_site(course, out, now):
     Returns what the instructor should know"""
     if os.path.lexists(out) and not os.path.exists(os.path.join(out, MARKER)) and (not os.path.isdir(out) or os.listdir(out)):
         raise CourseError(f"{out} is not a site. it would be overwritten")
+    out = os.path.realpath(out)
     site = Site(course, now)
     site.build()
-    parent = os.path.dirname(os.path.abspath(out))
+    parent = os.path.dirname(out)
     os.makedirs(parent, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=parent) as tmp:
         new = os.path.join(tmp, "site")
@@ -401,7 +431,11 @@ def build_site(course, out, now):
         shutil.copyfile(STYLE, os.path.join(new, "style.css"))
         with open(os.path.join(new, MARKER), "w"):
             pass
-        if os.path.exists(out):
-            shutil.rmtree(out)
-        os.rename(new, out)
+        # the directory itself stays, because it can be the current one
+        os.makedirs(out, exist_ok=True)
+        for name in os.listdir(out):
+            path = os.path.join(out, name)
+            shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path)
+        for name in os.listdir(new):
+            os.rename(os.path.join(new, name), os.path.join(out, name))
     return site.messages

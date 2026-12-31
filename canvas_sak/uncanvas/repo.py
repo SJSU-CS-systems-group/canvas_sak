@@ -14,7 +14,7 @@ import subprocess
 import click
 
 from canvas_sak.core import info, warn
-from canvas_sak.uncanvas.course import Course, CourseError, parse_utc, read_yaml, write_file
+from canvas_sak.uncanvas.course import Course, CourseError, parse_utc, read_file, read_yaml, write_file
 from canvas_sak.uncanvas.site import dates_that_show_something
 
 try:
@@ -75,7 +75,7 @@ def call(method, path, body=None):
         raise GitHubError(f"could not reach GitHub: {e}")
 
 
-FIELDS = """{ databaseId nameWithOwner url viewerPermission defaultBranchRef { name }
+FIELDS = """{ databaseId nameWithOwner isPrivate url viewerPermission defaultBranchRef { name }
               object(expression: "HEAD:course.yml") { ... on Blob { text } } }"""
 SEARCH = """query($q: String!, $after: String) { search(type: REPOSITORY, query: $q, first: 100, after: $after) {
             pageInfo { hasNextPage endCursor } nodes { ... on Repository %s } } }""" % FIELDS
@@ -126,9 +126,12 @@ def checkouts():
 def find_courses():
     courses = []
     for repo in find_repos():
+        if not repo["isPrivate"]:
+            warn(f"{repo['nameWithOwner']} is public, so everybody can see what is not published. make it private to use it")
+            continue
         checkout = Checkout(repo["databaseId"], repo["nameWithOwner"], repo["url"] + ".git", repo["defaultBranchRef"]["name"])
         try:
-            courses.append(Course(settings=read_yaml(repo["object"]["text"], "course.yml"), opened=checkout.open))
+            courses.append(Course(settings=read_yaml(repo["object"].get("text") or "", "course.yml"), opened=checkout.open))
             courses[-1].checkout = checkout
         except CourseError as e:
             warn(f"skipping {repo['nameWithOwner']}: {e.message}")
@@ -161,7 +164,6 @@ _locks = []
 def lock(directory):
     """Keep other uncanvas-saks away from a checkout until this one ends"""
     if fcntl:
-        os.makedirs(os.path.dirname(directory), exist_ok=True)
         _locks.append(open(directory + ".lock", "w"))
         try:
             fcntl.flock(_locks[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -187,6 +189,7 @@ class Checkout:
     def open(self):
         """Make it the same as on GitHub, and return the directory"""
         if not self.is_open:
+            os.makedirs(COURSES, exist_ok=True)
             lock(self.directory)
             if not self.update():
                 shutil.rmtree(self.directory, ignore_errors=True)
@@ -204,7 +207,12 @@ class Checkout:
             git(self.directory, "rev-parse", "HEAD")
         except CourseError:
             return False
-        git(self.directory, "fetch", "--depth", "1", "--", self.url, self.branch)
+        try:
+            git(self.directory, "fetch", "--depth", "1", "--", self.url, self.branch)
+        except CourseError as e:
+            if "couldn't find remote ref" in e.message:  # there was a first commit, but it was not pushed
+                return False
+            raise
         git(self.directory, "reset", "--hard", "FETCH_HEAD")
         git(self.directory, "clean", "-ffdx")
         return True
@@ -216,9 +224,16 @@ class Checkout:
         """Push what was changed. returns whether there was something"""
         if not self.is_changed():
             return False
-        if course.settings.get("install"):
-            workflow = site_workflow(course, self.branch)
-            write_file(os.path.join(self.directory, WORKFLOW), workflow)
+        workflow = os.path.join(self.directory, WORKFLOW)
+        if os.path.exists(workflow):
+            # what it installs is not a setting of the course, because not everybody who can change those can change
+            # what GitHub runs
+            installs = re.search(r"^ +PACKAGE: (\".*\")$", read_file(workflow), re.MULTILINE)
+            if installs:
+                write_file(workflow, site_workflow(course, self.branch, json.loads(installs[1])))
+            else:
+                warn(f"{WORKFLOW} is not the one that uncanvas-sak made, so it is left as it is. what has a date can "
+                     "appear late")
         self.push(message)
         return True
 
@@ -246,6 +261,8 @@ class Checkout:
 # GitHub can start late, or not at all, mostly at the start of an hour. so it is tried more than once
 DELAYS = [datetime.timedelta(minutes=minutes) for minutes in (1, 21, 121)]
 MAX_SCHEDULES = 40
+# for dates that somebody adds on GitHub: the schedule only changes when uncanvas-sak saves something
+DAILY = "37 4 * * *"
 
 
 def schedules(course):
@@ -261,20 +278,22 @@ def schedules(course):
         for (month, _, _), numbers in runs.items():
             days.setdefault(month, set()).update(numbers)
         runs = {(month, "*", minute): numbers for month, numbers in days.items() for minute in (13, 43)}
-    return [f"{minute} {hour} {','.join(map(str, sorted(days)))} {month} *"
-            for (month, hour, minute), days in sorted(runs.items(), key=str)]
+    return [DAILY] + [f"{minute} {hour} {','.join(map(str, sorted(days)))} {month} *"
+                      for (month, hour, minute), days in sorted(runs.items(), key=str)]
 
 
-def site_workflow(course, branch):
+def site_workflow(course, branch, install):
+    """install is what pip installs to build the site"""
     crons = "".join(f"    - cron: {json.dumps(cron)}\n      timezone: {json.dumps(course.time_zone)}\n" for cron in schedules(course))
-    schedule = f"  # when something appears on the site\n  schedule:\n{crons}" if crons else ""
     return f"""# made by uncanvas-sak, which also changes it
 name: site
 on:
   push:
     branches: [{json.dumps(branch)}]
   workflow_dispatch:
-{schedule}
+  # every day, and when something appears on the site
+  schedule:
+{crons}
 permissions:
   contents: read
   pages: write
@@ -299,7 +318,7 @@ jobs:
           python-version: "3.13"
       - run: pip install "$PACKAGE"
         env:
-          PACKAGE: {json.dumps(course.settings.get("install") or "canvas-sak[site]")}
+          PACKAGE: {json.dumps(install)}
       - run: uncanvas-sak build-site . _site
       - uses: actions/upload-pages-artifact@v5
         with:
@@ -324,7 +343,8 @@ class Client:
         start, end = datetime.datetime.fromisoformat(start_date), datetime.datetime.fromisoformat(end_date)
         return [topic for course in self.get_courses() if f"course_{course.id}" in context_codes
                 for topic in reversed(course.get_discussion_topics(only_announcements=True))
-                if topic.posted_at and start <= parse_utc(topic.posted_at) <= end]
+                # one that was made by hand has no date
+                if not topic.posted_at or start <= parse_utc(topic.posted_at) <= end]
 
     def changed(self):
         return [course for course in self._courses or [] if course.checkout.is_changed()]
@@ -332,4 +352,5 @@ class Client:
     def save(self, message):
         for course in self.changed():
             course.checkout.save(course, message)
-            info(f"saved. {course.site} shows it in a few minutes")
+            info(f"saved. {course.site} shows it in a few minutes" if course.settings.get("site") else
+                 "saved, but there is no web site yet. run create-course again to finish it")

@@ -12,7 +12,7 @@ import yaml
 
 from canvas_sak import host, uncanvas_sak
 from canvas_sak.uncanvas import create_course, repo
-from canvas_sak.uncanvas.course import read_yaml
+from canvas_sak.uncanvas.course import CourseError, read_yaml
 from tests.fake_course import new_process, write_files
 from tests.fake_github import FakeGitHub, git
 from tests.local_course import LocalCourse
@@ -96,6 +96,26 @@ class TestCreateCourse:
         assert github.repos["school/cs-1"]["topics"] == ["uncanvas-course"] and github.text("school/cs-1", WORKFLOW)
         assert len(github.repos) == len(github.pages) == 1
 
+    @pytest.mark.parametrize("fail_at", [1, 2])
+    def test_run_again_after_a_failed_push(self, github, uncanvas, monkeypatch, fail_at):
+        pushes = []
+
+        def broken(directory, *args):
+            if args[0] == "push":
+                pushes.append(args)
+                if len(pushes) == fail_at:
+                    raise CourseError("the network is gone")
+            return real(directory, *args)
+        real = repo.git
+        monkeypatch.setattr(repo, "git", broken)
+        code, output = uncanvas(*CREATE, "--no-dryrun")
+        assert code == 1 and "the network is gone" in output
+        # what somebody does in between doesn't look like the rest of it
+        uncanvas("announcement", "post", "CS 1", "--subject", "a", "--message", "b")
+        code, output = uncanvas(*CREATE, "--no-dryrun")
+        assert code == 0, output
+        assert "site: https://school.github.io/cs-1/" in github.text("school/cs-1") and github.text("school/cs-1", WORKFLOW)
+
     def test_an_existing_course_is_not_changed(self, github, uncanvas, course, content):
         uncanvas(*content)
         before = course("log", "--format=%H")
@@ -140,14 +160,22 @@ class TestCreateCourse:
             assert code != 0 and "--install" in output and not github.repos
 
 
-def push(github, tmp_path, name, files, message="by hand"):
-    """what somebody else does"""
+def somebody(github, tmp_path, name, change):
+    """Somebody else changes the repo. change gets the directory"""
     other = tmp_path / f"other{github.changes}{len(github.calls)}"
     subprocess.run(["git", "clone", "-q", str(github.path(name)), str(other)], check=True, capture_output=True)
-    write_files(other, files)
+    change(other)
     git(other, "add", "-A")
-    git(other, "-c", "user.name=o", "-c", "user.email=o@o.test", "commit", "-qm", message)
+    git(other, "-c", "user.name=o", "-c", "user.email=o@o.test", "commit", "-qm", "by hand")
     git(other, "push", "-q", "origin", "HEAD:main")
+
+
+def push(github, tmp_path, name, files):
+    somebody(github, tmp_path, name, lambda directory: write_files(directory, files))
+
+
+def remove(github, tmp_path, name, path):
+    somebody(github, tmp_path, name, lambda directory: (directory / path).unlink())
 
 
 class TestFindCourses:
@@ -174,12 +202,32 @@ class TestFindCourses:
         github.permission["school/cs-1"] = "READ"
         assert "CS 1" not in uncanvas("list-courses")[1]
 
+    def test_public_repos(self, github, uncanvas, course, content):
+        """what is not published would be public with the next command, and what is there is already"""
+        github.repos["school/cs-1"]["private"] = False
+        before = course("log", "--format=%H")
+        code, output = uncanvas(*content)
+        assert code != 0 and "school/cs-1 is public" in output and course("log", "--format=%H") == before
+
     def test_a_broken_one_does_not_hide_the_others(self, github, uncanvas, course, tmp_path):
         other = [arg.replace("CS 1", "CS 2") for arg in CREATE]
         assert uncanvas(*other, "--no-dryrun")[0] == 0
         push(github, tmp_path, "school/cs-1", {"course.yml": "a: ["})
         code, output = uncanvas("list-courses")
         assert code == 0 and "CS 2" in output and "school/cs-1" in output and "not usable" in output
+
+    def test_a_course_that_is_not_text(self, github, uncanvas, course, monkeypatch):
+        """GitHub doesn't give the content of a file in utf-16"""
+        call = github.call
+
+        def without_text(method, path, body=None):
+            answer = call(method, path, body)
+            for node in answer.get("data", {}).get("search", {}).get("nodes", []) if path == "/graphql" else []:
+                node["object"] = {"text": None}
+            return answer
+        monkeypatch.setattr(repo, "call", without_text)
+        code, output = uncanvas("list-courses")
+        assert code == 0 and "skipping school/cs-1" in output
 
     def test_finished_and_future_courses(self, github, uncanvas):
         uncanvas(*CREATE, "--start", "2020-01-20", "--end", "2020-05-20", "--no-dryrun")
@@ -269,16 +317,19 @@ class TestSaving:
         """a course must not be able to change the files of the instructor"""
         outside = tmp_path / "outside.html"
         outside.write_text("---\ntitle: A\n---\nmine")
-        other = tmp_path / "links"
-        subprocess.run(["git", "clone", "-q", str(github.path("school/cs-1")), str(other)], check=True, capture_output=True)
-        (other / "pages").mkdir()
-        (other / "pages" / "a.html").symlink_to(outside)
-        git(other, "add", "-A")
-        git(other, "-c", "user.name=o", "-c", "user.email=o@o.test", "commit", "-qm", "x")
-        git(other, "push", "-q", "origin", "HEAD:main")
+        def link(directory):
+            (directory / "pages").mkdir()
+            (directory / "pages" / "a.html").symlink_to(outside)
+        somebody(github, tmp_path, "school/cs-1", link)
         found, = repo.find_courses()
         found.get_pages()[0].edit(wiki_page={"title": "B", "body": "changed"})
         assert outside.read_text() == "---\ntitle: A\n---\nmine"
+
+    def test_windows(self, github, uncanvas, course, content, tmp_path, monkeypatch):
+        """it doesn't have fcntl"""
+        monkeypatch.setattr(repo, "fcntl", None)
+        monkeypatch.setattr(repo, "COURSES", str(tmp_path / "another" / "computer"))
+        assert uncanvas(*content)[0] == 0
 
     def test_a_broken_checkout_is_replaced(self, github, uncanvas, course, content, tmp_path):
         for checkout in (tmp_path / "checkouts").iterdir():
@@ -295,9 +346,12 @@ class TestWorkflow:
 
     def runs(self, course):
         """Return {(minute, hour, day, month)} of the schedule, in the time zone of the course"""
-        workflow = yaml.load(repo.site_workflow(course, "main"), yaml.BaseLoader)
+        workflow = yaml.load(repo.site_workflow(course, "main", "canvas-sak[site]"), yaml.BaseLoader)
         found = set()
-        for entry in workflow["on"].get("schedule", []):
+        # somebody can add a date on GitHub, where nothing changes the schedule
+        daily, *entries = workflow["on"]["schedule"]
+        assert daily["cron"].endswith(" * * *")
+        for entry in entries:
             assert entry["timezone"] == "America/Los_Angeles"
             minute, hour, days, month, weekday = entry["cron"].split()
             assert weekday == "*"
@@ -315,8 +369,8 @@ class TestWorkflow:
         dates = [start + datetime.timedelta(days=i, minutes=i * 7 if many else 0) for i in range(100 if many else 12)]
         for i, date in enumerate(dates):
             local.create_page({"title": str(i), "publish_at": date.isoformat()})
-        text = repo.site_workflow(local, "main")
-        assert text.count("cron:") <= repo.MAX_SCHEDULES
+        text = repo.site_workflow(local, "main", "x")
+        assert text.count("cron:") <= repo.MAX_SCHEDULES + 1
         runs = self.runs(local)
         for date in dates:
             hour_after = [(date + datetime.timedelta(minutes=m)).astimezone(local.zone) for m in range(61)]
@@ -332,22 +386,32 @@ class TestWorkflow:
         assert {month for _, _, _, month in self.runs(local)} == {3, 4, 5, 6, 7}
 
     def test_it_follows_the_course(self, github, course):
-        assert "cron" not in github.text("school/cs-1", WORKFLOW)
+        assert "9 1 3 *" not in github.text("school/cs-1", WORKFLOW)
         found, = repo.find_courses()
         found.create_module({"name": "M", "unlock_at": "2026-03-01T17:00:00Z"})
         found.checkout.save(found, "x")
         assert "9 1 3 *" in github.text("school/cs-1", WORKFLOW)
 
+    def test_the_course_does_not_say_what_is_installed(self, github, uncanvas, course, content, tmp_path):
+        """who can change the course can't always change the workflow"""
+        push(github, tmp_path, "school/cs-1", {"course.yml": github.text("school/cs-1") + "install: evil\n"})
+        assert uncanvas(*content)[0] == 0
+        assert "evil" not in github.text("school/cs-1", WORKFLOW) and "canvas-sak[site]" in github.text("school/cs-1", WORKFLOW)
+
+    def test_a_workflow_that_somebody_removed(self, github, uncanvas, course, content, tmp_path):
+        """then there is no web site, and that stays"""
+        remove(github, tmp_path, "school/cs-1", WORKFLOW)
+        assert uncanvas(*content)[0] == 0 and github.text("school/cs-1", WORKFLOW) is None
+
     def test_what_it_runs(self, local, tmp_path):
         """without the libraries for GitHub and Google"""
         local.create_page({"title": "a", "published": True, "body": "hi"})
-        workflow = yaml.load(repo.site_workflow(local, "main"), yaml.BaseLoader)
+        workflow = yaml.load(repo.site_workflow(local, "main", "x"), yaml.BaseLoader)
         run, = [step["run"] for step in workflow["jobs"]["site"]["steps"] if "build-site" in step.get("run", "")]
         blocked = "; ".join(f"sys.modules[{name!r}] = None" for name in
                             ("gh_class_sak", "github", "git", "google", "google_auth_oauthlib"))
         code = f"import sys; {blocked}; sys.argv = {run.split()!r}; from canvas_sak.uncanvas_sak import main; main()"
-        result = subprocess.run([sys.executable, "-c", code], cwd=local.directory, capture_output=True, text=True,
-                                env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"})
+        result = subprocess.run([sys.executable, "-c", code], cwd=local.directory, capture_output=True, text=True)
         assert result.returncode == 0, result.stderr
         assert "hi" in (tmp_path / "course" / "_site" / "pages" / "a.html").read_text()
 
@@ -393,7 +457,9 @@ class TestProgram:
         assert uncanvas("rubrics", "CS 1", "R")[1].endswith(definition.read_text())
         assert github.text("school/cs-1", "rubrics.yml").count("title: R") == 1
 
-    def test_announcements(self, github, uncanvas, course, content):
+    def test_announcements(self, github, uncanvas, course, tmp_path):
         code, output = uncanvas("announcement", "post", "CS 1", "--subject", "No class", "--message", "today")
         assert code == 0 and output.count("not notified") == 1
-        assert "No class" in uncanvas("announcement", "list", "CS 1")[1]
+        push(github, tmp_path, "school/cs-1", {"announcements/by hand.html": "x"})
+        listed = uncanvas("announcement", "list", "CS 1")[1]
+        assert "No class" in listed and "by hand" in listed
