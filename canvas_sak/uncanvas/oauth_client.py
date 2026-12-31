@@ -175,7 +175,8 @@ def use_client(path):
     kept = os.path.join(os.path.dirname(google.config_ini), "uncanvas_sak_client.json")
     project = project_of(path) or "unknown"
     date = time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(path)))
-    in_place = os.path.realpath(path) == os.path.realpath(kept)
+    # the same file can have another name, such as with other cases on a mac
+    in_place = os.path.exists(kept) and os.path.samefile(path, kept)
     move = "" if in_place else f"move it to {kept}, " + ("replace the file that is there, " if os.path.exists(kept) else "")
     if not click.confirm(f"found {path}, from {date}, for the project {project}.\n"
                          f"{move}and set it as the client in {google.config_ini}?", default=True):

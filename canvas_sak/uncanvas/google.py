@@ -3,6 +3,7 @@
 import json
 import os
 import time
+import webbrowser
 from configparser import ConfigParser
 from types import SimpleNamespace
 from urllib.parse import quote
@@ -91,6 +92,14 @@ def session_of(login):
     return google.AuthorizedSession(google.Credentials.from_authorized_user_info(login))
 
 
+def has_browser():
+    try:
+        webbrowser.get()
+        return True
+    except webbrowser.Error:
+        return False
+
+
 def login(client, services):
     """Ask the user to log in with the browser, and return the session. client is what Google calls a client secret"""
     flows = libraries().InstalledAppFlow
@@ -98,10 +107,14 @@ def login(client, services):
     os.environ.setdefault("OAUTHLIB_RELAX_TOKEN_SCOPE", "1")
     # the file has the addresses too, but with others somebody else would get the login
     config = {"client_id": client["client_id"], "client_secret": client["client_secret"], "auth_uri": AUTH, "token_uri": TOKEN}
+    can_open = has_browser()
+    if not can_open:
+        info("there is no browser here, so open the address below yourself. if you do that on another computer, the last page "
+             "doesn't load. then copy its address, and in another terminal on this computer run: curl 'THE ADDRESS'")
     try:
         flow = flows.from_client_config({"installed": config}, [s for name in services for s in SCOPES[name]])
         # without consent Google only gives a refresh token to the first login, and it is needed after an hour
-        credentials = flow.run_local_server(port=0, timeout_seconds=300, prompt="consent")
+        credentials = flow.run_local_server(port=0, timeout_seconds=300, prompt="consent", open_browser=can_open)
     except KeyboardInterrupt:
         # when something is blocked Google says so in the browser, and there is no answer to wait for
         raise GoogleError("stopped")
@@ -144,9 +157,11 @@ class Google:
         self.session = session
         self.patience = 0  # how many seconds are left to wait for APIs that were just turned on
         self._email = None
+        self.is_changing = False  # whether the last request was one that changes something
 
     def request(self, method, url, body, params):
         """Return the response, and whether the API is not turned on"""
+        self.is_changing = method != "GET"
         try:
             response = self.session.request(method, url, json=body, params=params, timeout=60)
         except Exception as e:  # the network, or a login that has expired
@@ -271,9 +286,15 @@ class Google:
             except GoogleError:
                 return None
 
-        operation = self.call("POST", f"{IDENTITY}/groups", {
-            "parent": customer, "groupKey": {"id": address}, "displayName": name, "labels": {GROUP_LABEL: ""}},
-            initialGroupConfig="WITH_INITIAL_OWNER")
+        try:
+            operation = self.call("POST", f"{IDENTITY}/groups", {
+                "parent": customer, "groupKey": {"id": address}, "displayName": name, "labels": {GROUP_LABEL: ""}},
+                initialGroupConfig="WITH_INITIAL_OWNER")
+        except GoogleError as e:
+            if e.status == 403 and not e.disabled and not google_config().get("customer"):
+                e.args = (f"{e}. your school might not allow it. if a part of it has an id of its own, "
+                          "add customer=C... to [GOOGLE]",)
+            raise
         return self.finish(operation, f"making the group {address}", is_there).get("name")
 
     def delete_group(self, address, name=None):

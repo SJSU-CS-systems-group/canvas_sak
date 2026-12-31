@@ -178,7 +178,8 @@ def run_tests(client, services, tests=TESTS, last=False):
                 if not interrupted:
                     output(f"{test.name}: does not work: {e}")
                     warn(f"    without it {test.advice}")
-                if (interrupted or e.uncertain) and len(cleanup) == registered and test.makes_something:
+                uncertain = client.is_changing if interrupted else e.uncertain
+                if uncertain and len(cleanup) == registered and test.makes_something:
                     error(f"Google might have made the test {test.name} anyway. look for {name}, and delete it")
                 if interrupted:
                     raise
