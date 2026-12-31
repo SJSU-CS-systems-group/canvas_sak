@@ -43,10 +43,6 @@ def make_course(assignments=(), topics=()):
     return course
 
 
-def existing(records, name="Lab: 1/2"):
-    core.process_resource_record(core.ResourceRecord(5, "u", "Assignment", name, False))
-
-
 def write(tmp_path, name, text):
     path = tmp_path / name
     path.parent.mkdir(exist_ok=True, parents=True)
@@ -79,16 +75,15 @@ class TestUploadAssignments:
         course.create_assignment.assert_not_called()
         assert "would create Lab: 1/2 from lab.md" in capsys.readouterr().err
 
-    def test_existing_needs_force(self, records):
-        existing(records)
-        course = make_course()
+    def test_existing_needs_force(self):
+        lab = make_assignment(edit=MagicMock())
+        course = make_course([lab])
         self.upload(course)
-        course.get_assignment.assert_not_called()
         self.upload(course, force=True, dryrun=True)
-        course.get_assignment.assert_not_called()
+        lab.edit.assert_not_called()
         self.upload(course, force=True)
-        course.get_assignment.assert_called_once_with(5)
-        edited = course.get_assignment.return_value.edit.call_args.kwargs["assignment"]
+        lab.edit.assert_called_once()
+        edited = lab.edit.call_args.kwargs["assignment"]
         assert edited["points_possible"] == 20.0
         # it could be a letter grade, which the headers don't say
         assert "grading_type" not in edited
@@ -99,7 +94,7 @@ class TestUploadAssignments:
         course = make_course()
         self.upload(course)
         course.create_assignment.assert_not_called()
-        assert "assignment group not found for Lab: 1/2: Nope" in capsys.readouterr().err
+        assert "failed to upload Lab: 1/2 from lab.md: assignment group not found: Nope" in capsys.readouterr().err
 
     def test_other_files(self, tmp_path, capsys):
         write(tmp_path, "assignments/lab-tests.zip", "zip")
@@ -165,6 +160,7 @@ class TestDownloadAssignments:
         assert not list(tmp_path.iterdir())
         download_assignments(course, target, dryrun=False)
         assert [p.name for p in (tmp_path / "assignments").iterdir()] == ["Lab;_1-2.md"]
+        course = make_course()
         upload_assignments(course, target, dryrun=False, force=False)
         uploaded = course.create_assignment.call_args.args[0]
         assert uploaded["name"] == "Lab: 1/2" and uploaded["points_possible"] == 20.0
@@ -204,11 +200,11 @@ class TestDownloadAssignments:
 
     def test_title_is_not_changed(self, tmp_path, records):
         """uploading finds the assignment by its title"""
-        existing(records, "Lab  1")
-        course = make_course([make_assignment(name="Lab  1")])
+        course = make_course([make_assignment(name="Lab  1", edit=MagicMock())])
         download_assignments(course, str(tmp_path / "a"), dryrun=False)
         upload_assignments(course, str(tmp_path / "a"), dryrun=False, force=True)
         course.create_assignment.assert_not_called()
+        course.get_assignments()[0].edit.assert_called_once()
 
 
 class TestAnnouncements:
@@ -251,7 +247,6 @@ class TestAnnouncements:
         assert (tmp_path / "announcements" / "Hi.md").read_text() == "title: Hi\n\nhello\n"
         assert "publish_at: 2026-08-24-" in (tmp_path / "announcements" / "Later.md").read_text()
 
-
     def test_same_title(self, tmp_path, capsys):
         """every reminder is called Reminder"""
         first, second = self.topic(id=1, message="<p>one</p>"), self.topic(id=2, message="<p>two</p>")
@@ -261,7 +256,7 @@ class TestAnnouncements:
         assert {p.name: p.read_text().split()[-1] for p in source.iterdir()} == {"Hi.md": "one", "Hi-2.md": "two"}
         upload_announcements(course, str(source), dryrun=False, force=True)
         assert not first.update.called and not second.update.called
-        assert "the course has 2 announcements with that title" in capsys.readouterr().err
+        assert "can't match Hi-2.md, Hi.md" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("args, posted", [

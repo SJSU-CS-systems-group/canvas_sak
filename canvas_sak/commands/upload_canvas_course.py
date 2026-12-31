@@ -1,3 +1,4 @@
+import html
 import posixpath
 from string import Template
 
@@ -47,15 +48,18 @@ def create_file(course, name, content=b' '):
         success, response = course.upload(tmp_path, parent_folder_path=parent, name=file)
     finally:
         os.unlink(tmp_path)
+    return record_upload(response, name, not content)
+
+
+def record_upload(response, name, stub=False):
+    """Remember a file that course.upload() made. name includes the folders. returns its FileStub"""
     # response can be a dict or a File object depending on canvasapi version
     if isinstance(response, dict):
-        file_id = response['id']
-        file_url = response['url']
+        file = FileStub(response["id"], response["url"])
     else:
-        file_id = response.id
-        file_url = response.url
-    process_resource_record(ResourceRecord(file_id, base_url(file_url), "File", name, not content))
-    return FileStub(file_id, file_url)
+        file = FileStub(response.id, response.url)
+    process_resource_record(ResourceRecord(file.id, base_url(file.url), "File", name, stub))
+    return file
 
 
 def create_quiz(course, name, description=''):
@@ -87,7 +91,9 @@ def create_page(course, title, body=None):
     return rc
 
 
-def upload_modules(course, source, dryrun):
+def upload_modules(course, source, dryrun, failed=frozenset()):
+    """failed has the (type, title) of what could not be uploaded. it doesn't get a stub, which
+    would look like the real thing, also to the next upload"""
     last_module_seen = None
     last_module_item_names = set()
     with open(source, "r") as fd:
@@ -119,8 +125,11 @@ def upload_modules(course, source, dryrun):
                 item_options = extract_options(item_parts[1]) if len(item_parts) > 1 else {}
                 item_type = item_parts[0].strip()
                 item_key = f"{item_type}; {item_title}"
+                item_name = item_options["target"] if "target" in item_options else item_title
                 if item_key in last_module_item_names:
                     info(f"item {item_key} present in {title}")
+                elif (item_type, item_name) in failed and item_type + item_name not in rr4name:
+                    warn(f"skipping item {item_title} in {title}: {item_name} was not uploaded")
                 elif dryrun:
                     info(f"would create item {item_title} in {title}")
                 else:
@@ -128,9 +137,7 @@ def upload_modules(course, source, dryrun):
                     item_dict = {"title": item_title, "indent": indent_level - 1, "type": item_type}
                     if "newtab" in item_options:
                         item_dict["new_tab"] = boolean_option("newtab", item_options)
-                    item_name = item_options["target"] if "target" in item_options else item_title
                     if item_type in ["Assignment", "Discussion", "File", "Quiz"]:
-                        item_name = item_options["target"] if "target" in item_options else item_title
                         name_key = item_type + item_name
                         item_dict["content_id"] = rr4name[name_key].id if name_key in rr4name else create_stub(course,
                                                                                                                item_type,
@@ -185,19 +192,17 @@ def take_graded_params(headers):
 
 def assignment_group_finder(course):
     """Return a function that adds the id of a named assignment group to the params of an
-    assignment. it returns False if the course doesn't have the group."""
+    assignment. it raises an exception if the course doesn't have the group."""
     ids = {}
 
-    def add_group(params, group_name, title):
+    def add_group(params, group_name):
         if group_name is None:
-            return True
+            return
         if not ids:
             ids.update({g.name: g.id for g in course.get_assignment_groups()})
         if group_name not in ids:
-            error(f"assignment group not found for {title}: {group_name}")
-            return False
+            raise ValueError(f"assignment group not found: {group_name}")
         params["assignment_group_id"] = ids[group_name]
-        return True
 
     return add_group
 
@@ -262,6 +267,63 @@ def titled_files(source, keywords):
             warn(f"{file} does not have a title header. skipping")
 
 
+def match_titles(kind, files, existing, force, failed):
+    """Decide which of the titled_files to upload, and what they update.
+
+    titles don't have to be unique, neither in the files nor in the course, so a file only
+    updates an item of the course if it can't be meant for another one. what can't be matched
+    is reported and added to failed. existing are the (title, item) in the course.
+
+    Yields (file, title, headers, body, item to update or None)
+    """
+    items = defaultdict(list)
+    for title, item in existing:
+        items[title].append(item)
+    by_title = defaultdict(list)
+    for file, title, headers, body in files:
+        by_title[title].append((file, headers, body))
+    for title, found in by_title.items():
+        in_course = items[title]
+        names = ", ".join(file for file, _, _ in found)
+        if len(in_course) >= len(found) and not force:
+            info(f"{kind} {title} already exists")
+            continue
+        if in_course and (len(in_course) > 1 or len(found) > 1):
+            error(f"skipping {title}: can't match {names} to the {kind}s that have that title in the course "
+                  f"(id {', '.join(str(item.id) for item in in_course)})")
+            failed.add((kind.capitalize(), title))
+            continue
+        if len(found) > 1 and kind != "announcement":
+            warn(f"{names} have the same title, {title}. modules and rubrics can only refer to one of them")
+        for file, headers, body in found:
+            yield file, title, headers, body, in_course[0] if in_course else None
+
+
+def upload_titled(course, kind, files, source, existing, dryrun, force, make_params, body_name, create, update):
+    """Upload the titled_files of source, which is the directory of a kind of content.
+
+    make_params returns the canvas params of (title, headers), and the html of the body is added as
+    body_name. they are passed to create, or with the item of the course to update.
+
+    Returns the (type, title) of the ones that failed."""
+    failed = set()
+    for file, title, headers, body, item in match_titles(kind, files, existing, force, failed):
+        try:
+            params = make_params(title, headers)
+            start_upload(kind, title, file, item, dryrun, force)
+            params[body_name] = resolve_local_links(course, md2htmlstr(body), source, file, dryrun, f"{kind}s")
+            if dryrun:
+                continue
+            if item:
+                update(item, params)
+            else:
+                create(params)
+        except Exception as e:
+            error(f"failed to upload {title} from {file}: {e}")
+            failed.add((kind.capitalize(), title))
+    return failed
+
+
 def start_upload(kind, title, file, exists, dryrun, force):
     """Say what happens to title, and return whether it is to be uploaded"""
     if exists:
@@ -279,6 +341,7 @@ def upload_discussions(course, source, dryrun, force):
     all_files = list(walk_relative_files(source))
     to_upload = set(filter_ignored_paths(all_files))
     add_group = assignment_group_finder(course)
+    failed = set()
     for file in to_upload:
         with open(os.path.join(source, file), "r") as fd:
             page = fd.read()
@@ -286,7 +349,11 @@ def upload_discussions(course, source, dryrun, force):
         dict, group_name = build_discussion_params(headers)
         dict['message'] = md2htmlstr(page)
         dict['discussion_type'] = 'threaded'
-        if not add_group(dict.get('assignment'), group_name, dict['title']):
+        try:
+            add_group(dict.get('assignment'), group_name)
+        except ValueError as e:
+            error(f"failed to upload {dict['title']} from {file}: {e}")
+            failed.add(("Discussion", dict['title']))
             continue
         rrkey = "Discussion" + dict['title']
         exists = rrkey in rr4name
@@ -298,33 +365,33 @@ def upload_discussions(course, source, dryrun, force):
         else:
             rc = course.create_discussion_topic(**dict)
             process_resource_record(ResourceRecord(rc.id, base_url(rc.html_url), "Discussion", rc.title, False))
+    return failed
+
+
+def is_plain_assignment(assignment):
+    """canvas has an assignment for each quiz and graded discussion too"""
+    return not {"online_quiz", "discussion_topic"}.intersection(assignment.submission_types)
 
 
 def upload_assignments(course, source, dryrun, force):
     add_group = assignment_group_finder(course)
-    for file, title, headers, body in titled_files(source, ASSIGNMENT_KEYWORDS):
-        try:
-            params, group_name = take_graded_params(headers)
-            if not add_group(params, group_name, title):
-                continue
-            if "submission_types" in headers:
-                params["submission_types"] = [t.strip() for t in headers["submission_types"].split(",") if t.strip()]
-            if "published" in headers:
-                params["published"] = boolean_option("published", headers)
-            existing = rr4name.get("Assignment" + title)
-            if not start_upload("assignment", title, file, existing, dryrun, force):
-                continue
-            description = resolve_local_links(course, md2htmlstr(body), source, file, dryrun, "assignments")
-            if dryrun:
-                continue
-            if existing:
-                params.pop("grading_type", None)  # the headers don't say if it was something else
-                course.get_assignment(existing.id).edit(
-                    assignment={"name": title, "description": description, **params})
-            else:
-                create_assignment(course, title, description, **params)
-        except Exception as e:
-            error(f"failed to upload {title} from {file}: {e}")
+
+    def make_params(title, headers):
+        params, group_name = take_graded_params(headers)
+        add_group(params, group_name)
+        if "submission_types" in headers:
+            params["submission_types"] = [t.strip() for t in headers["submission_types"].split(",") if t.strip()]
+        if "published" in headers:
+            params["published"] = boolean_option("published", headers)
+        return {"name": title, **params}
+
+    def update(assignment, params):
+        params.pop("grading_type", None)  # the headers don't say if it was something else
+        assignment.edit(assignment=params)
+
+    existing = [(a.name, a) for a in course.get_assignments() if is_plain_assignment(a)]
+    return upload_titled(course, "assignment", titled_files(source, ASSIGNMENT_KEYWORDS), source, existing, dryrun, force,
+                         make_params, "description", lambda params: create_assignment(course, **params), update)
 
 
 PAGE_KEYWORDS = set(["title", "published", "publish_at", "front_page"])
@@ -370,57 +437,55 @@ def prepare_page(content, source):
 # records built by map_course_resource_records key files under this prefix
 CANVAS_FILES_ROOT = "course files"
 
-IMG_SRC_RE = re.compile(r'(<img\b[^>]*?src=")([^"]+)(")')
+FILE_REFERENCE_RE = re.compile(r'(<(?:img\b[^>]*?\ssrc|a\b[^>]*?\shref)=")([^"]+)(")')
 
 
 def course_file_path(path):
     """Return where a file, given relative to the content directory, belongs in the course files"""
-    # the first is where upload_files puts it. the images of pages don't have a folder of their own
-    for prefix in (f"files/{CANVAS_FILES_ROOT}/", "pages/"):
+    # upload_files uploads what is in files. the images of pages don't have a folder of their own
+    for prefix in (f"files/{CANVAS_FILES_ROOT}/", "files/", "pages/"):
         if path.startswith(prefix):
             return path[len(prefix):]
     return path
 
 
-def resolve_page_images(course, body, source, page_file, dryrun, directory="pages"):
-    """Rewrite <img> references to local image files into canvas file links.
+def resolve_local_files(course, body, source, page_file, dryrun, directory):
+    """Rewrite references to local files into canvas file links: the images,
+    and the links to something in the files directory.
 
-    directory is the name of source in the content directory. Image srcs are
-    relative to the page's file. An image that is not already in the course
-    files is uploaded to the folder matching its relative path.
-    srcs that are external, absolute, or don't point at a local file are left
-    alone.
+    directory is the name of source in the content directory. References are
+    relative to the page's file. A file that is not already in the course
+    files is uploaded to the folder matching its relative path. References that
+    are external, absolute, or don't point at a local file are left alone.
     """
     def resolve(match):
-        src = match.group(2)
+        src = html.unescape(match.group(2))
         if "://" in src or src.startswith(("/", "data:")):
             return match.group(0)
+        is_image = match.group(1).startswith("<img")
         rel = os.path.normpath(os.path.join(os.path.dirname(page_file), src)).replace("\\", "/")
+        content_path = posixpath.normpath(posixpath.join(directory, rel))
+        if not is_image and not content_path.startswith("files/"):
+            return match.group(0)  # a link to a page, for example
+        kind = "image" if is_image else "file"
         local = os.path.join(source, rel)
         if not os.path.isfile(local):
-            warn(f"{page_file}: image {src} not found at {local}. leaving the link alone.")
+            warn(f"{page_file}: {kind} {src} not found at {local}. leaving the link alone.")
             return match.group(0)
-        path = course_file_path(posixpath.normpath(posixpath.join(directory, rel)))
-        rrkey = "File" + CANVAS_FILES_ROOT + "/" + path
-        if rrkey in rr4name:
-            file_id = rr4name[rrkey].id
+        path = CANVAS_FILES_ROOT + "/" + course_file_path(content_path)
+        if "File" + path in rr4name:
+            file = rr4name["File" + path]
         elif dryrun:
-            info(f"would upload image {rel} for {page_file}")
+            info(f"would upload {kind} {rel} for {page_file}")
             return match.group(0)
         else:
-            info(f"uploading image {rel} for {page_file}")
-            success, response = course.upload(local, parent_folder_path=os.path.dirname(path),
-                                              name=os.path.basename(path))
-            # response can be a dict or a File object depending on canvasapi version
-            if isinstance(response, dict):
-                file_id, file_url = response["id"], response["url"]
-            else:
-                file_id, file_url = response.id, response.url
-            process_resource_record(ResourceRecord(file_id, base_url(file_url), "File",
-                                                   CANVAS_FILES_ROOT + "/" + path, False))
-        return f'{match.group(1)}/courses/{course.id}/files/{file_id}/preview{match.group(3)}'
+            info(f"uploading {kind} {rel} for {page_file}")
+            parent, _, name = course_file_path(content_path).rpartition("/")
+            success, response = course.upload(local, parent_folder_path=parent, name=name)
+            file = record_upload(response, path)
+        return f'{match.group(1)}/courses/{course.id}/files/{file.id}{"/preview" if is_image else "?wrap=1"}{match.group(3)}'
 
-    return IMG_SRC_RE.sub(resolve, body)
+    return FILE_REFERENCE_RE.sub(resolve, body)
 
 
 MODULE_MACRO_RE = re.compile(r'MODULE\[([^]]+)]')
@@ -446,7 +511,7 @@ def resolve_module_links(course, body, page_file):
 
 
 def resolve_local_links(course, body, source, file, dryrun, directory):
-    body = resolve_page_images(course, body, source, file, dryrun, directory)
+    body = resolve_local_files(course, body, source, file, dryrun, directory)
     return resolve_module_links(course, body, file)
 
 
@@ -496,7 +561,8 @@ def upload_files(course, target, dryrun):
                 parent = os.path.dirname(up)
                 filename = os.path.join(target, up)
                 if os.stat(filename).st_size > 0:
-                    course.upload(os.path.join(target, up), parent_folder_path=parent, name=name)
+                    success, response = course.upload(filename, parent_folder_path=parent, name=name)
+                    record_upload(response, CANVAS_FILES_ROOT + "/" + course_file_path("files/" + up))
 
 
 def upload_rubrics(course, source, dryrun, force):
@@ -546,33 +612,22 @@ def upload_rubrics(course, source, dryrun, force):
 
 
 def upload_announcements(course, source, dryrun, force):
-    existing = defaultdict(list)
-    for topic in course.get_discussion_topics(only_announcements=True):
-        existing[topic.title].append(topic)
-    for file, title, headers, body in titled_files(source, ANNOUNCEMENT_KEYWORDS):
+    def published(file, title, headers, body):
         if "published" in headers and not boolean_option("published", headers):
             # canvas doesn't have unpublished announcements
             info(f"skipping {file}: {title} is not published")
-            continue
-        try:
-            params = {"title": title}
-            if "publish_at" in headers:
-                params["delayed_post_at"] = parse_date(headers["publish_at"])
-            topics = existing.get(title, [])
-            if force and len(topics) > 1:
-                warn(f"not updating {title} from {file}: the course has {len(topics)} announcements with that title")
-                continue
-            if not start_upload("announcement", title, file, topics, dryrun, force):
-                continue
-            params["message"] = resolve_local_links(course, md2htmlstr(body), source, file, dryrun, "announcements")
-            if dryrun:
-                continue
-            if topics:
-                topics[0].update(**params)
-            else:
-                course.create_discussion_topic(is_announcement=True, **params)
-        except Exception as e:
-            error(f"failed to upload {title} from {file}: {e}")
+            return False
+        return True
+
+    def make_params(title, headers):
+        dates = {"delayed_post_at": parse_date(headers["publish_at"])} if "publish_at" in headers else {}
+        return {"title": title, **dates}
+
+    files = [file for file in titled_files(source, ANNOUNCEMENT_KEYWORDS) if published(*file)]
+    existing = [(topic.title, topic) for topic in course.get_discussion_topics(only_announcements=True)]
+    return upload_titled(course, "announcement", files, source, existing, dryrun, force, make_params, "message",
+                         lambda params: course.create_discussion_topic(is_announcement=True, **params),
+                         lambda topic, params: topic.update(**params))
 
 
 @canvas_sak.command()
@@ -616,18 +671,23 @@ def upload_course_content(course_name, dryrun, modules, discussions, assignments
         error("nothing selected to upload")
         exit(1)
 
+    failed = set()
+    if files:
+        # before everything that refers to them
+        upload_files(course, os.path.join(source, 'files'), dryrun)
     if discussions:
-        upload_discussions(course, os.path.join(source, 'discussions'), dryrun, force)
+        failed.update(upload_discussions(course, os.path.join(source, 'discussions'), dryrun, force))
     if assignments:
-        upload_assignments(course, os.path.join(source, 'assignments'), dryrun, force)
+        failed.update(upload_assignments(course, os.path.join(source, 'assignments'), dryrun, force))
     if pages:
         upload_pages(course, os.path.join(source, 'pages'), dryrun, force)
-    if files:
-        upload_files(course, os.path.join(source, 'files'), dryrun)
     if announcements:
-        upload_announcements(course, os.path.join(source, 'announcements'), dryrun, force)
+        failed.update(upload_announcements(course, os.path.join(source, 'announcements'), dryrun, force))
     if modules:
-        upload_modules(course, os.path.join(source, 'modules'), dryrun)
+        upload_modules(course, os.path.join(source, 'modules'), dryrun, failed)
     if rubrics:
         # after everything that can create an assignment
         upload_rubrics(course, source, dryrun, force)
+    if failed:
+        error("not uploaded: " + ", ".join(f"{type} {title}" for type, title in sorted(failed)))
+        sys.exit(1)
