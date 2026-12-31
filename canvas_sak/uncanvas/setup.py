@@ -37,6 +37,10 @@ class Test(NamedTuple):
     advice: str  # what it means when it doesn't work
     required: bool = False
 
+    @property
+    def makes_something(self):
+        return self.service != "gmail"
+
 
 def try_form(client, name, cleanup):
     form = client.create_form(name)
@@ -62,15 +66,14 @@ def try_public_calendar(client, name, cleanup):
 def try_group(client, name, cleanup):
     address = f"{name}@{client.email.partition('@')[2]}"
     group = None
+    # before making it, because that can take a while, and it can still appear after an interruption
+    cleanup.append((f"group {address}", lambda: client.delete_group(address, group)))
     try:
         group = client.create_group(address, name)
     except GoogleError as e:
         if not e.uncertain:
-            raise
-        # it can still appear
-        cleanup.append((f"group {address}", lambda: client.delete_group(address)))
+            cleanup.pop()
         raise
-    cleanup.append((f"group {address}", lambda: client.delete_group(address, group)))
 
 
 TESTS = [
@@ -135,29 +138,34 @@ def log_in(path):
     info("if the browser says that the access is blocked, press ctrl-c here to continue")
 
     def attempt(services):
+        """Return a Google and the services that the user allowed, or None if the login fails"""
         info(f"log in with your school account in the browser, for {', '.join(services)}")
         try:
-            return Google(google.login(path, services))
+            session = google.login(path, services)
         except GoogleError as e:
             error(f"the login failed: {e}")
             return None
+        granted = google.granted(session, services)
+        missing = [service for service in REQUIRED if service not in granted]
+        if missing:
+            error(f"the login does not include {', '.join(missing)}, which uncanvas-sak needs. "
+                  "run this again, and leave everything checked in the browser")
+            sys.exit(2)
+        return Google(session), granted
 
-    client = attempt(wanted)
-    if client:
-        return client, wanted
+    result = attempt(wanted)
+    if result:
+        return result
     if wanted == REQUIRED:
         sys.exit(2)
     # it fails completely if the school blocks one of the services, and Google doesn't tell which
     info("your school might block some of it. adding the services one by one, to find out which")
-    services = REQUIRED
-    client = attempt(services)
-    if not client:
+    result = attempt(REQUIRED)
+    if not result:
         sys.exit(2)
     for service in wanted[len(REQUIRED):]:
-        added = attempt(services + [service])
-        if added:
-            client, services = added, services + [service]
-    return client, services
+        result = attempt(result[1] + [service]) or result
+    return result
 
 
 def run_tests(client, services):
@@ -173,18 +181,27 @@ def run_tests(client, services):
                     raise GoogleError("the login does not include it")
                 test.run(client, name, cleanup)
                 output(f"{test.name}: works")
-            except GoogleError as e:
-                output(f"{test.name}: does not work: {e}")
-                warn(f"    without it {test.advice}")
-                if e.uncertain and len(cleanup) == registered:
-                    error(f"    Google might have made it anyway. look for {name}, and delete it")
+            except (GoogleError, KeyboardInterrupt) as e:
+                interrupted = isinstance(e, KeyboardInterrupt)
+                if not interrupted:
+                    output(f"{test.name}: does not work: {e}")
+                    warn(f"    without it {test.advice}")
+                if (interrupted or e.uncertain) and len(cleanup) == registered and test.makes_something:
+                    error(f"Google might have made the test {test.name} anyway. look for {name}, and delete it")
+                if interrupted:
+                    raise
                 usable = usable and not test.required
     finally:
+        interrupted = False
         for what, delete in reversed(cleanup):
             try:
                 delete()
-            except GoogleError as e:
-                error(f"could not delete the test {what} ({name}): {e}. please check if it is there, and delete it")
+            except (Exception, KeyboardInterrupt) as e:  # whatever it is, the others still have to be deleted
+                interrupted = interrupted or isinstance(e, KeyboardInterrupt)
+                error(f"could not delete the test {what} ({name}): {e or 'interrupted'}. "
+                      "please check if it is there, and delete it")
+        if interrupted:
+            raise KeyboardInterrupt
     return usable
 
 
@@ -196,7 +213,7 @@ def check_setup():
     except GoogleError as e:
         error(f"problem accessing Google: {e}")
         sys.exit(2)
-    made = ", ".join(test.name for test in TESTS if test.service in services and test.service != "gmail")
+    made = ", ".join(test.name for test in TESTS if test.service in services and test.makes_something)
     if not click.confirm(f"your school decides what you can do. to find out, is it ok to make these for a test, "
                          f"and delete them again: {made}?"):
         sys.exit(2)

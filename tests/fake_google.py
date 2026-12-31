@@ -2,6 +2,7 @@
 
 import itertools
 import json
+import json as json_module
 import re
 from types import SimpleNamespace
 from urllib.parse import unquote
@@ -13,6 +14,8 @@ class FakeGoogle:
         self.files, self.calendars, self.groups = {}, {}, {}
         self.denied = {}  # regular expression for "METHOD url": (status, message)
         self.lost = []  # regular expressions for requests that work, but whose response doesn't arrive
+        self.garbled = {}  # regular expression for requests that work: the text of the response
+        self.interrupt = []  # regular expressions for requests that work, but the user presses ctrl-c
         # how many lookups it takes until a group is there, or gone. None is never
         self.creating = self.deleting = 0
         self.operation_error = {}  # "create" or "delete": message
@@ -20,7 +23,8 @@ class FakeGoogle:
         self.calls = []
         self.ids = itertools.count(1)
         for address in groups:
-            self.groups[f"groups/{next(self.ids)}"] = {"groupKey": {"id": address}, "parent": "customers/C01"}
+            customer = "C01" if address.endswith("school.edu") else "C99"
+            self.groups[f"groups/{next(self.ids)}"] = {"groupKey": {"id": address}, "parent": f"customers/{customer}"}
         self.existing_groups = dict(self.groups)
 
     def request(self, method, url, json=None, params=None, timeout=None):
@@ -35,6 +39,12 @@ class FakeGoogle:
                 result = handler(self, json or {}, params or {}, *(unquote(g) for g in m.groups()))
                 if any(re.search(lost, f"{method} {url}") for lost in self.lost):
                     raise ConnectionError("read timed out")
+                if any(re.search(interrupt, f"{method} {url}") for interrupt in self.interrupt):
+                    raise KeyboardInterrupt
+                for garbled, text in self.garbled.items():
+                    if re.search(garbled, f"{method} {url}"):
+                        return SimpleNamespace(status_code=200, content=text.encode(), text=text,
+                                               json=lambda: json_module.loads(text))
                 if isinstance(result, SimpleNamespace):
                     return result
                 return self.response(200, result) if result is not None else self.response(204, None)
@@ -85,13 +95,15 @@ class FakeGoogle:
 
     def my_groups(self, body, params):
         assert self.email in params["query"]
-        return {"memberships": [{"group": name} for name in self.groups]}
+        return {"memberships": [{"group": name, "groupKey": group["groupKey"]} for name, group in self.groups.items()]}
 
     def get_group(self, body, params, id):
         return {"name": f"groups/{id}", **self.groups[f"groups/{id}"]}
 
     def create_group(self, body, params):
-        assert params == {"initialGroupConfig": "WITH_INITIAL_OWNER"} and body["parent"] == "customers/C01"
+        assert params == {"initialGroupConfig": "WITH_INITIAL_OWNER"}
+        if body["parent"] != "customers/C01":
+            return self.response(403, {"error": {"code": 403, "message": f"not a domain of {body['parent']}"}})
         if "create" in self.operation_error:
             return {"done": True, "error": {"code": 9, "message": self.operation_error["create"]}}
         name = f"groups/{next(self.ids)}"

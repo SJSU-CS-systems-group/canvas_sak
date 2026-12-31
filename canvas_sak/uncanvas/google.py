@@ -64,7 +64,8 @@ def login(client_file, services):
     os.environ.setdefault("OAUTHLIB_RELAX_TOKEN_SCOPE", "1")
     try:
         flow = InstalledAppFlow.from_client_secrets_file(client_file, [s for name in services for s in SCOPES[name]])
-        credentials = flow.run_local_server(port=0, timeout_seconds=300)
+        # without consent Google only gives a refresh token to the first login, and it is needed after an hour
+        credentials = flow.run_local_server(port=0, timeout_seconds=300, prompt="consent")
     except KeyboardInterrupt:
         # when something is blocked Google says so in the browser, and there is no answer to wait for
         raise GoogleError("stopped")
@@ -76,6 +77,8 @@ def login(client_file, services):
 
 def save_login(credentials):
     content = json.loads(credentials.to_json())
+    if not content.get("refresh_token"):
+        raise GoogleError("Google did not give a refresh token, so the login can't be remembered")
     content["scopes"] = list(credentials.granted_scopes or content["scopes"])
     os.makedirs(os.path.dirname(TOKEN_FILE), exist_ok=True)
     # only the user can read it, from the moment that it exists
@@ -98,6 +101,12 @@ def saved_login():
         raise GoogleError(f"{TOKEN_FILE} is not usable: {e}")
 
 
+def granted(session, services):
+    """Return which of the services the login includes. the user can leave out some of them in the browser"""
+    scopes = set(session.credentials.scopes)
+    return [name for name in services if scopes.issuperset(SCOPES[name])]
+
+
 class Google:
     """The things that uncanvas-sak needs from Google. session is a requests session that is logged in"""
 
@@ -105,7 +114,8 @@ class Google:
         self.session = session
         self._email = None
 
-    def call(self, method, url, body=None, **params):
+    def call(self, method, url, body=None, result=None, **params):
+        """Return the content of the response, or only its result, if that is given"""
         try:
             response = self.session.request(method, url, json=body, params=params, timeout=60)
         except Exception as e:  # the network, or a login that has expired
@@ -117,19 +127,25 @@ class Google:
                 message = response.text[:200]
             raise GoogleError(message or f"error {response.status_code}", status=response.status_code,
                               uncertain=method != "GET" and response.status_code >= 500)
-        return response.json() if response.content else {}
+        try:
+            content = response.json() if response.content else {}
+        except ValueError:
+            content = None
+        if not isinstance(content, dict) or result and result not in content:
+            raise GoogleError(f"unexpected answer from Google: {response.text[:200]}", uncertain=method != "GET")
+        return content[result] if result else content
 
     @property
     def email(self):
         if not self._email:
-            self._email = self.call("GET", f"{DRIVE}/about", fields="user")["user"]["emailAddress"]
+            self._email = self.call("GET", f"{DRIVE}/about", result="user", fields="user")["emailAddress"]
         return self._email
 
     def delete_file(self, id):
         self.call("DELETE", f"{DRIVE}/files/{quote(id, safe='')}")
 
     def create_form(self, title):
-        return self.call("POST", FORMS, {"info": {"title": title}})["formId"]
+        return self.call("POST", FORMS, {"info": {"title": title}}, result="formId")
 
     def make_quiz(self, form_id):
         """Turn a form into a quiz that knows who answered it, and open it"""
@@ -140,10 +156,10 @@ class Google:
             "publishSettings": {"publishState": {"isPublished": True, "isAcceptingResponses": True}}})
 
     def create_sheet(self, title):
-        return self.call("POST", SHEETS, {"properties": {"title": title}})["spreadsheetId"]
+        return self.call("POST", SHEETS, {"properties": {"title": title}}, result="spreadsheetId")
 
     def create_calendar(self, name):
-        return self.call("POST", CALENDARS, {"summary": name})["id"]
+        return self.call("POST", CALENDARS, {"summary": name}, result="id")
 
     def publish_calendar(self, id):
         self.call("POST", f"{CALENDARS}/{quote(id, safe='')}/acl", {"role": "reader", "scope": {"type": "default"}})
@@ -154,12 +170,19 @@ class Google:
     def customer(self):
         """Return the id that Google has for the school. only the groups that the user is in tell it"""
         if google_config().get("customer"):
-            return f"customers/{google_config()['customer']}"
-        found = self.call("GET", f"{IDENTITY}/groups/-/memberships:searchDirectGroups", pageSize=50,
+            return "customers/" + google_config()["customer"].removeprefix("customers/")
+        found = self.call("GET", f"{IDENTITY}/groups/-/memberships:searchDirectGroups", pageSize=1000,
                           query=f"member_key_id == '{self.email}' && '{GROUP_LABEL}' in labels").get("memberships", [])
-        for membership in found:
+        school = self.email.partition("@")[2].lower()
+
+        def distance(membership):
+            """the user can be in groups of other schools too, which have another customer id"""
+            domain = membership.get("groupKey", {}).get("id", "").partition("@")[2].lower()
+            return 0 if domain == school else 1 if domain.endswith("." + school) or school.endswith("." + domain) else 2
+
+        for membership in sorted(found, key=distance)[:50]:
             try:
-                parent = self.call("GET", f"{IDENTITY}/{membership['group']}")["parent"]
+                parent = self.call("GET", f"{IDENTITY}/{membership['group']}", result="parent")
             except GoogleError:
                 continue  # not every group lets its members see this
             if parent.startswith("customers/"):
@@ -168,7 +191,7 @@ class Google:
                           "if you know the id, add customer=C... to [GOOGLE]")
 
     def find_group(self, address):
-        return self.call("GET", f"{IDENTITY}/groups:lookup", **{"groupKey.id": address})["name"]
+        return self.call("GET", f"{IDENTITY}/groups:lookup", result="name", **{"groupKey.id": address})
 
     def finish(self, operation, what, is_done):
         """Return the response of an operation on a group, which can be an error, or not be there yet.
@@ -187,7 +210,7 @@ class Google:
         raise GoogleError(f"{what} was not finished after {WAIT} seconds", uncertain=True)
 
     def create_group(self, address, name):
-        """Returns the resource name of the group"""
+        """Returns the resource name of the group, or None if Google didn't say it"""
         def is_there():
             try:
                 return {"name": self.find_group(address)}
@@ -197,7 +220,7 @@ class Google:
         operation = self.call("POST", f"{IDENTITY}/groups", {
             "parent": self.customer(), "groupKey": {"id": address}, "displayName": name, "labels": {GROUP_LABEL: ""}},
             initialGroupConfig="WITH_INITIAL_OWNER")
-        return self.finish(operation, f"making the group {address}", is_there)["name"]
+        return self.finish(operation, f"making the group {address}", is_there).get("name")
 
     def delete_group(self, address, name=None):
         """name is the resource name, if it is known"""

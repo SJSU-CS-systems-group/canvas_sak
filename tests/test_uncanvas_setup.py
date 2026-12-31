@@ -34,16 +34,19 @@ def config(tmp_path, monkeypatch):
 
 @pytest.fixture
 def logins(config):
-    """the services of each login. set fail to the ones that the school doesn't allow"""
+    """the services of each login. set fail to the ones that the school doesn't allow, and unchecked
+    to the ones that the user leaves out in the browser"""
     attempts = []
 
     def login(client, services):
         attempts.append(list(services))
         if logins.fail & set(services):
             raise google.GoogleError("access_denied")
+        logins.google.credentials = SimpleNamespace(
+            scopes=[scope for service in services if service not in logins.unchecked for scope in google.SCOPES[service]])
         return logins.google
 
-    logins = SimpleNamespace(attempts=attempts, fail=set(), google=FakeGoogle())
+    logins = SimpleNamespace(attempts=attempts, fail=set(), unchecked=set(), google=FakeGoogle())
     with patch.object(google, "login", login), patch.object(google, "saved_login", lambda: None):
         yield logins
 
@@ -114,6 +117,53 @@ def test_customer_id_needs_a_group(logins, config):
     assert "group: does not work: you are not in a group" in result.output
     config.ini.write_text(config.ini.read_text() + "customer=C01\n")
     assert "group: works" in run().output
+
+
+@pytest.mark.parametrize("groups, works", [
+    (["committee@other.edu", "staff@school.edu"], True),
+    (["committee@other.edu", "Staff@School.edu"], True),
+    (["committee@other.edu", "staff@lists.school.edu"], True),
+    (["committee@other.edu"], False),
+])
+def test_groups_of_other_schools(logins, groups, works):
+    logins.google = FakeGoogle(groups=[g.lower() for g in groups])
+    for group, address in zip(logins.google.groups.values(), groups):
+        group["groupKey"]["id"] = address
+    result = run()
+    assert ("group: works" in result.output) == works, result.output
+
+
+@pytest.mark.parametrize("customer", ["C01", "customers/C01"])
+def test_configured_customer(logins, config, customer):
+    logins.google.groups.clear()
+    config.ini.write_text(config.ini.read_text() + f"customer={customer}\n")
+    assert "group: works" in run().output
+
+
+@pytest.mark.parametrize("unchecked", [{x} for x in OPTIONAL] + [set(OPTIONAL)], ids=lambda u: "+".join(sorted(u)))
+@pytest.mark.parametrize("blocked", [set(), {"groups"}], ids=["", "groups blocked"])
+def test_what_the_user_leaves_out_in_the_browser(logins, unchecked, blocked):
+    logins.unchecked, logins.fail = unchecked, blocked
+    result = run()
+    assert result.exit_code == 0, result.output
+    names = {"calendar sharing": "public calendar", "groups": "group", "gmail": "gmail"}
+    question = next(line for line in result.output.splitlines() if "delete them again" in line)
+    for service, name in names.items():
+        missing = service in unchecked | blocked
+        assert (f"{name}: does not work: the login does not include it" in result.output) == missing
+        if service != "gmail":
+            assert (f", {name}" in question) != missing
+    made = [url for method, url, *_ in logins.google.calls if method == "POST"]
+    assert sum(url.endswith("/calendars") for url in made) == (1 if "calendar sharing" in unchecked else 2)
+
+
+@pytest.mark.parametrize("service", ["files", "calendar"])
+def test_required_access_that_the_user_leaves_out(logins, service):
+    logins.unchecked = {service}
+    result = run()
+    assert result.exit_code == 2
+    assert f"the login does not include {service}" in result.output
+    assert not logins.google.calls
 
 
 @pytest.mark.parametrize("blocked", [{x} for x in OPTIONAL] + [{"groups", "gmail"}, set(OPTIONAL)],
@@ -190,6 +240,139 @@ def test_blocked_login_can_be_interrupted(config):
         make.return_value.run_local_server.side_effect = KeyboardInterrupt
         with pytest.raises(google.GoogleError, match="stopped"):
             google.login("client.json", ["files"])
+
+
+@pytest.fixture
+def google_login(config):
+    """Google's own library, with what the browser and the server of Google do. it returns the refresh
+    token only the first time, or if it asks the user again"""
+    pytest.importorskip("google_auth_oauthlib.flow")
+    import threading
+    import urllib.request
+    from urllib.parse import parse_qs, urlencode, urlparse
+    import requests
+    config.client.write_text(json.dumps({"installed": {
+        "client_id": "i", "client_secret": "s", "redirect_uris": ["http://localhost"],
+        "auth_uri": "https://accounts.google.com/o/oauth2/auth", "token_uri": "https://oauth2.googleapis.com/token"}}))
+    state = SimpleNamespace(asked=[], unchecked=set(), refresh_token=True)
+
+    def browser(url, **kwargs):
+        query = {k: v[0] for k, v in parse_qs(urlparse(url).query).items()}
+        state.asked.append(query)
+        state.scope = " ".join(s for s in query["scope"].split() if s not in state.unchecked)
+        answer = query["redirect_uri"] + "?" + urlencode({"code": "c", "state": query["state"], "scope": state.scope})
+        threading.Thread(target=lambda: urllib.request.urlopen(answer, timeout=10).read(), daemon=True).start()
+
+    def token(self, method, url, **kwargs):
+        assert (method, url) == ("POST", "https://oauth2.googleapis.com/token")
+        content = {"access_token": "a", "expires_in": 3599, "token_type": "Bearer", "scope": state.scope}
+        if state.refresh_token and (len(state.asked) == 1 or state.asked[-1].get("prompt") == "consent"):
+            content["refresh_token"] = f"r{len(state.asked)}"
+        response = requests.Response()
+        response.status_code, response._content = 200, json.dumps(content).encode()
+        response.request = requests.Request(method, url).prepare()
+        return response
+
+    with patch("webbrowser.get", lambda *args: SimpleNamespace(open=browser)), \
+            patch("requests_oauthlib.OAuth2Session.request", token):
+        yield state
+
+
+def test_login_again(config, google_login):
+    for count in 1, 2:
+        session = google.login(str(config.client), ["files", "gmail"])
+        assert session.credentials.refresh_token == f"r{count}"
+        assert google.granted(session, ALL) == ["files", "gmail"]
+    google_login.unchecked = set(google.SCOPES["gmail"])
+    assert google.granted(google.login(str(config.client), ["files", "gmail"]), ALL) == ["files"]
+    assert google.granted(google.saved_login(), ALL) == ["files"]
+
+
+def test_useless_login_does_not_replace_the_saved_one(config, google_login):
+    google.login(str(config.client), ["files"])
+    google_login.refresh_token = False
+    with pytest.raises(google.GoogleError, match="refresh token"):
+        google.login(str(config.client), ["files"])
+    assert google.saved_login().credentials.refresh_token == "r1"
+
+
+class TestInterruptions:
+    """nothing is left behind without a word, whatever happens"""
+
+    @pytest.fixture(autouse=True)
+    def sleep(self, monkeypatch):
+        monkeypatch.setattr(google.time, "sleep", lambda seconds: None)
+
+    def left(self, fake):
+        return [*fake.files, *fake.calendars, *(g["groupKey"]["id"] for name, g in fake.groups.items()
+                                                if name not in fake.existing_groups)]
+
+    @pytest.mark.parametrize("finishes", [1, None])
+    def test_ctrl_c_while_waiting_for_the_group(self, logins, monkeypatch, finishes):
+        def stop(seconds):
+            raise KeyboardInterrupt
+        monkeypatch.setattr(google.time, "sleep", stop)
+        logins.google.creating = finishes
+        result = run()
+        assert result.exit_code == 1 and "gmail" not in result.output.split("delete them again")[1]
+        address = next(c[2]["groupKey"]["id"] for c in logins.google.calls if c[0] == "POST" and c[2].get("groupKey"))
+        assert not self.left(logins.google)
+        assert any("could not delete" in line and address in line for line in result.output.splitlines()) == (not finishes)
+
+    @pytest.mark.parametrize("request_, what", [
+        ("POST .*/forms$", "form"), ("POST .*/spreadsheets$", "sheet"), ("POST .*/calendars$", "c"),
+        ("POST .*/v1/groups$", None), ("POST .*/acl$", None), ("POST .*:batchUpdate$", None)])
+    def test_ctrl_c_during_a_request(self, logins, request_, what):
+        logins.google.interrupt = [request_]
+        result = run()
+        assert result.exit_code == 1
+        left = self.left(logins.google)
+        assert len(left) == (1 if what else 0)
+        if what:  # it doesn't know the id
+            title = next(c[2] for c in logins.google.calls if c[0] == "POST" and "uncanvas-sak-test" in str(c[2]))
+            name = "uncanvas-sak-test-" + str(title).split("uncanvas-sak-test-")[1][:8]
+            assert any("might have made" in line and name in line for line in result.output.splitlines())
+
+    def test_ctrl_c_during_the_cleanup(self, logins):
+        """it can be waiting for a group. the others still have to be deleted"""
+        logins.google.interrupt = ["DELETE .*/v1/groups/"]
+        logins.google.deleting = None
+        result = run()
+        assert result.exit_code == 1
+        address, = self.left(logins.google)
+        assert any("could not delete" in line and address in line for line in result.output.splitlines())
+
+    @pytest.mark.parametrize("text", ["<html>oops", "[]", "3", '"x"'])
+    @pytest.mark.parametrize("request_", ["DELETE .*/v1/groups/", "DELETE .*/files/", "DELETE .*/calendars/"])
+    def test_garbled_answer_to_a_delete(self, logins, request_, text):
+        logins.google.garbled = {request_: text}
+        result = run()
+        assert result.exit_code == 0, result.output
+        assert not self.left(logins.google)  # it did delete it, and the others
+        assert "could not delete the test" in result.output
+
+    @pytest.mark.parametrize("text", ["<html>oops", "{}", "[]"])
+    @pytest.mark.parametrize("request_, name", [
+        ("POST .*/forms$", "form"), ("POST .*/spreadsheets$", "sheet"), ("POST .*/calendars$", "calendar"),
+        ("POST .*/v1/groups$", "group")])
+    def test_garbled_answer_to_a_create(self, logins, request_, name, text):
+        logins.google.garbled = {request_: text}
+        result = run()
+        left = self.left(logins.google)
+        if name == "group":  # it can be found by its address
+            assert not left
+        else:
+            assert f"{name}: does not work" in result.output and left
+            assert "might have made" in result.output
+        assert "gmail: works" in result.output
+
+    def test_garbled_answers_to_questions(self, logins):
+        logins.google.garbled = {"GET .*/about": "{}"}
+        result = run()
+        assert result.exit_code == 2 and "problem accessing Google" in result.output
+        logins.google.garbled = {"GET .*searchDirectGroups|GET .*/v1/groups/": "[]"}
+        result = run()
+        assert "group: does not work" in result.output and not self.left(logins.google)
 
 
 class TestGroupOperations:
