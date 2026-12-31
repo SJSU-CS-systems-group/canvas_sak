@@ -17,9 +17,13 @@ SERVER = "[SERVER]\nurl=https://canvas.school.edu\ntoken=t"
 LOGIN = ["y", "y", "y", "y"]  # the optional services, and making things for a test
 GCLOUD = """#!/bin/sh
 echo "$@" >> {log}
-if [ "$1" = auth ]; then echo other@gmail.com; echo prof@school.edu; exit 0; fi
-echo "gcloud says something"
-exit {status}
+case "$1 $2" in
+"auth list") echo other@gmail.com; echo prof@school.edu; exit 0;;
+"auth print-access-token") echo secret-token; [ ! -f {expired} ]; exit;;
+"auth login") {login}; exit;;
+esac
+[ ! -f {expired} ] && exit {status}
+exit 1
 """
 
 
@@ -28,8 +32,9 @@ def new(logins, config, monkeypatch):  # noqa: F811
     """there is no client yet, only the config of canvas-sak"""
     config.client.unlink()
     config.ini.write_text(SERVER)
-    monkeypatch.setattr(google.time, "sleep", lambda seconds: new.slept.append(seconds))
-    downloads, log = config.dir / "Downloads", config.dir / "gcloud.log"
+    # only there, because subprocess sleeps too
+    monkeypatch.setattr(google, "time", SimpleNamespace(sleep=lambda seconds: new.slept.append(seconds)))
+    downloads, log, expired = (config.dir / name for name in ("Downloads", "gcloud.log", "expired"))
 
     def download(name="client_secret_1.json", project="p-123456", kind="installed", age=0):
         path = downloads / name
@@ -37,10 +42,13 @@ def new(logins, config, monkeypatch):  # noqa: F811
         os.utime(path, (path.stat().st_atime, path.stat().st_mtime - age))
         return path
 
-    def gcloud(status=0):
+    def gcloud(status=0, login=None):
+        """login is what logging in does, if that is necessary"""
         path = config.dir / "bin" / "gcloud"
-        path.write_text(GCLOUD.format(log=log, status=status))
+        path.write_text(GCLOUD.format(log=log, status=status, expired=expired, login=login))
         path.chmod(0o755)
+        if login:
+            expired.touch()
 
     def setup(*answers):
         return CliRunner().invoke(core.canvas_sak, ["help-me-setup"], input="".join(f"{a}\n" for a in answers))
@@ -48,7 +56,8 @@ def new(logins, config, monkeypatch):  # noqa: F811
     new = SimpleNamespace(
         **vars(config), google=logins.google, logins=logins, download=download, gcloud=gcloud, setup=setup, slept=[],
         saved=config.dir / "uncanvas_sak_client.json",
-        gcloud_calls=lambda: log.read_text().splitlines() if log.exists() else [])
+        gcloud_calls=lambda: [line for line in (log.read_text().splitlines() if log.exists() else [])
+                              if not line.startswith("auth print-access-token")])
     return new
 
 
@@ -223,12 +232,12 @@ class TestApis:
         new.gcloud()
         new.download()
         new.google.starting = {"gmail": 10 ** 6, "POST https://sheets": 10 ** 6}
-        result = new.setup("y", "2", *LOGIN)
+        result = new.setup("y", "2", *LOGIN, "2")
         assert result.exit_code == 2
-        assert "sheet: does not work: the API has not been used" in result.output
-        assert "gmail: does not work: the API has not been used" in result.output
-        # together, not for each
-        assert sum(new.slept) <= google.API_WAIT + google.API_POLL
+        for name in "sheet", "gmail":
+            assert result.output.count(f"{name}: does not work: the API has not been used") == 1
+        # together, not for each, and again after turning them on again
+        assert sum(new.slept) == 2 * google.API_WAIT
 
     def test_other_errors_are_not_waited_for(self, new):
         new.gcloud()
@@ -246,3 +255,51 @@ class TestApis:
         result = new.setup(*LOGIN[:3], "2", LOGIN[3])
         assert result.exit_code == 0, result.output
         assert new.gcloud_calls()[-1].startswith("services enable")
+
+    @pytest.mark.parametrize("answer, login, works", [
+        ("y", "/bin/rm {expired}", True), ("y", "false", False), ("n", "/bin/rm {expired}", False)])
+    def test_gcloud_login_that_has_expired(self, new, answer, login, works):
+        new.gcloud(login=login.format(expired=new.dir / "expired"))
+        new.download()
+        result = new.setup("y", "2", answer, *([] if works else [""]), *LOGIN)
+        assert result.exit_code == 0, result.output
+        assert "secret-token" not in result.output
+        calls = new.gcloud_calls()[1:]
+        if answer == "y":
+            # the account that is active stays the same
+            assert calls.pop(0) == "auth login prof@school.edu --no-activate --force"
+        assert [call.split(" forms")[0] for call in calls] == ["services enable"] * works
+        assert len(new.pages) == (0 if works else 1)
+
+    def test_one_that_is_not_on(self, new):
+        """the client is there already, and most of the APIs are on"""
+        new.gcloud()
+        new.download()
+        assert new.setup("y").exit_code == 1
+        new.google.starting = {"cloudidentity": 3}
+        result = new.setup(*LOGIN, "2")
+        assert result.exit_code == 0, result.output
+        assert "group: its API is not turned on" in result.output and "group: works" in result.output
+        assert "does not work" not in result.output and "by hand" not in result.output
+        # only that one is tried again
+        assert result.output.count("form: works") == 1
+        assert sum(call[:2] == ("POST", google.FORMS) for call in new.google.calls) == 1
+        assert not new.google.files and new.google.groups == new.google.existing_groups
+
+    @pytest.mark.parametrize("off, exit_code", [("cloudidentity", 0), ("POST https://sheets", 2)])
+    def test_one_that_can_not_be_turned_on(self, new, off, exit_code):
+        new.gcloud(status=1)
+        new.download()
+        assert new.setup("y").exit_code == 1
+        new.google.starting = {off: 10 ** 6}
+        result = new.setup(*LOGIN, "2", "")
+        assert result.exit_code == exit_code, result.output
+        assert result.output.count("does not work: the API has not been used") == 1
+
+    def test_nothing_is_left_when_the_user_stops_there(self, new):
+        new.gcloud()
+        new.download()
+        assert new.setup("y").exit_code == 1
+        new.google.starting = {"cloudidentity": 1}
+        assert new.setup(*LOGIN).exit_code == 1
+        assert not new.google.files and not new.google.calendars

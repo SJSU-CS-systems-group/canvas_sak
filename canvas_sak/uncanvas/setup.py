@@ -146,13 +146,15 @@ def log_in(path):
     return result
 
 
-def run_tests(client, services):
-    """Return whether everything that is required works"""
+def run_tests(client, services, tests=TESTS, last=False):
+    """Return whether everything that is required works, and the tests whose API is not turned on. the
+    last time, they are like the others that don't work"""
     name = f"uncanvas-sak-test-{secrets.token_hex(4)}"
     cleanup = []
     usable = True
+    off = []
     try:
-        for test in TESTS:
+        for test in tests:
             registered = len(cleanup)
             try:
                 if test.service not in services:
@@ -161,6 +163,10 @@ def run_tests(client, services):
                 output(f"{test.name}: works")
             except (GoogleError, KeyboardInterrupt) as e:
                 interrupted = isinstance(e, KeyboardInterrupt)
+                if not interrupted and e.disabled and not last:
+                    output(f"{test.name}: its API is not turned on")
+                    off.append(test)
+                    continue
                 if not interrupted:
                     output(f"{test.name}: does not work: {e}")
                     warn(f"    without it {test.advice}")
@@ -180,7 +186,7 @@ def run_tests(client, services):
                       "please check if it is there, and delete it")
         if interrupted:
             raise KeyboardInterrupt
-    return usable
+    return usable, off
 
 
 def check_setup():
@@ -190,12 +196,16 @@ def check_setup():
         oauth_client.enable_apis(path)
     client, services = log_in(path)
     client.patience = google.API_WAIT if new else 0
+
+    def enable_apis():
+        oauth_client.enable_apis(path)
+        client.patience = google.API_WAIT
+
     try:
         client.email
     except GoogleError as e:
-        if e.disabled and not new:  # the last time ended before they were turned on
-            oauth_client.enable_apis(path)
-            client.patience = google.API_WAIT
+        if e.disabled:
+            enable_apis()
     try:
         info(f"you are logged in to Google as {client.email}")
     except GoogleError as e:
@@ -205,4 +215,8 @@ def check_setup():
     if not click.confirm(f"your school decides what you can do. to find out, is it ok to make these for a test, "
                          f"and delete them again: {made}?"):
         sys.exit(2)
-    sys.exit(0 if run_tests(client, services) else 2)
+    usable, off = run_tests(client, services)
+    if off:
+        enable_apis()
+        usable = run_tests(client, services, off, last=True)[0] and usable
+    sys.exit(0 if usable else 2)

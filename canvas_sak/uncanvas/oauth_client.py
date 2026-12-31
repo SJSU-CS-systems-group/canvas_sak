@@ -203,6 +203,19 @@ def gcloud(*args, **kwargs):
     return result if result and result.returncode == 0 else None
 
 
+def enable_with_gcloud(project, account):
+    """Turn on the APIs, and return whether that worked"""
+    # it prints a token, which nobody should see
+    if not gcloud("auth", "print-access-token", account, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL, timeout=60):
+        if not click.confirm(f"the login of gcloud for {account} has expired. log in again?", default=True):
+            return False
+        if not gcloud("auth", "login", account, "--no-activate", "--force"):
+            return False
+    # it can ask for the password, so it gets the terminal
+    return bool(gcloud("services", "enable", *APIS, f"--project={project}", f"--account={account}"))
+
+
 def enable_apis(path):
     """Turn on what uncanvas-sak uses, in the project of the client. the user chooses the account, or does it"""
     project = project_of(path)
@@ -215,11 +228,10 @@ def enable_apis(path):
             info(f"{number}. {account}")
         info("0. none of them, i'll do it in the browser")
         choice = click.prompt("which one", type=click.IntRange(0, len(accounts)))
-        # it can ask for the password, so it gets the terminal
-        if choice and gcloud("services", "enable", *APIS, f"--project={project}", f"--account={accounts[choice - 1]}"):
-            return
         if choice:
-            error("gcloud could not do it. you can do it in the browser")
+            if enable_with_gcloud(project, accounts[choice - 1]):
+                return
+            error("gcloud did not do it. you can do it in the browser")
     page = f"https://console.cloud.google.com/flows/enableapi?apiid={','.join(APIS)}"
     if project:
         page += f"&project={project}"
