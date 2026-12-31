@@ -329,7 +329,7 @@ class Site:
             text = f"<h3>{escape(item.title)}</h3>"
         else:
             if item.type.startswith("External"):
-                url = getattr(item, "external_url", None) or ""
+                url = (getattr(item, "external_url", None) or "").strip()
                 if not closed and parse_url(url) and parse_url(url).scheme in ("http", "https"):
                     url = self.resolve(url, _Source(item.title, source), f"/courses/{self.course.id}/modules")
                     new_tab = ' target="_blank" rel="noopener"' if item.new_tab else ""

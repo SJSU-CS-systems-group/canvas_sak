@@ -315,10 +315,12 @@ class Discussion(Document):
     def update(self, params=None, **attributes):
         params = {**(params or {}), **attributes}
         assignment = params.pop("assignment", None)
+        date = params.get("delayed_post_at", self.delayed_post_at)
         if params.get("delayed_post_at"):
-            params["posted_at"] = params["delayed_post_at"]
-        elif to_bool(params.get("published")) and not self.published:
-            params["posted_at"] = self.delayed_post_at or to_utc(now())
+            params["posted_at"] = date
+        elif to_bool(params.get("published", self.published)) and (
+                not self.published or not date and self.posted_at and parse_utc(self.posted_at) > now()):
+            params["posted_at"] = date or to_utc(now())
         super().update(params)
         # the assignment of a graded discussion has the same name, and is published with it
         if self.assignment_id:

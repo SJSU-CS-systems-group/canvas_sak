@@ -17,7 +17,7 @@ from canvas_sak.commands.update_assignment import update_assignment
 from canvas_sak.commands.update_assignment_groups import update_assignment_groups
 from canvas_sak.commands.upload_canvas_course import upload_course_content
 from canvas_sak.commands.validate_course_setup import validate_course_setup
-from canvas_sak.uncanvas.course import CourseError, parse_utc, read_yaml, write_yaml
+from canvas_sak.uncanvas.course import CourseError, parse_utc, read_yaml, to_utc, write_yaml
 from canvas_sak.uncanvas_sak import Uncanvas
 from tests.fake_course import run, write_files
 from tests.local_course import LocalCourse
@@ -175,6 +175,19 @@ class TestMadeByHand:
         assert posted.published and abs(datetime.now(timezone.utc) - parse_utc(posted.posted_at)) < timedelta(minutes=1)
         draft.update(message="z")
         assert draft.posted_at == posted.posted_at
+
+    @pytest.mark.parametrize("days, posted_now", [(30, True), (-30, False)])
+    def test_schedule_of_an_announcement_that_is_removed(self, course, tmp_path, days, posted_now):
+        date = to_utc(datetime.now(timezone.utc) + timedelta(days=days))
+        course.create_discussion_topic(title="Exam", message="x", is_announcement=True, delayed_post_at=date)
+        write_files(tmp_path / "content", {"announcements/a.md": "title: Exam\npublish_at:\n\nnew\n"})
+        result = run(upload_course_content, course.reopen(), "--announcements", "true", "--force", "--no-dryrun",
+                     "--source", str(tmp_path / "content"))
+        assert result.exit_code == 0, result.output
+        topic, = course.reopen().get_discussion_topics(only_announcements=True)
+        assert topic.delayed_post_at is None
+        expected = datetime.now(timezone.utc) if posted_now else parse_utc(date)
+        assert abs(expected - parse_utc(topic.posted_at)) < timedelta(minutes=1)
 
     @pytest.mark.parametrize("value, text", [("5", "5"), ("0", "0"), ("2.50", "2.5"), ("yes", "True"), ("no", "False")])
     def test_rubric_with_texts_that_look_like_something_else(self, course, value, text):

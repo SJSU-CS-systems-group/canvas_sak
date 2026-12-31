@@ -234,7 +234,8 @@ class Checkout:
         return True
 
     def is_changed(self):
-        return self.is_open and bool(git(self.directory, "status", "--porcelain"))
+        # the user can have settings that ignore files, or don't show new ones
+        return self.is_open and bool(git(self.directory, "status", "--porcelain", "--ignored", "--untracked-files=normal"))
 
     def save(self, course, message):
         """Push what was changed. returns whether there was something"""
@@ -254,7 +255,7 @@ class Checkout:
         return True
 
     def push(self, message):
-        git(self.directory, "add", "-A")
+        git(self.directory, "add", "-A", "--force")
         try:
             git(self.directory, "config", "user.email")
             identity = []

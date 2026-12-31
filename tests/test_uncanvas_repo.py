@@ -306,6 +306,24 @@ class TestSaving:
         assert uncanvas(*content)[0] == 0
         assert github.text("school/cs-1", "pages/b.html").endswith("\ntheirs") and github.text("school/cs-1", "pages/a.html")
 
+    @pytest.mark.parametrize("settings", ["[core]\n\texcludesFile = {}\n", "[status]\n\tshowUntrackedFiles = no\n", None])
+    def test_files_that_git_ignores(self, github, course, tmp_path, settings):
+        """the user can have settings for the own repos, and the course can have a .gitignore"""
+        (tmp_path / "ignore").write_text("*.zip\n")
+        if settings:
+            (tmp_path / "gitconfig").write_text(settings.format(tmp_path / "ignore"))
+        else:
+            push(github, tmp_path, "school/cs-1", {".gitignore": "*.zip\n"})
+        found, = repo.find_courses()
+        (tmp_path / "lab.zip").write_text("zip")
+        for name in "lab.zip", "again.zip":
+            assert found.upload(str(tmp_path / "lab.zip"), "", name)[0]
+            assert found.checkout.save(found, "x")
+            assert github.text("school/cs-1", f"files/{name}") == "zip"
+        # also if nothing else is changed
+        write_files(found.checkout.directory, {"files/third.zip": "third"})
+        assert found.checkout.save(found, "x") and github.text("school/cs-1", "files/third.zip") == "third"
+
     def test_two_commands_at_the_same_time(self, github, course):
         first, = repo.find_courses()
         first.directory
