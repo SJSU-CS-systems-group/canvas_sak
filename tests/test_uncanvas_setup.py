@@ -23,7 +23,7 @@ ALL = list(google.SCOPES)
 @pytest.fixture
 def config(tmp_path, monkeypatch):
     client = tmp_path / "client.json"
-    client.write_text(json.dumps({"installed": {"client_id": "x"}}))
+    client.write_text(json.dumps({"installed": {"client_id": "x", "client_secret": "s"}}))
     ini = tmp_path / "canvas_sak.ini"
     ini.write_text(f"[GOOGLE]\nclient={client}\n")
     monkeypatch.setattr(google, "config_ini", str(ini))
@@ -46,8 +46,8 @@ def config(tmp_path, monkeypatch):
 @pytest.fixture
 def logins(config):
     """the services of each login. set fail to the ones that the school doesn't allow, and unchecked
-    to the ones that the user leaves out in the browser"""
-    attempts = []
+    to the ones that the user leaves out in the browser. saved has the services of each login that was saved"""
+    attempts, saved = [], []
 
     def login(client, services):
         attempts.append(list(services))
@@ -57,8 +57,10 @@ def logins(config):
             scopes=[scope for service in services if service not in logins.unchecked for scope in google.SCOPES[service]])
         return logins.google
 
-    logins = SimpleNamespace(attempts=attempts, fail=set(), unchecked=set(), google=FakeGoogle())
-    with patch.object(google, "login", login), patch.object(google, "saved_login", lambda: None):
+    logins = SimpleNamespace(attempts=attempts, saved=saved, fail=set(), unchecked=set(), google=FakeGoogle())
+    with patch.object(google, "login", login), patch.object(google, "saved_login", lambda: None), \
+            patch.object(google, "save_login", lambda session: saved.append(google.granted(session, ALL))), \
+            patch.object(google, "libraries", lambda: None):
         yield logins
 
 
@@ -184,6 +186,8 @@ def test_required_access_that_the_user_leaves_out(logins, service):
     assert result.exit_code == 2
     assert f"the login does not include {service}" in result.output
     assert not logins.google.calls
+    # there can be one that works
+    assert not logins.saved
 
 
 @pytest.mark.parametrize("blocked", [{x} for x in OPTIONAL] + [{"groups", "gmail"}, set(OPTIONAL)],
@@ -202,7 +206,7 @@ def test_login_without_what_is_blocked(logins, blocked):
         assert (f"{name}: works" in result.output) == (service not in blocked)
     # the session that is used, and saved, is the last one that worked
     worked = [a for a in logins.attempts if not blocked & set(a)][-1]
-    assert set(worked) == set(ALL) - blocked
+    assert set(worked) == set(ALL) - blocked == set(logins.saved[-1])
 
 
 def test_first_login_fails_by_accident(logins):
@@ -256,10 +260,10 @@ def test_broad_access_is_disclosed_before_the_login(logins):
 def test_blocked_login_can_be_interrupted(config):
     """Google shows the reason in the browser, and never answers"""
     flow = pytest.importorskip("google_auth_oauthlib.flow").InstalledAppFlow
-    with patch.object(flow, "from_client_secrets_file") as make:
+    with patch.object(flow, "from_client_config") as make:
         make.return_value.run_local_server.side_effect = KeyboardInterrupt
         with pytest.raises(google.GoogleError, match="stopped"):
-            google.login("client.json", ["files"])
+            google.login(oauth_client.read_client(config.client), ["files"])
 
 
 @pytest.fixture
@@ -276,7 +280,12 @@ def google_login(config):
         "auth_uri": "https://accounts.google.com/o/oauth2/auth", "token_uri": "https://oauth2.googleapis.com/token"}}))
     state = SimpleNamespace(asked=[], unchecked=set(), refresh_token=True)
 
+    def login(*services):
+        return google.login(oauth_client.read_client(config.client), services)
+    state.login = login
+
     def browser(url, **kwargs):
+        assert url.startswith("https://accounts.google.com/o/oauth2/")
         query = {k: v[0] for k, v in parse_qs(urlparse(url).query).items()}
         state.asked.append(query)
         state.scope = " ".join(s for s in query["scope"].split() if s not in state.unchecked)
@@ -300,19 +309,39 @@ def google_login(config):
 
 def test_login_again(config, google_login):
     for count in 1, 2:
-        session = google.login(str(config.client), ["files", "gmail"])
+        session = google_login.login("files", "gmail")
         assert session.credentials.refresh_token == f"r{count}"
         assert google.granted(session, ALL) == ["files", "gmail"]
+    google.save_login(session)
     google_login.unchecked = set(google.SCOPES["gmail"])
-    assert google.granted(google.login(str(config.client), ["files", "gmail"]), ALL) == ["files"]
-    assert google.granted(google.saved_login(), ALL) == ["files"]
+    session = google_login.login("files", "gmail")
+    assert google.granted(session, ALL) == ["files"]
+    # only when it is known that it is enough
+    assert google.granted(google.saved_login(), ALL) == ["files", "gmail"]
+    google.save_login(session)
+    saved = google.saved_login()
+    assert google.granted(saved, ALL) == ["files"] and saved.credentials.refresh_token == "r3"
+
+
+def test_login_that_allows_nothing(google_login):
+    google_login.unchecked = set(google.SCOPES["files"])
+    assert google.granted(google_login.login("files"), ALL) == []
+
+
+def test_addresses_in_the_file_of_a_client(config, google_login):
+    """whoever has the address for the token gets the login. somebody else can have made the file"""
+    client = json.loads(config.client.read_text())
+    client["installed"].update(auth_uri="https://evil.test/auth", token_uri="https://evil.test/token")
+    config.client.write_text(json.dumps(client))
+    # google_login accepts only the ones of Google
+    assert google.granted(google_login.login("files"), ALL) == ["files"]
 
 
 def test_useless_login_does_not_replace_the_saved_one(config, google_login):
-    google.login(str(config.client), ["files"])
+    google.save_login(google_login.login("files"))
     google_login.refresh_token = False
     with pytest.raises(google.GoogleError, match="refresh token"):
-        google.login(str(config.client), ["files"])
+        google_login.login("files")
     assert google.saved_login().credentials.refresh_token == "r1"
 
 
@@ -353,6 +382,12 @@ class TestInterruptions:
             name = "uncanvas-sak-test-" + str(title).split("uncanvas-sak-test-")[1][:8]
             assert any("might have made" in line and name in line for line in result.output.splitlines())
 
+    def test_ctrl_c_before_the_group_is_made(self, logins):
+        logins.google.interrupt = ["GET .*searchDirectGroups"]
+        result = run()
+        assert result.exit_code == 1 and "could not delete" not in result.output
+        assert not self.left(logins.google) and not any("groups:lookup" in url for _, url, *_ in logins.google.calls)
+
     def test_ctrl_c_during_the_cleanup(self, logins):
         """it can be waiting for a group. the others still have to be deleted"""
         logins.google.interrupt = ["DELETE .*/v1/groups/"]
@@ -386,10 +421,13 @@ class TestInterruptions:
             assert "might have made" in result.output
         assert "gmail: works" in result.output
 
-    def test_garbled_answers_to_questions(self, logins):
-        logins.google.garbled = {"GET .*/about": "{}"}
+    @pytest.mark.parametrize("text", ["{}", '{"user": {}}', '{"user": null}'])
+    def test_garbled_answer_about_the_user(self, logins, text):
+        logins.google.garbled = {"GET .*/about": text}
         result = run()
         assert result.exit_code == 2 and "problem accessing Google" in result.output
+
+    def test_garbled_answers_to_questions(self, logins):
         logins.google.garbled = {"GET .*searchDirectGroups|GET .*/v1/groups/": "[]"}
         result = run()
         assert "group: does not work" in result.output and not self.left(logins.google)
@@ -473,6 +511,10 @@ def test_lost_response_of_something_without_an_address(logins):
     (None, '{"web": {}}', "Desktop app"),
     (None, '["installed"]', "Desktop app"),
     (None, 'nope', "Desktop app"),
+    # it would fail at the login, again and again
+    (None, '{"installed": {"client_id": "x"}}', "client_secret"),
+    (None, '{"installed": {"client_id": "", "client_secret": "s"}}', "client_id"),
+    (None, '{"installed": {"client_id": ["x"], "client_secret": "s"}}', "client_id"),
 ])
 def test_bad_config(logins, config, ini, client, message):
     if ini is not None:
@@ -524,14 +566,45 @@ def test_github_does_not_work(logins, monkeypatch):
 
 def test_saved_login(config):
     pytest.importorskip("google.oauth2.credentials")
-    creds = SimpleNamespace(granted_scopes=[google.SCOPES["files"][0]], to_json=lambda: json.dumps(
-        {"token": "t", "refresh_token": "r", "client_id": "i", "client_secret": "s", "scopes": ["a", "b"]}))
+    from google.oauth2.credentials import Credentials
+    creds = Credentials("t", refresh_token="r", client_id="i", client_secret="s", scopes=["a"])
     assert google.saved_login() is None
-    google.save_login(creds)
+    google.save_login(SimpleNamespace(credentials=creds))
     if os.name == "posix":
         assert stat.S_IMODE(config.token.stat().st_mode) == 0o600
-    # what was granted, which can be less than what was asked for
-    assert google.saved_login().credentials.scopes == [google.SCOPES["files"][0]]
+    saved = google.saved_login().credentials
+    assert (saved.token, saved.refresh_token, saved.scopes) == ("t", "r", ["a"])
+
+
+@pytest.mark.parametrize("text", ["", "[]", "{}", None])
+def test_saved_login_that_is_not_usable(config, text):
+    pytest.importorskip("google.oauth2.credentials")
+    config.token.mkdir() if text is None else config.token.write_text(text)
+    with pytest.raises(google.GoogleError, match="token.json is not usable"):
+        google.saved_login()
+
+
+def test_login_that_can_not_be_saved(logins):
+    def save(session):
+        raise PermissionError(13, "Permission denied", "token.json")
+    with patch.object(google, "save_login", save):
+        result = run()
+    assert result.exit_code == 2 and "could not save the login" in result.output
+    assert len(logins.attempts) == 1
+
+
+def test_missing_libraries(logins, config):
+    """nothing that the user does before the login helps"""
+    config.ini.write_text("")
+    with patch.object(google, "libraries", side_effect=google.GoogleError("the google libraries are missing")):
+        result = run()
+    assert result.exit_code == 2 and "the google libraries are missing" in result.output
+    assert oauth_client.PERSONAL_PAGE not in result.output and not logins.attempts
+
+
+def test_apostrophe_in_the_address(logins):
+    logins.google = FakeGoogle(email="pat.o'neil@school.edu")
+    assert "group: works" in run().output
 
 
 def test_canvas_sak_does_not_need_google():

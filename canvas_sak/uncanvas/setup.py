@@ -48,11 +48,12 @@ def try_public_calendar(client, name, cleanup):
 
 def try_group(client, name, cleanup):
     address = f"{name}@{client.email.partition('@')[2]}"
+    customer = client.customer()
     group = None
     # before making it, because that can take a while, and it can still appear after an interruption
     cleanup.append((f"group {address}", lambda: client.delete_group(address, group)))
     try:
-        group = client.create_group(address, name)
+        group = client.create_group(address, name, customer)
     except GoogleError as e:
         if not e.uncertain:
             cleanup.pop()
@@ -95,6 +96,8 @@ def get_client():
         error(f"there was a problem reading {google.config_ini}: {e}")
     except OSError as e:
         error(f"could not save the client: {e}")
+    except ValueError as e:
+        error(e)
     sys.exit(2)
 
 
@@ -119,7 +122,7 @@ def log_in(path):
         """Return a Google and the services that the user allowed, or None if the login fails"""
         info(f"log in with your school account in the browser, for {', '.join(services)}")
         try:
-            session = google.login(path, services)
+            session = google.login(oauth_client.read_client(path), services)
         except GoogleError as e:
             error(f"the login failed: {e}")
             return None
@@ -128,6 +131,11 @@ def log_in(path):
         if missing:
             error(f"the login does not include {', '.join(missing)}, which uncanvas-sak needs. "
                   "run this again, and leave everything checked in the browser")
+            sys.exit(2)
+        try:
+            google.save_login(session)
+        except OSError as e:
+            error(f"could not save the login: {e}")
             sys.exit(2)
         return Google(session), granted
 
@@ -205,6 +213,11 @@ def check_github():
 def check_setup():
     """Check GitHub, log in to Google, and try everything that uncanvas-sak needs. exits with 0 if it is usable"""
     check_github()
+    try:
+        google.libraries()
+    except GoogleError as e:
+        error(e)
+        sys.exit(2)
     path, new = get_client()
     if new:
         oauth_client.enable_apis(path)
