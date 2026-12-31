@@ -221,13 +221,33 @@ class TestWithoutModulesFile:
         assert result.exit_code == 1 and "no modules file" in result.output
         assert not new.assignments
 
-    @pytest.mark.parametrize("args", [("--all",), (*ASSIGNMENTS, "--modules")])
-    @pytest.mark.parametrize("make", [lambda path: path.mkdir(), lambda path: path.symlink_to("gone")])
-    def test_modules_is_something_else(self, new, content, args, make):
-        make(content / "modules")
-        result = upload(new, content, *args)
-        assert result.exit_code == 1 and "no modules file" in result.output
-        assert not new.assignments
+    @pytest.mark.parametrize("name, option, kind", [
+        ("modules", "--modules", "file"), ("ASSIGNMENT_RUBRICS.md", "--rubrics", "file"),
+        ("rubrics", "--rubrics", "directory"), ("pages", "--pages", "directory"), ("files", "--files", "directory"),
+        ("discussions", "--discussions", "directory")])
+    @pytest.mark.parametrize("is_link", [False, True])
+    def test_something_else(self, new, content, name, option, kind, is_link):
+        """nothing is uploaded before that is noticed, and it is not taken for something that isn't there"""
+        path = content / name
+        if is_link:
+            path.symlink_to("gone")
+        elif kind == "file":
+            path.mkdir()
+        else:
+            path.write_text("x")
+        for args in ("--all",), (*ASSIGNMENTS, option):
+            result = upload(new, content, *args)
+            assert result.exit_code == 1 and f"{name} in {content} is not a {kind}" in result.output, result.output
+            assert not new.assignments
+        # it doesn't matter for the others
+        assert upload(new, content, *ASSIGNMENTS).exit_code == 0
+
+    @pytest.mark.parametrize("name", ["modules", "announcements"])
+    def test_only_something_else(self, new, content, name):
+        (content / "wrong").mkdir()
+        (content / "wrong" / name).symlink_to("gone")
+        result = upload(new, content / "wrong", "--all")
+        assert result.exit_code == 1 and f"{name} in {content / 'wrong'} is not a" in result.output
 
     @pytest.mark.parametrize("dryrun", [False, True])
     def test_wrong_directory(self, new, content, dryrun):
