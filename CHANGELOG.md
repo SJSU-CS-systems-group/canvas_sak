@@ -7,9 +7,15 @@
   headers as the ones from `export-to-md`. `--all` now uploads assignments, but
   not announcements, because students would be notified: use
   `--announcements true`
+- discussions that `download-course-content` wrote can be uploaded: they have the
+  headers that `upload-course-content` needs, including the points and dates of
+  graded discussions, and when a discussion opens and closes (`publish_at` and
+  `lock_at`). files without a `title:` header, such as the ones from
+  earlier versions, are reported instead of stopping the upload
+- removed the `min-grade-analyzer` command
 - `upload-course-content` exits with status 1 if something could not be uploaded, or a
   rubric could not be attached, and `--modules` no longer makes an empty assignment or
-  discussion in its place. that includes assignment files without a `title`
+  discussion in its place. that includes files without a `title`
 - `upload-course-content --all` works without a `modules` file, and `--modules` says that
   there is none before it uploads anything, instead of crashing halfway
 - `upload-course-content`: a `--source` that doesn't exist, or has no course content with

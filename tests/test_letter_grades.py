@@ -2,7 +2,7 @@
 
 import pytest
 
-from canvas_sak.core import to_letter_grade, points_to_letter, letter_grades
+from canvas_sak.core import points_to_letter
 
 
 class TestPointsToLetter:
@@ -32,24 +32,3 @@ class TestPointsToLetter:
 
     def test_round_is_added(self):
         assert points_to_letter(89, 1) == "A-"
-
-
-class TestToLetterGrade:
-    def test_aligned_with_letter_grades_table(self):
-        """to_letter_grade should agree with the letter_grades table at the
-        coarse A/B/C/D/F level."""
-        # Pick the coarse buckets from the table.
-        for points, letter in letter_grades:
-            coarse = letter[0]  # 'A+' -> 'A', 'B-' -> 'B', etc.
-            assert to_letter_grade(points) == coarse, \
-                f"score {points} should be {coarse} but got {to_letter_grade(points)}"
-
-    def test_boundary_90_is_A(self):
-        assert to_letter_grade(90) == "A"
-
-    def test_boundary_80_is_B(self):
-        assert to_letter_grade(80) == "B"
-
-    def test_below_60_is_F(self):
-        assert to_letter_grade(59) == "F"
-        assert to_letter_grade(0) == "F"

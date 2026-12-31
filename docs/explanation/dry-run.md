@@ -32,7 +32,7 @@ where you check your data file was right.
 
 ## which commands do this
 
-17 of the 33 commands take `--dryrun/--no-dryrun`, and for those the default is always
+17 of the 32 commands take `--dryrun/--no-dryrun`, and for those the default is always
 `--dryrun`:
 
 `archive-inbox` · `code-similarity` · `derive-assignment-score` ·
