@@ -7,7 +7,7 @@ import pytest
 
 from canvas_sak.commands.download_canvas_course import download_course_content
 from canvas_sak.commands.upload_canvas_course import upload_course_content
-from tests.fake_course import HOST, FakeCourse, run, snapshot, write_files
+from tests.fake_course import HOST, FakeCourse, Item, run, snapshot, write_files
 
 
 @pytest.fixture
@@ -74,6 +74,23 @@ class TestFailures:
         result = upload(new, content, "--all", "--force")
         assert result.exit_code == 1
         assert [i.title for i in new.modules[0].items] == ["Lab 3", "read", "Lab 4"]
+
+    @pytest.mark.parametrize("dryrun", [True, False])
+    def test_file_without_a_title(self, new, content, dryrun):
+        """any assignment that is missing can be the one in the file"""
+        new.create_assignment({"name": "Lab 5"})
+        write_files(content, {"assignments/a.md": "# Lab 3\n\nthree\n",
+                              "modules": "# Week 1\n  * Lab 3; Assignment\n  * Lab 4; Assignment\n"
+                                         "  * Lab 5; Assignment\n  * a; File; target=course files/a.txt\n"})
+        result = upload(new, content, "--all", dryrun=dryrun)
+        assert result.exit_code == 1
+        assert "not uploaded: Assignment a.md\n" in result.output
+        assert "skipping item Lab 3 in Week 1" in result.output
+        assert "would create item Lab 3" not in result.output
+        if not dryrun:
+            assert [a.name for a in new.assignments] == ["Lab 5", "Lab 4"]
+            # only what can be missing because of it
+            assert [i.title for i in new.modules[0].items] == ["Lab 4", "Lab 5", "a"]
 
     def test_failed_discussion(self, new, content):
         write_files(content, {"modules": "# Week 1\n  * Week; Discussion\n",
@@ -210,6 +227,32 @@ class TestDiscussions:
             assert all(part in message for part in ["Week.md", "Week-2.md", *(str(t["id"]) for t in before)])
             assert snapshot(new.topics) == before
 
+    @pytest.mark.parametrize("dryrun", [True, False])
+    def test_downloaded_by_an_earlier_version(self, new, content, dryrun):
+        """without a title. an empty discussion in its place would look like the real one to the next upload"""
+        write_files(content, {"modules": "# Week 1\n  * Week; Discussion\n  * talk; Discussion; target=Week 2\n",
+                              "discussions/Week.md": "# Week\none\n", "discussions/b.md": "title: Week 2\n\ntwo\n"})
+        result = upload(new, content, *DISCUSSIONS, "--modules", dryrun=dryrun)
+        assert result.exit_code == 1 and "not uploaded: Discussion Week.md\n" in result.output
+        assert "skipping item Week in Week 1" in result.output
+        if not dryrun:
+            assert [t.title for t in new.topics] == ["Week 2"]
+            write_files(content, {"discussions/Week.md": "title: Week\n\none\n"})
+            assert upload(new, content, *DISCUSSIONS, "--modules").exit_code == 0
+            topic = next(t for t in new.topics if t.title == "Week")
+            assert topic.message == "<p>one</p>"
+            assert topic.id in [i.content_id for i in new.modules[0].items]
+
+    @pytest.mark.parametrize("graded", [True, False])
+    def test_force_keeps_the_grading_type(self, new, content, graded):
+        """there is no header for it"""
+        new.create_discussion_topic(title="Week", **({"assignment": {"grading_type": "letter_grade"}} if graded else {}))
+        write_files(content, {"discussions/a.md": "title: Week\npoints: 5\n\nx\n"})
+        assert upload(new, content, *DISCUSSIONS, "--force").exit_code == 0
+        assignment, = new.assignments
+        assert assignment.points_possible == 5
+        assert assignment.grading_type == ("letter_grade" if graded else "points")
+
     def test_force_updates_the_only_one(self, old, new, content):
         old.create_discussion_topic(title="Week", message="<p>one</p>")
         topic = new.create_discussion_topic(title="Week", message="<p>old</p>")
@@ -269,3 +312,163 @@ def test_announcement_keeps_its_closing_time_and_options(old, new, content):
 
 def same_time(a, b):
     return a == b or None not in (a, b) and datetime.fromisoformat(a) == datetime.fromisoformat(b.replace("Z", "+00:00"))
+
+
+class TestFileNames:
+    """download_files replaces the spaces in names, but everything still has to refer to the same file"""
+
+    def add(self, course, tmp_path, *names):
+        for name in names:
+            source = tmp_path / "x"
+            source.write_text(f"content of {name}")
+            parent, _, base = name.rpartition("/")
+            course.upload(str(source), parent_folder_path=parent, name=base)
+        return {f"{f.folder}/{f.display_name}": f.id for f in course.files}
+
+    def refer(self, course, *ids):
+        """from an assignment and a module"""
+        course.create_assignment({"name": "Lab", "description": "".join(
+            f'<a href="{HOST}/courses/{course.id}/files/{id}?wrap=1">x</a>' for id in ids)})
+        module = course.create_module({"name": "Week 1"})
+        for id in ids:
+            module.create_module_item({"title": f"item {id}", "type": "File", "indent": 0, "content_id": id})
+
+    def referred(self, course):
+        """the contents of what the assignment and the module refer to"""
+        contents = {f.id: f.content.decode() for f in course.files}
+        links = re.findall(rf"/courses/{course.id}/files/(\d+)", course.assignments[0].description)
+        return [contents.get(int(id)) for id in links], [contents.get(i.content_id) for i in course.modules[0].items]
+
+    @pytest.mark.parametrize("args", [[], ["--force"]])
+    def test_upload_twice(self, old, new, content, tmp_path, args):
+        ids = self.add(old, tmp_path, "spec 1.pdf", "my pics/a b.png")
+        self.refer(old, *ids.values())
+        download(old, content, "--all")
+        expected = ["content of spec 1.pdf", "content of my pics/a b.png"]
+        for _ in range(2):
+            result = upload(new, content, "--all", *args)
+            assert result.exit_code == 0, result.output
+            assert self.referred(new) == (expected, expected)
+            assert len(new.files) == 2
+        # not in a folder called course_files
+        assert {f.folder for f in new.files} == {"course files", "course files/my_pics"}
+
+    def test_upload_to_the_same_course(self, old, content, tmp_path):
+        ids = self.add(old, tmp_path, "spec 1.pdf")
+        self.refer(old, *ids.values())
+        download(old, content, "--all")
+        old.modules.clear()
+        before = snapshot(old.files)
+        result = upload(old, content, "--all", "--force")
+        assert result.exit_code == 0
+        assert len(old.files) == 1 and self.referred(old) == (["content of spec 1.pdf"],) * 2
+        # the name in the course is kept
+        assert [f.display_name for f in old.files] == [f["display_name"] for f in before]
+
+    @pytest.mark.parametrize("names", [["a b.txt", "a_b.txt"], ["a_b.txt", "a b.txt"], ["x y/a.txt", "x_y/a.txt"]])
+    def test_names_that_become_the_same(self, old, new, content, tmp_path, names):
+        ids = self.add(old, tmp_path, *names)
+        self.refer(old, *ids.values())
+        download(old, content, "--all")
+        expected = [f"content of {name}" for name in names]
+        for course in new, new, old:
+            assert upload(course, content, "--all").exit_code == 0
+            assert self.referred(course) == (expected, expected)
+
+    def test_modules_from_before(self, new, content):
+        """and from export-to-md: these have the name in the course"""
+        write_files(content, {"files/course_files/spec_1.pdf": "pdf",
+                              "modules": "# Week 1\n  * spec 1.pdf; File; target=course files/spec 1.pdf\n"})
+        assert upload(new, content, "--files", "--modules").exit_code == 0
+        assert [f.content for f in new.files] == [b"pdf"]
+        assert new.modules[0].items[0].content_id == new.files[0].id
+
+    def test_existing_files(self, new, content):
+        write_files(content, {"files/a.txt": "one"})
+        assert upload(new, content, "--files").exit_code == 0
+        write_files(content, {"files/a.txt": "two"})
+        result = upload(new, content, "--files")
+        assert "a.txt already exists" in result.output and "--force" in result.output
+        assert [f.content for f in new.files] == [b"one"]
+        assert "would upload a.txt" in upload(new, content, "--files", "--force", dryrun=True).output
+        upload(new, content, "--files", "--force")
+        assert [f.content for f in new.files] == [b"two"]
+
+    @pytest.mark.parametrize("args", [[], ["--files"]])
+    def test_other_local_file(self, new, content, tmp_path, args):
+        """export-to-md keeps the spaces, so both names can be there"""
+        self.add(new, tmp_path, "a b.txt")
+        write_files(content, {"files/course files/a b.txt": "content of a b.txt", "files/course files/a_b.txt": "other",
+                              "assignments/a.md": "title: Lab\n\n[1](<../files/course files/a b.txt>) "
+                                                  "[2](<../files/course files/a_b.txt>)\n",
+                              "modules": "# Week 1\n  * a; File; target=course files/a b.txt\n"
+                                         "  * b; File; target=course files/a_b.txt\n"})
+        assert upload(new, content, *ASSIGNMENTS, "--modules", *args).exit_code == 0
+        assert self.referred(new) == (["content of a b.txt", "other"],) * 2
+
+    @pytest.mark.parametrize("args", [["--files"], ASSIGNMENTS])
+    def test_placeholder_is_replaced(self, new, content, args):
+        """the modules make one for a file that isn't there"""
+        write_files(content, {"modules": "# Week 1\n  * a; File; target=course files/a.txt\n",
+                              "assignments/a.md": "title: Lab\n\n[a](../files/a.txt)\n"})
+        assert upload(new, content, "--modules").exit_code == 0
+        assert len(new.files) == 1
+        write_files(content, {"files/a.txt": "real"})
+        assert upload(new, content, *args).exit_code == 0
+        assert [f.content for f in new.files] == [b"real"]
+        assert new.modules[0].items[0].content_id == new.files[0].id
+
+
+class TestRubricFailures:
+    RUBRIC = "Lab Rubric (10 pts)\n* Works (10 pts)\n  - Full (10 pts)\n  - None (0 pts)\n"
+
+    @pytest.fixture(autouse=True)
+    def files(self, content, new):
+        write_files(content, {"rubrics/Lab.md": self.RUBRIC, "ASSIGNMENT_RUBRICS.md": "Lab Rubric (10 pts)\n  - Lab\n",
+                              "assignments/lab.md": "title: Lab\n\nx\n", "modules": ""})
+        self.attached = []
+        new.create_rubric = lambda rubric: {"rubric": Item(id=77)}
+        new.create_rubric_association = lambda rubric_association: self.attached.append(rubric_association)
+
+    def fail(self, **kwargs):
+        raise Exception("boom")
+
+    def test_works(self, new, content):
+        """in a new course, where a dry run can't find the assignments yet"""
+        assert upload(new, content, "--all", dryrun=True).exit_code == 0
+        assert not self.attached
+        assert upload(new, content, "--all").exit_code == 0
+        assert len(self.attached) == 1
+
+    def test_create_fails(self, new, content):
+        new.create_rubric = self.fail
+        result = upload(new, content, "--all")
+        assert result.exit_code == 1 and "not uploaded: Rubric Lab Rubric\n" in result.output
+        assert not self.attached and [a.name for a in new.assignments] == ["Lab"]
+
+    def test_attach_fails(self, new, content):
+        new.create_rubric_association = self.fail
+        result = upload(new, content, "--all")
+        assert result.exit_code == 1 and "not uploaded: Rubric Lab Rubric for Lab\n" in result.output
+
+    @pytest.mark.parametrize("dryrun", [True, False])
+    def test_what_is_skipped(self, new, content, dryrun):
+        """like assignments that can't be matched"""
+        new.create_assignment({"name": "Same"})
+        new.create_assignment({"name": "Same"})
+        write_files(content, {
+            "rubrics/b.md": self.RUBRIC.replace("Works", "Other"),  # the same title
+            "rubrics/c.md": self.RUBRIC.replace("Lab", "Third"),
+            "rubrics/d.md": self.RUBRIC.replace("Lab", "Fourth"),
+            "rubrics/e.md": "Fifth Rubric (10 pts)\nWorks: 10 points\n",
+            "ASSIGNMENT_RUBRICS.md": "Third Rubric (10 pts)\n  - Same\nFourth Rubric (10 pts)\n  - Lab\n"
+                                     "Nope (1 pts)\n  - Lab\n"})
+        result = upload(new, content, "--all", dryrun=dryrun)
+        assert result.exit_code == 1
+        line = next(line for line in result.output.splitlines() if line.startswith("not uploaded"))
+        assert line == "not uploaded: Rubric Lab Rubric, Rubric Nope, Rubric Third Rubric for Same, Rubric e.md"
+
+    def test_missing_assignment(self, new, content):
+        write_files(content, {"ASSIGNMENT_RUBRICS.md": "Lab Rubric (10 pts)\n  - Lab 9\n"})
+        result = upload(new, content, "--all")
+        assert result.exit_code == 1 and "not uploaded: Rubric Lab Rubric for Lab 9" in result.output

@@ -40,7 +40,7 @@ class FakeCourse:
         assert params["name"]
         self.assignments.append(self.new("assignments", **{
             "description": None, "points_possible": None, "assignment_group_id": self.groups[0].id, "published": False,
-            "submission_types": ["none"], "unlock_at": None, "due_at": None, "lock_at": None, **params}))
+            "grading_type": "points", "submission_types": ["none"], "unlock_at": None, "due_at": None, "lock_at": None, **params}))
         return self.assignments[-1]
 
     def create_discussion_topic(self, assignment=None, is_announcement=False, **params):
@@ -48,16 +48,26 @@ class FakeCourse:
             "message": None, "delayed_post_at": None, "lock_at": None, "allow_rating": False,
             "only_graders_can_rate": False, "published": True, "assignment_id": None, **params})
         topic.is_announcement = is_announcement
-        if assignment is not None:
-            topic.assignment_id = self.create_assignment(
-                {"name": params["title"], "submission_types": ["discussion_topic"], **assignment}).id
+
+        def update(assignment=None, **params):
+            topic.__dict__.update(params)
+            if assignment is not None and topic.assignment_id is None:
+                topic.assignment_id = self.create_assignment(
+                    {"name": topic.title, "submission_types": ["discussion_topic"], **assignment}).id
+            elif assignment is not None:
+                next(a for a in self.assignments if a.id == topic.assignment_id).edit(assignment)
+
+        topic.update = update
+        topic.update(assignment)
         self.topics.append(topic)
         return topic
 
     def create_module(self, params):
-        module = Item(id=next(self.ids), name=params["name"], items=[])
+        module = Item(id=next(self.ids), name=params["name"], items=[], unlock_at=None, published=True,
+                      require_sequential_progress=False, prerequisite_module_ids=[])
         module.get_module_items = lambda: module.items
-        module.create_module_item = lambda item: module.items.append(Item(**item))
+        module.create_module_item = lambda item: module.items.append(
+            Item(**{"published": True, **item, "indent": int(item["indent"])}))
         self.modules.append(module)
         return module
 
@@ -71,8 +81,12 @@ class FakeCourse:
         file = Item(id=id, display_name=name, folder="/".join([ROOT, *folders]), content=content, size=len(content),
                     url=f"{HOST}/files/{id}/download?verifier=x")
         file.download = lambda target: open(target, "wb").write(content)
-        # canvas replaces a file that has the same name
-        self.files = [f for f in self.files if (f.folder, f.display_name) != (file.folder, name)] + [file]
+        # canvas replaces a file that has the same name, and changes the module items
+        replaced = [f for f in self.files if (f.folder, f.display_name) == (file.folder, name)]
+        self.files = [f for f in self.files if f not in replaced] + [file]
+        for item in (item for module in self.modules for item in module.items):
+            if getattr(item, "content_id", None) in [f.id for f in replaced]:
+                item.content_id = id
         return True, {"id": id, "url": file.url}
 
     def get_folders(self):
@@ -83,8 +97,11 @@ class FakeCourse:
     def get_discussion_topics(self, only_announcements=False):
         return [t for t in self.topics if t.is_announcement == only_announcements]
 
-    def get_assignments(self):
+    def get_assignments(self, include=()):
         return list(self.assignments)
+
+    def get_files(self):
+        return list(self.files)
 
     def get_assignment_groups(self):
         return self.groups
@@ -102,6 +119,7 @@ def run(command, course, *args):
     """Run a command on a course, as a new process would"""
     path = command.callback.__module__
     with patch(f"{path}.get_canvas_object"), patch(f"{path}.get_course", return_value=course), \
+            patch(f"{path}.get_courses", return_value=[course]), \
             patch.dict(core.rr4name, clear=True), patch.dict(core.rr4id, clear=True), \
             patch.dict(core.rr4url, clear=True), patch.dict(core.course_modules, clear=True):
         result = CliRunner().invoke(command, ["C", *args])

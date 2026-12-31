@@ -11,12 +11,19 @@
   headers that `upload-course-content` needs, including the points and dates of
   graded discussions, and when a discussion opens and closes (`publish_at` and
   `lock_at`). files without a `title:` header, such as the ones from
-  earlier versions, are skipped with a warning instead of stopping the upload
+  earlier versions, are reported instead of stopping the upload
 - removed the `min-grade-analyzer` command
-- `upload-course-content` exits with status 1 if something could not be uploaded, and
-  `--modules` no longer makes an empty assignment or discussion in its place
+- `upload-course-content` exits with status 1 if something could not be uploaded, or a
+  rubric could not be attached, and `--modules` no longer makes an empty assignment or
+  discussion in its place. that includes files without a `title`
 - `upload-course-content`: links to something in the `files` directory work after
   uploading, like images do
+- `upload-course-content --files`: downloaded files go back to the folder that they
+  come from, instead of a folder called `course_files`, and `spec_1.pdf` is
+  recognized as the `spec 1.pdf` that a module refers to, which used to get an empty
+  file. files that are already in the course are only replaced with `--force`
+- `download-course-content --files`: files whose names only differ in spaces are all
+  downloaded
 - `code-similarity` skips a submission that can't be downloaded, instead of
   comparing the error page
 - `upload-course-content` and `download-course-content` handle rubrics with

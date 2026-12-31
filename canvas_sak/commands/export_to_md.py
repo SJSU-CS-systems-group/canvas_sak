@@ -115,14 +115,7 @@ class CourseExport:
         return parse_xml(self.archive.read(name)) if name in self.names else None
 
     def add(self, identifier, type, title, path, data=None):
-        base, ext = posixpath.splitext(path)
-        count = 1
-        # not every filesystem is case sensitive
-        while path.lower() in self.paths:
-            count += 1
-            path = f"{base}-{count}{ext}"
-        self.paths.add(path.lower())
-        self.resources[identifier] = Resource(type, title, path, data)
+        self.resources[identifier] = Resource(type, title, unique_name(path, self.paths), data)
 
     def read(self):
         root = self.read_xml("course_settings/assignment_groups.xml")

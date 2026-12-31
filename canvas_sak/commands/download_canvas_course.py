@@ -1,8 +1,8 @@
 from bs4 import BeautifulSoup
 
 from canvas_sak.commands.rubrics import fetch_rubrics, rubric_files
-from canvas_sak.commands.upload_canvas_course import (ASSIGNMENT_DATES, TOPIC_DATES, TOPIC_FLAGS,
-                                                      is_plain_assignment, page_name_to_url)
+from canvas_sak.commands.upload_canvas_course import (ASSIGNMENT_DATES, CANVAS_FILES_ROOT, TOPIC_DATES, TOPIC_FLAGS,
+                                                      course_file_path, is_plain_assignment, page_name_to_url)
 from canvas_sak.core import *
 from canvas_sak.html_to_md import html_to_md
 from canvas_sak.md2fhtml import *
@@ -16,7 +16,11 @@ def download_modules(course, target, dryrun):
     def named_inner_module_to_str(module_item):
         module_item_target_name = None
         if hasattr(module_item, 'content_id'):
-            module_item_target_name = rr4id[module_item.type + str(module_item.content_id)].name
+            record = rr4id[module_item.type + str(module_item.content_id)]
+            module_item_target_name = record.name
+            if record.type == "File" and local_names[record.id] != despace(record.name):
+                # the name that upload-course-content gives it
+                module_item_target_name = f"{CANVAS_FILES_ROOT}/{course_file_path('files/' + local_names[record.id])}"
         else:
             module_item_target_name = rr4url[module_item.page_url].name
 
@@ -40,6 +44,7 @@ def download_modules(course, target, dryrun):
     }
 
     top_modules = []
+    local_names = local_file_names()
     id2name = {}
     rendered = ''
     for module in course.get_modules():
@@ -118,14 +123,24 @@ def topic_headers(get, graded=None):
     return {**graded, **headers, **{name: "true" for name in TOPIC_FLAGS if get(name).lower() == "true"}}
 
 
+def local_file_names():
+    """Return {id: path relative to the files directory} of what download_files makes of the files of the course.
+
+    whitespace is replaced. if that makes two names the same, the ones that didn't change much come first"""
+    files = [rr for rr in rr4id.values() if rr.type == "File"]
+    used = set()
+    return {rr.id: unique_name(despace(rr.name), used)
+            for rr in sorted(files, key=lambda rr: (len(re.findall(r"\s", rr.name)), rr.id))}
+
+
 def downloaded_file(course, url):
     """Return the path, relative to the content directory, that download_files uses for the file of the
     course at url. it is None if the url is something else, and "" if the course doesn't have the file"""
     m = re.match(rf"(?:(?:https?://[^/]+)?/courses/{course.id})?/files(?:/(\d+)|/?\?(?:.*&)?preview=(\d+))", url)
     if not m:
         return None
-    record = rr4id.get("File" + (m.group(1) or m.group(2)))
-    return "files/" + despace(record.name) if record else ""
+    name = local_file_names().get(int(m.group(1) or m.group(2)))
+    return f"files/{name}" if name else ""
 
 
 def description_to_md(course, title, html, target, dryrun):
@@ -156,13 +171,7 @@ def save_descriptions(course, items, target, dryrun):
     names = set()
     for headers, html in items:
         title = headers["title"]
-        name = discussion_filename(title)
-        stem, count = name[:-len(".md")], 1
-        while name in names:
-            count += 1
-            name = f"{stem}-{count}.md"
-        names.add(name)
-        target_file = os.path.join(target, name)
+        target_file = os.path.join(target, unique_name(discussion_filename(title), names))
         if os.path.exists(target_file):
             info(f"{target_file} already exists for {title}")
             continue
@@ -237,6 +246,7 @@ def download_files(course, target, dryrun):
 
     error_seen = False
     to_download = []
+    local_names = local_file_names()
     for folder in course.get_folders():
         target_dir = os.path.join(target, despace(str(folder)))
         if os.path.exists(target_dir):
@@ -252,7 +262,7 @@ def download_files(course, target, dryrun):
 
         for file in folder.get_files():
             full_name = os.path.join(str(folder), str(file))
-            target_file = os.path.join(target_dir, despace(str(file)))
+            target_file = os.path.join(target, local_names[file.id])
             if dryrun:
                 info(f"would download {full_name} to {target_file}")
             else:

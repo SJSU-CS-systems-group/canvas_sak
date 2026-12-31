@@ -93,6 +93,19 @@ a subdirectory:
 use `--target` (download) or `--source` (upload) to work somewhere other than the
 current directory.
 
+if something can't be uploaded, the rest still is. the command lists what is missing at the
+end and exits with status 1.
+
+## files
+
+downloaded files are in `files/course_files/`, after the name that canvas has for the folder.
+what is directly in `files/` goes to the same place. spaces in names become `_`, so
+`spec 1.pdf` is downloaded as `spec_1.pdf`. it is still the same file for
+`upload-course-content`, also where the `modules` file says `course files/spec 1.pdf`.
+
+a file that is already in the course is only replaced with `--force`. canvas then changes the
+modules and links that refer to it.
+
 ## page headers
 
 each page file starts with optional header lines — `key: value`, one per line, before
@@ -134,16 +147,21 @@ write a program that ...
 without a header is left as it is in the course. other settings, such as letter grades
 instead of points, allowed file extensions, and peer reviews, are not transferred.
 
-only `.md` files are uploaded, so tests and starter code can be in the same directory.
+only `.md` files are uploaded, so tests and starter code can be in the same directory. an
+`.md` file without a `title`, also a discussion or announcement, is reported as not uploaded,
+and `--modules` then skips the items that are missing, because the file can be one of them.
+[ignore](ignore-files.md) the ones that are not for canvas.
+
 quizzes and graded discussions are not downloaded as assignments.
 
 images in the description, and links to something in the `files` directory, are uploaded
-with it, also for discussions and announcements. a downloaded assignment refers to the files of its course that way, so download it
-with `--files true` too: the students of another course can't see the original files.
+with it, also for discussions and announcements. what is downloaded refers to the files of
+its course that way, so download it with `--files true` too: the students of another course
+can't see the original files.
 
-several assignments, discussions, or announcements can have the same title. they are all created in a course that has none
-of them. after that it isn't clear which file is which assignment, so with `--force` they are
-reported and skipped.
+several assignments, discussions, or announcements can have the same title. they are all
+created in a course that has none of them. after that it isn't clear which file is which, so
+with `--force` they are reported and skipped.
 
 ## announcement headers
 
