@@ -220,6 +220,28 @@ def test_module_with_a_file_that_is_missing(new, content):
     assert [item.title for item in new.modules[0].items] == ["notes.pdf", "a"]
 
 
+@pytest.mark.parametrize("name", ["my notes.pdf", "week 1/my notes.pdf"])
+@pytest.mark.parametrize("item", ["{}; File", "notes; File; target={}", "notes; File; target=course files/{}"])
+@pytest.mark.parametrize("together", [True, False])
+def test_module_with_a_file_that_is_there(new, content, name, item, together):
+    """however it is written, it must not be replaced with an empty one"""
+    write_files(content, {f"files/{name}": "real", "modules": f"# M\n  * {item.format(name)}\n"})
+    if together:
+        assert upload(new, content, "--files", "--modules").exit_code == 0
+    else:
+        assert upload(new, content, "--files").exit_code == 0
+        assert upload(new, content, "--modules").exit_code == 0
+    file, = new.files
+    assert file.content == b"real" and new.modules[0].items[0].content_id == file.id
+
+
+def test_module_with_a_missing_file_twice(new, content):
+    write_files(content, {"modules": "# M\n  * notes.pdf; File\n  * again; File; target=course files/notes.pdf\n"})
+    assert upload(new, content, "--modules").exit_code == 0
+    file, = new.files
+    assert [item.content_id for item in new.modules[0].items] == [file.id, file.id]
+
+
 class TestFileNames:
     """download_files replaces the spaces in names, but everything still has to refer to the same file"""
 

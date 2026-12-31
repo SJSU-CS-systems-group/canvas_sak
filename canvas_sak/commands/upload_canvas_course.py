@@ -37,9 +37,7 @@ class FileStub:
 
 
 def create_file(course, name, content=b' '):
-    last_slash = name.rfind("/")
-    file = name[last_slash + 1:]
-    parent = name[0:last_slash] if last_slash != -1 else ""
+    parent, _, file = name.rpartition("/")
     # course.upload expects a file path, not bytes - use a temp file
     with tempfile.NamedTemporaryFile(delete=False, suffix=file) as tmp:
         tmp.write(content)
@@ -127,6 +125,9 @@ def upload_modules(course, source, dryrun, failed=frozenset()):
                 item_type = item_parts[0].strip()
                 item_key = f"{item_type}; {item_title}"
                 item_name = item_options["target"] if "target" in item_options else item_title
+                if item_type == "File":
+                    # with or without the root folder it is the same file. one that isn't found is replaced
+                    item_name = f"{CANVAS_FILES_ROOT}/{course_file_path('files/' + item_name)}"
                 if item_key in last_module_item_names:
                     info(f"item {item_key} present in {title}")
                 elif failed & {(item_type, item_name), (item_type, None)} and item_type + item_name not in rr4name:
