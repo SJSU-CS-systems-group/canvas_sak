@@ -16,6 +16,11 @@
 - `upload-course-content` exits with status 1 if something could not be uploaded, or a
   rubric could not be attached, and `--modules` no longer makes an empty assignment or
   discussion in its place. that includes files without a `title`
+- `upload-course-content --all` works without a `modules` file, and `--modules` says that
+  there is none before it uploads anything, instead of crashing halfway
+- `upload-course-content`: a `--source` that doesn't exist, or has no course content with
+  `--all`, is an error, and so is a file where a directory should be, the other way
+  around, or a link to something that is gone
 - `upload-course-content`: links to something in the `files` directory work after
   uploading, like images do
 - `upload-course-content --files`: downloaded files go back to the folder that they

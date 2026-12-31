@@ -648,11 +648,28 @@ def upload_announcements(course, source, dryrun, force):
                          lambda topic, params: topic.update(**params))
 
 
+# what a directory with the content of a course can have. the others are directories
+CONTENT_FILES = ("modules", ASSIGNMENT_RUBRICS_FILE)
+CONTENT = (*CONTENT_FILES, "discussions", "assignments", "pages", "files", "announcements", RUBRICS_DIR)
+
+
+def check_content(source, names):
+    """Exit if one of the names is there, but can't be what it should be. Otherwise it would look like there is
+    nothing to upload, or be noticed when a part of the course is already uploaded"""
+    for name in names:
+        path = os.path.join(source, name)
+        is_right, kind = (os.path.isfile, "file") if name in CONTENT_FILES else (os.path.isdir, "directory")
+        # lexists because a broken link is a mistake too
+        if os.path.lexists(path) and not is_right(path):
+            error(f"{name} in {source} is not a {kind}")
+            sys.exit(1)
+
+
 @canvas_sak.command()
 @click.argument('course_name', metavar='course')
 @click.option('--dryrun/--no-dryrun', default=True, show_default=True, help="show what would happen, but don't do it.")
 @click.option('--modules/--no-modules', default=False, show_default=True,
-              help=f"upload modules to the {click.style('modules', underline=True, italic=True)} subdirectory.")
+              help=f"upload modules from the {click.style('modules', underline=True, italic=True)} file.")
 @click.option('--discussions/--no-discussions', default=False, show_default=True,
               help=f"upload discussions to the {click.style('discussions', underline=True, italic=True)} subdirectory.")
 @click.option('--assignments', default=False, show_default=True,
@@ -669,7 +686,8 @@ def upload_announcements(course, source, dryrun, force):
                    f"attach them as in {click.style('ASSIGNMENT_RUBRICS.md', underline=True, italic=True)}.")
 @click.option('--all/--no-all', default=False, show_default=True,
               help="upload all content, except for announcements, from the corresponding directories")
-@click.option("--source", default='.', show_default=True, help="upload content parent directory.")
+@click.option("--source", default='.', show_default=True, type=click.Path(exists=True, file_okay=False),
+              help="upload content parent directory.")
 @click.option("--force/--no-force", default=False, show_default=True, help="overwrite existing content")
 def upload_course_content(course_name, dryrun, modules, discussions, assignments, pages, files, announcements, rubrics, all,
                           source, force):
@@ -679,8 +697,17 @@ def upload_course_content(course_name, dryrun, modules, discussions, assignments
     output(f"found {course.name}")
     map_course_resource_records(course)
 
+    modules_file = os.path.join(source, 'modules')
     if all:
-        modules = discussions = assignments = pages = files = rubrics = True
+        check_content(source, CONTENT)
+        if not any(os.path.exists(os.path.join(source, name)) for name in CONTENT):
+            error(f"there is no course content in {source}")
+            sys.exit(1)
+        discussions = assignments = pages = files = rubrics = True
+        # there is nothing to upload from a directory that is missing
+        modules = modules or os.path.exists(modules_file)
+        if not modules:
+            info(f"there is no modules file in {source}, so no modules are uploaded")
         if not announcements and os.path.isdir(os.path.join(source, 'announcements')):
             warn("not posting the announcements because students would be notified. "
                  "use --announcements true to post them")
@@ -688,6 +715,13 @@ def upload_course_content(course_name, dryrun, modules, discussions, assignments
     if not (modules or discussions or assignments or pages or files or announcements or rubrics):
         error("nothing selected to upload")
         exit(1)
+
+    selected = {"modules": modules, "discussions": discussions, "assignments": assignments, "pages": pages,
+                "files": files, "announcements": announcements, RUBRICS_DIR: rubrics, ASSIGNMENT_RUBRICS_FILE: rubrics}
+    check_content(source, [name for name in CONTENT if selected[name]])
+    if modules and not os.path.exists(modules_file):
+        error(f"there is no modules file in {source}")
+        sys.exit(1)
 
     failed = set()
     if files:
@@ -702,7 +736,7 @@ def upload_course_content(course_name, dryrun, modules, discussions, assignments
     if announcements:
         failed.update(upload_announcements(course, os.path.join(source, 'announcements'), dryrun, force))
     if modules:
-        upload_modules(course, os.path.join(source, 'modules'), dryrun, failed)
+        upload_modules(course, modules_file, dryrun, failed)
     if rubrics:
         # after everything that can create an assignment
         failed.update(upload_rubrics(course, source, dryrun, force))
