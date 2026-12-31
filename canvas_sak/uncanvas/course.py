@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import click
 import yaml
 
+from canvas_sak.commands.rubrics import html_to_text
 from canvas_sak.commands.upload_canvas_course import CANVAS_FILES_ROOT, page_name_to_url
 from canvas_sak.core import safe_filename, unique_name, warn
 
@@ -416,6 +417,23 @@ class Module(Thing):
 class Rubric(Thing):
     settings = {"title": "", "points_possible": 0, "data": []}
 
+    # canvas has the description of a criterion as html, and the commands know that. in the file it is text, for whoever
+    # reads or changes it there
+    @staticmethod
+    def with_descriptions(criteria, change):
+        return [{**criterion, "long_description": change(str(criterion["long_description"]))}
+                if criterion.get("long_description") else criterion for criterion in criteria]
+
+    def convert(self, name, value):
+        value = super().convert(name, value)
+        if name != "data":
+            return value
+        return self.with_descriptions(value, lambda text: escape(text).replace("\n", "<br/>\n"))
+
+    def values(self):
+        values = super().values()
+        return {**values, "data": self.with_descriptions(self.data, html_to_text)} if "data" in values else values
+
     def change(self, params):
         """params are what canvas wants: the criteria and ratings are in dictionaries"""
         def entries(values):
@@ -425,9 +443,8 @@ class Rubric(Thing):
         self.title = params.get("title", self.title)
         if "criteria" in params:
             self.data = entries(params["criteria"])
+            self.data = self.convert("data", self.data)
             for number, criterion in enumerate(self.data, 1):
-                if "long_description" in criterion:  # canvas keeps this one as html, and the commands know that
-                    criterion["long_description"] = escape(criterion["long_description"]).replace("\n", "<br/>\n")
                 criterion.update(id=f"_{number}", ratings=entries(criterion.get("ratings")))
         self.points_possible = sum(criterion["points"] for criterion in self.data)
 

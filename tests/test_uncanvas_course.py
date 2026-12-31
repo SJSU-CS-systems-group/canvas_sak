@@ -89,11 +89,24 @@ def test_text_of_a_rubric_stays_as_it_is(course, tmp_path, monkeypatch, update):
     assert run(download_course_content, course.reopen(), "--rubrics", "--no-dryrun", "--target", str(target)).exit_code == 0
     downloaded, = (target / "rubrics").iterdir()
     assert parse_rubric_definitions(downloaded.read_text().splitlines()) == parse_rubric_definitions(text.splitlines())
+    # somebody can read and change it on GitHub
+    assert "implement vector<T> & \"x\"" in (tmp_path / "course" / "rubrics.yml").read_text()
     assert "implement vector<T> & \"x\"" in downloaded.read_text() and "it's &lt;b&gt;, not <b>" in downloaded.read_text()
 
 
 class TestMadeByHand:
     """somebody can edit the files on GitHub too"""
+
+    def test_rubric(self, course, tmp_path):
+        """also one that was made before canvas's way to keep the text was known"""
+        write_files(course.directory, {"rubrics.yml":
+            "- title: R\n  data:\n  - {description: a, points: 1, long_description: implement vector<T>}\n"
+            "  - {description: b, points: 1, long_description: 5}\n  - {description: c, points: 1, long_description: }\n"})
+        output = run(rubrics, course.reopen(), "R").output
+        assert "* a (1 pts): implement vector<T>\n" in output and "* b (1 pts): 5\n" in output and "* c (1 pts)\n" in output
+        again = course.reopen()
+        again.save_rubrics()
+        assert "implement vector<T>" in (tmp_path / "course" / "rubrics.yml").read_text()
 
     def test_file_without_settings(self, course):
         write_files(course.directory, {"pages/hello.html": "<p>hi</p>", "assignments/lab.html": "---\nname: Lab\n---\nx"})

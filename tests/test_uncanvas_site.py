@@ -399,6 +399,12 @@ class TestContent:
                              "404.html", "style.css"}
         assert "Course 7" in site["index.html"]
 
+    def test_link_to_a_part_of_the_front_page(self, course, build):
+        body = '<h2 id="when">When</h2><a href="#when">a</a><a href=" #when ">b</a>'
+        course.create_page({"title": "Welcome", "published": True, "front_page": True, "body": body})
+        soup = BeautifulSoup(build()["index.html"], "html.parser")
+        assert [a["href"].strip() for a in soup.main.find_all("a") if a.get_text() in "ab"] == ["#when"] * 2
+
     def test_front_page(self, course, build):
         course.create_page({"title": "Welcome", "published": True, "front_page": True, "body": "<p>hi there</p>"})
         assert "hi there" in build()["index.html"]

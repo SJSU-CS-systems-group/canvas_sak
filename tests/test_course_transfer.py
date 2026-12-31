@@ -336,6 +336,84 @@ def test_announcement_that_is_not_published(old, new, content, date):
         assert "Draft is not published" in result.output
 
 
+@pytest.mark.parametrize("dryrun", [True, False])
+def test_draft_that_is_published_later(new, content, dryrun):
+    """only a course of uncanvas-sak can have one"""
+    draft = new.create_discussion_topic(title="Exam", message="<p>old</p>", is_announcement=True, published=False)
+    write_files(content, {"announcements/a.md": "title: Exam\n\nnew\n"})
+    result = upload(new, content, "--announcements", "true", "--force", dryrun=dryrun)
+    assert result.exit_code == 0, result.output
+    assert (draft.published, draft.message) == ((False, "<p>old</p>") if dryrun else (True, "<p>new</p>"))
+
+
+class TestSettingsOfModules:
+    """without them the students can see what they shouldn't, or can't see what they should"""
+
+    UNLOCK = "2030-04-01T17:00:00Z"
+
+    @pytest.mark.parametrize("settings", [
+        {}, {"published": False}, {"unlock_at": UNLOCK}, {"unlock_at": UNLOCK, "published": False},
+        {"require_sequential_progress": True}, {"require_sequential_progress": True, "published": False}])
+    def test_modules(self, old, new, content, settings):
+        old.create_module({"name": "Week 1", "published": True, **settings})
+        download(old, content, "--modules")
+        assert upload(new, content, "--modules").exit_code == 0
+        module, = new.modules
+        assert module.published == settings.get("published", True)
+        assert same_time(module.unlock_at, settings.get("unlock_at"))
+
+    @pytest.mark.parametrize("options, published, unlock_at", [
+        ("unlock=2030-04-01-10:00; published=true", True, datetime(2030, 4, 1, 10).astimezone().isoformat()),
+        ("published=False; sequential; unlock=2030-04-01-10:00", False, datetime(2030, 4, 1, 10).astimezone().isoformat()),
+        ("prereqs=Week 0", True, None), ("unlock=", True, None)])
+    def test_written_by_hand(self, new, content, options, published, unlock_at):
+        write_files(content, {"modules": f"# Week 1; {options}\n"})
+        assert upload(new, content, "--modules").exit_code == 0
+        assert new.modules[0].published == published and same_time(new.modules[0].unlock_at, unlock_at)
+
+    @pytest.mark.parametrize("date", ["tomorrow", "2030-04-01T99:00:00Z"])
+    @pytest.mark.parametrize("dryrun", [True, False])
+    def test_bad_date(self, new, content, date, dryrun):
+        """before anything is uploaded"""
+        write_files(content, {"modules": f"# Week 1\n# Week 2; unlock={date}\n", "assignments/a.md": "title: Lab\n\nx\n"})
+        result = upload(new, content, "--all", dryrun=dryrun)
+        assert result.exit_code == 1 and "Week 2" in result.output and date in result.output
+        assert not new.modules and not new.assignments
+
+    def test_items(self, old, new, content, tmp_path):
+        (tmp_path / "key.txt").write_text("SECRET")
+        id = old.upload(str(tmp_path / "key.txt"), parent_folder_path="", name="key.txt")[1]["id"]
+        module = old.create_module({"name": "Week 1", "published": True})
+        for published in False, True:
+            module.create_module_item({"title": f"key {published}", "type": "File", "content_id": id, "indent": 0,
+                                       "published": published})
+        download(old, content, "--modules", "--files", "true")
+        assert upload(new, content, "--modules", "--files").exit_code == 0
+        assert [(item.title, item.published) for item in new.modules[0].items] == [("key False", False), ("key True", True)]
+
+    def test_canvas_only_hides_what_is_there(self, content):
+        """its documentation doesn't have published for something new, only for changing it"""
+        course = FakeCourse(9)
+        create = course.create_module
+
+        def create_module(params):
+            module = create({name: value for name, value in params.items() if name != "published"})
+            create_item = module.create_module_item
+
+            def create_module_item(params):
+                item = create_item({name: value for name, value in params.items() if name != "published"})
+                item.edit = lambda module_item: item.update(**module_item)
+                return item
+            module.create_module_item = create_module_item
+            module.edit = lambda module: course.modules[-1].update(**module)
+            return module
+        course.create_module = create_module
+        write_files(content, {"modules": "# A; published=False\n  * x; SubHeader; published=False\n  * y; SubHeader\n"})
+        assert upload(course, content, "--modules").exit_code == 0
+        module, = course.modules
+        assert not module.published and [item.published for item in module.items] == [False, True]
+
+
 class TestLinksToModules:
     @pytest.fixture(autouse=True)
     def files(self, content):
@@ -364,6 +442,15 @@ class TestLinksToModules:
         # and nothing is made again
         assert upload(new, content, *self.EVERYTHING).exit_code == 0
         assert [len(module.get_module_items()) for module in new.modules] == [1, 1]
+
+    @pytest.mark.parametrize("dryrun", [True, False])
+    def test_name_that_is_escaped_in_html(self, new, content, dryrun):
+        write_files(content, {"modules": "# Q&A 1\n", "pages/x.md": "title: a\n\n[w](MODULE[Q&A 1]) <a href='MODULE[Q&amp;A 1]'>x</a>\n",
+                              **{f"{directory}/x.md": "title: b\n\nx\n" for directory in ("assignments", "discussions")}})
+        result = upload(new, content, "--all", dryrun=dryrun)
+        assert "not found" not in result.output, result.output
+        if not dryrun:
+            assert re.findall("href=.(.*?)['\"]", new.pages[0].body) == [f"/courses/9/modules/{new.modules[0].id}"] * 2
 
     def test_dryrun(self, new, content):
         result = upload(new, content, *self.EVERYTHING, dryrun=True)

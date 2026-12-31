@@ -64,11 +64,14 @@ class FakeCourse:
         return topic
 
     def create_module(self, params):
-        module = Item(id=next(self.ids), name=params["name"], items=[], unlock_at=None, published=params.get("published", True),
-                      require_sequential_progress=False, prerequisite_module_ids=[])
+        module = Item(**{"id": next(self.ids), "items": [], "unlock_at": None, "published": True,
+                         "require_sequential_progress": False, "prerequisite_module_ids": [], **params})
         module.get_module_items = lambda: module.items
-        module.create_module_item = lambda item: module.items.append(
-            Item(**{"published": True, **item, "indent": int(item["indent"])}))
+
+        def create_module_item(item):
+            module.items.append(Item(**{"published": True, **item, "indent": int(item["indent"])}))
+            return module.items[-1]
+        module.create_module_item = create_module_item
         self.modules.append(module)
         return module
 

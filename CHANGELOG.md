@@ -18,6 +18,10 @@
   discussion in its place. that includes files without a `title`
 - `upload-course-content`: links to modules (`MODULE[Name]`) work in a new course too. the
   modules are created before everything else
+- `upload-course-content --modules`: a published module that had another option, such as the
+  ones that `download-course-content` writes, was made unpublished, and its `unlock` date was
+  ignored, as was `published=False` of an item
+- `upload-course-content`: links to modules with `&` in their name work
 - `upload-course-content --dryrun`: a file without a title doesn't make it look like the
   module items of the other ones would be skipped
 - `upload-course-content --all` works without a `modules` file, and `--modules` says that

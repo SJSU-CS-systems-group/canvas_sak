@@ -2,7 +2,7 @@ from bs4 import BeautifulSoup
 
 from canvas_sak.commands.rubrics import fetch_rubrics, rubric_files
 from canvas_sak.commands.upload_canvas_course import (ASSIGNMENT_DATES, CANVAS_FILES_ROOT, TOPIC_DATES, TOPIC_FLAGS,
-                                                      course_file_path, is_plain_assignment, page_name_to_url)
+                                                      course_file_path, is_draft, is_plain_assignment, page_name_to_url)
 from canvas_sak.core import *
 from canvas_sak.html_to_md import html_to_md
 from canvas_sak.md2fhtml import *
@@ -299,13 +299,6 @@ def download_rubrics(course, target, dryrun):
             info(f"downloading {target_file}")
             with open(ensure_dirs(target_file), "w") as fd:
                 fd.write(content)
-
-
-def is_draft(announcement):
-    """canvas doesn't have drafts of announcements. it says that one is not published if it is scheduled, but a course of
-    uncanvas-sak can have a draft with a date, and tells the difference"""
-    return not announcement.published and (
-        not announcement.delayed_post_at or getattr(announcement, "workflow_state", None) == "unpublished")
 
 
 def download_announcements(course, target, dryrun):

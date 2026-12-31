@@ -49,7 +49,7 @@ prompt. there is no preview step — when you press enter, it has happened:
 | command | what it does the moment you run it |
 |---|---|
 | `message-students` | sends the message |
-| `announcement create` | posts the announcement |
+| `announcement post` | posts the announcement |
 | `update-assignment` | edits assignment settings |
 | `update-quiz` | edits quiz settings |
 | `set-course-image` | changes the course image |

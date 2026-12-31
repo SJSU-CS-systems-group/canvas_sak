@@ -89,23 +89,50 @@ def create_page(course, title, body=None):
     return rc
 
 
+def is_published(options):
+    return "published" not in options or boolean_option("published", options)
+
+
+def hide(thing, kind):
+    """Unpublish something new. the documentation of canvas only has that for something that is there already"""
+    if getattr(thing, "published", True):
+        thing.edit(**{kind: {"published": False}})
+
+
+def module_params(line):
+    """Return what canvas needs to create the module of a line of the modules file"""
+    title, _, options = line[2:].strip().partition(";")
+    options = extract_options(options)
+    params = {"name": title, "published": is_published(options)}
+    date = options.get("unlock")
+    if date:
+        try:
+            # download-course-content writes it as canvas has it
+            params["unlock_at"] = (datetime.datetime.fromisoformat(date.replace("Z", "+00:00")).isoformat() if "T" in date
+                                   else parse_date(date))
+        except ValueError:
+            error(f"module {title}: {date} is not a date. it has to be like 2026-01-31-23:59")
+            sys.exit(1)
+    return params
+
+
 def create_modules(course, source, dryrun):
     """Create the modules that the course doesn't have, without their items. what is uploaded before the items can
     have links to them"""
     with open(source, "r") as fd:
-        for line in fd:
-            if not line.startswith("# "):
-                continue
-            title, *options = line[2:].strip().split(";", 2)
-            if title in course_modules:
-                info(f"{title} module already present")
-            elif dryrun:
-                info(f"would create {title} module")
-                course_modules[title] = None
-            else:
-                info(f"creating {title} module")
-                published = boolean_option("published", extract_options(options[0])) if options else True
-                course_modules[title] = course.create_module({"name": title, "published": published})
+        modules = [module_params(line) for line in fd if line.startswith("# ")]
+    for params in modules:
+        title = params["name"]
+        if title in course_modules:
+            info(f"{title} module already present")
+        elif dryrun:
+            info(f"would create {title} module")
+            course_modules[title] = None
+        else:
+            info(f"creating {title} module")
+            course_modules[title] = course.create_module(params)
+            if not params["published"]:
+                hide(course_modules[title], "module")
 
 
 def upload_modules(course, source, dryrun, failed=frozenset()):
@@ -145,6 +172,8 @@ def upload_modules(course, source, dryrun, failed=frozenset()):
                 else:
                     info(f"creating {item_title} in {title}")
                     item_dict = {"title": item_title, "indent": indent_level - 1, "type": item_type}
+                    if not is_published(item_options):
+                        item_dict["published"] = False
                     if "newtab" in item_options:
                         item_dict["new_tab"] = boolean_option("newtab", item_options)
                     if item_type in ["Assignment", "Discussion", "File", "Quiz"]:
@@ -159,7 +188,9 @@ def upload_modules(course, source, dryrun, failed=frozenset()):
                     if item_type == "ExternalTool":
                         error("ExternalTool creation not currently supported")
                     else:
-                        last_module_seen.create_module_item(item_dict)
+                        item = last_module_seen.create_module_item(item_dict)
+                        if not is_published(item_options):
+                            hide(item, "module_item")
                         last_module_item_names.add(item_key)
 
 
@@ -534,7 +565,7 @@ def resolve_module_links(course, body, page_file):
     modules = {m.name: m.id for m in course.get_modules()}
 
     def resolve(match):
-        name = match.group(1)
+        name = html.unescape(match.group(1))
         if name in modules:
             return f'/courses/{course.id}/modules/{modules[name]}'
         if name not in course_modules:  # a dryrun has what it would create there
@@ -642,6 +673,13 @@ def upload_rubrics(course, source, dryrun, force):
     return failed
 
 
+def is_draft(announcement):
+    """canvas doesn't have drafts of announcements. it says that one is not published if it is scheduled, but a course of
+    uncanvas-sak can have a draft with a date, and tells the difference"""
+    return not announcement.published and (
+        not announcement.delayed_post_at or getattr(announcement, "workflow_state", None) == "unpublished")
+
+
 def upload_announcements(course, source, dryrun, force):
     def published(file, title, headers, body):
         if "published" in headers and not boolean_option("published", headers):
@@ -659,7 +697,7 @@ def upload_announcements(course, source, dryrun, force):
     existing = [(topic.title, topic) for topic in course.get_discussion_topics(only_announcements=True)]
     return upload_titled(course, "announcement", files, source, existing, dryrun, force, make_params, "message",
                          lambda params: course.create_discussion_topic(is_announcement=True, **params),
-                         lambda topic, params: topic.update(**params))
+                         lambda topic, params: topic.update(**params, **({"published": True} if is_draft(topic) else {})))
 
 
 # what a directory with the content of a course can have. the others are directories

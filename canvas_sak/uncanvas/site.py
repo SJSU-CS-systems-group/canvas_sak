@@ -174,7 +174,8 @@ class Site:
 
     def resolve(self, url, source, base):
         """Return the url for the site, or None if there is nothing. base is where canvas has the source"""
-        full = parse_url(url.strip(), BASE + base)
+        url = url.strip()
+        full = parse_url(url, BASE + base)
         if not full:
             self.messages.append(f"{source.title}: {url} is not a link that works")
             return None
