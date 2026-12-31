@@ -204,6 +204,24 @@ class TestFiles:
         assert 'href="b.md"' in new.assignments[0].description
 
 
+class TestWithoutModulesFile:
+    @pytest.fixture(autouse=True)
+    def files(self, content):
+        write_files(content, {"assignments/lab.md": "title: Lab\n\nx\n"})
+
+    def test_all(self, new, content):
+        """a course doesn't need modules, as it doesn't need anything else"""
+        result = upload(new, content, "--all")
+        assert result.exit_code == 0 and "no modules file" in result.output
+        assert [a.name for a in new.assignments] == ["Lab"] and not new.modules
+
+    def test_modules(self, new, content):
+        """it was asked for, so it is a mistake. nothing is uploaded before that is noticed"""
+        result = upload(new, content, *ASSIGNMENTS, "--modules")
+        assert result.exit_code == 1 and "no modules file" in result.output
+        assert not new.assignments
+
+
 class TestFileNames:
     """download_files replaces the spaces in names, but everything still has to refer to the same file"""
 

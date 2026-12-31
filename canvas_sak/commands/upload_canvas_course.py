@@ -686,8 +686,13 @@ def upload_course_content(course_name, dryrun, modules, discussions, assignments
     output(f"found {course.name}")
     map_course_resource_records(course)
 
+    modules_file = os.path.join(source, 'modules')
     if all:
-        modules = discussions = assignments = pages = files = rubrics = True
+        discussions = assignments = pages = files = rubrics = True
+        # the others are directories. there is nothing to upload from one that is missing
+        modules = modules or os.path.exists(modules_file)
+        if not modules:
+            info(f"there is no modules file in {source}, so no modules are uploaded")
         if not announcements and os.path.isdir(os.path.join(source, 'announcements')):
             warn("not posting the announcements because students would be notified. "
                  "use --announcements true to post them")
@@ -695,6 +700,10 @@ def upload_course_content(course_name, dryrun, modules, discussions, assignments
     if not (modules or discussions or assignments or pages or files or announcements or rubrics):
         error("nothing selected to upload")
         exit(1)
+
+    if modules and not os.path.exists(modules_file):
+        error(f"there is no modules file in {source}")
+        sys.exit(1)
 
     failed = set()
     if files:
@@ -709,7 +718,7 @@ def upload_course_content(course_name, dryrun, modules, discussions, assignments
     if announcements:
         failed.update(upload_announcements(course, os.path.join(source, 'announcements'), dryrun, force))
     if modules:
-        upload_modules(course, os.path.join(source, 'modules'), dryrun, failed)
+        upload_modules(course, modules_file, dryrun, failed)
     if rubrics:
         # after everything that can create an assignment
         failed.update(upload_rubrics(course, source, dryrun, force))
