@@ -167,6 +167,7 @@ def run_tests(client, services, tests=TESTS, last=False):
             try:
                 if test.service not in services:
                     raise GoogleError("the login does not include it")
+                client.is_changing = False  # what the test before it did is known
                 test.run(client, name, cleanup)
                 output(f"{test.name}: works")
             except (GoogleError, KeyboardInterrupt) as e:
