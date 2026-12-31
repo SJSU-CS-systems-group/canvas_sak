@@ -434,6 +434,18 @@ def safe_filename(name):
     return re.sub(r"_*[^\w.-]+_*", "_", name).strip("_.") or "unnamed"
 
 
+def unique_name(name, used):
+    """Return name, with a number before its extension if it is already used, and add it to used"""
+    base, ext = os.path.splitext(name)
+    count = 1
+    # not every filesystem is case sensitive
+    while name.lower() in used:
+        count += 1
+        name = f"{base}-{count}{ext}"
+    used.add(name.lower())
+    return name
+
+
 ResourceRecord = namedtuple("ResourceRecord", ["id", "url", "type", "name", "stub"])
 
 # rr4name and rr4id will have the ResourceRecord type prepended
@@ -459,7 +471,8 @@ def map_course_resource_records(course):
         for folder in course.get_folders():
             for file in folder.get_files():
                 process_resource_record(
-                    ResourceRecord(file.id, base_url(file.url), "File", os.path.join(str(folder), str(file)).replace("\\", "/"), file.size == 0))
+                    # canvas doesn't take empty files, so the ones that are only there for a module have one byte
+                    ResourceRecord(file.id, base_url(file.url), "File", os.path.join(str(folder), str(file)).replace("\\", "/"), file.size <= 1))
         bar.update(1)
         for assignment in course.get_assignments():
             process_resource_record(
