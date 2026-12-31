@@ -281,7 +281,7 @@ def test_blocked_login_can_be_interrupted(config):
 
 
 @pytest.fixture
-def google_login(config):
+def google_login(config, monkeypatch):
     """Google's own library, with what the browser and the server of Google do. it returns the refresh
     token only the first time, or if it asks the user again"""
     pytest.importorskip("google_auth_oauthlib.flow")
@@ -293,6 +293,7 @@ def google_login(config):
         "client_id": "i", "client_secret": "s", "redirect_uris": ["http://localhost"],
         "auth_uri": "https://accounts.google.com/o/oauth2/auth", "token_uri": "https://oauth2.googleapis.com/token"}}))
     state = SimpleNamespace(asked=[], unchecked=set(), refresh_token=True, no_browser=False)
+    monkeypatch.setenv("BROWSER", "the one below")
 
     def login(*services):
         return google.login(oauth_client.read_client(config.client), services)
@@ -341,6 +342,19 @@ def test_login_again(config, google_login):
     google.save_login(session)
     saved = google.saved_login()
     assert google.granted(saved, ALL) == ["files"] and saved.credentials.refresh_token == "r3"
+
+
+@pytest.mark.parametrize("variables, expected", [
+    ({"SSH_CONNECTION": "1"}, False), ({"DISPLAY": ":0"}, True), ({"SSH_CONNECTION": "1", "BROWSER": "w3m"}, True)])
+def test_browser_that_can_show_the_login(tmp_path, variables, expected):
+    """one for the terminal can't, and python waits until the user quits it. over ssh a mac opens it on its own screen"""
+    for name in "w3m", "www-browser", "firefox":
+        (tmp_path / name).write_text("#!/bin/sh\n")
+        (tmp_path / name).chmod(0o755)
+    code = "from canvas_sak.uncanvas import google; print(google.has_browser())"
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env={
+        "PATH": str(tmp_path), "HOME": str(tmp_path), "TERM": "xterm", "PYTHONPATH": os.pathsep.join(sys.path), **variables})
+    assert result.stdout.strip() == str(expected), result.stderr
 
 
 def test_login_without_a_browser(google_login, monkeypatch, capsys):
@@ -422,6 +436,26 @@ class TestInterruptions:
         result = run()
         assert result.exit_code == 1 and "could not delete" not in result.output and "might have made" not in result.output
         assert not self.left(logins.google) and not any("groups:lookup" in url for _, url, *_ in logins.google.calls)
+
+    def test_ctrl_c_after_google_refused(self, logins, monkeypatch):
+        """while it waits until the API is turned on. nothing was made"""
+        def stop(seconds):
+            raise KeyboardInterrupt
+        monkeypatch.setattr(google.time, "sleep", stop)
+        refused = SimpleNamespace(status_code=403, text="SERVICE_DISABLED")
+        client = google.Google(SimpleNamespace(request=lambda *args, **kwargs: refused))
+        client.patience = google.API_WAIT
+        with pytest.raises(KeyboardInterrupt):
+            client.create_form("x")
+        assert not client.is_changing
+
+    def test_ctrl_c_before_the_first_request_of_a_test(self, logins, monkeypatch):
+        """the last request of the test before it was one that changes something"""
+        monkeypatch.setattr(google.Google, "customer", lambda self: (_ for _ in ()).throw(KeyboardInterrupt))
+        result = run()
+        assert result.exit_code == 1 and "public calendar: works" in result.output
+        assert not any("groups:lookup" in url for _, url, *_ in logins.google.calls)
+        assert "might have made" not in result.output and not self.left(logins.google)
 
     def test_ctrl_c_during_the_cleanup(self, logins):
         """it can be waiting for a group. the others still have to be deleted"""

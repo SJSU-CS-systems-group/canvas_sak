@@ -2,6 +2,7 @@
 
 import json
 import os
+import sys
 import time
 import webbrowser
 from configparser import ConfigParser
@@ -93,11 +94,17 @@ def session_of(login):
 
 
 def has_browser():
+    """Return whether there is a browser that can show the login to the user"""
     try:
         webbrowser.get()
-        return True
     except webbrowser.Error:
         return False
+    if os.environ.get("BROWSER"):
+        return True
+    if sys.platform in ("darwin", "win32"):
+        return "SSH_CONNECTION" not in os.environ  # it would open on the screen of this computer
+    # without these python finds the ones for the terminal, where the login of Google doesn't work
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
 
 def login(client, services):
@@ -157,7 +164,7 @@ class Google:
         self.session = session
         self.patience = 0  # how many seconds are left to wait for APIs that were just turned on
         self._email = None
-        self.is_changing = False  # whether the last request was one that changes something
+        self.is_changing = False  # whether the last request can have changed something
 
     def request(self, method, url, body, params):
         """Return the response, and whether the API is not turned on"""
@@ -166,6 +173,8 @@ class Google:
             response = self.session.request(method, url, json=body, params=params, timeout=60)
         except Exception as e:  # the network, or a login that has expired
             raise GoogleError(str(e), uncertain=method != "GET")
+        if 400 <= response.status_code < 500:  # Google refused it
+            self.is_changing = False
         # the older APIs have another name for it
         return response, response.status_code == 403 and any(
             reason in response.text for reason in ("SERVICE_DISABLED", "accessNotConfigured"))
