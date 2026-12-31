@@ -4,8 +4,8 @@ from string import Template
 
 from bs4 import BeautifulSoup
 
-from canvas_sak.commands.download_canvas_course import (assignment_headers, discussion_filename, ensure_dirs,
-                                                        render_content)
+from canvas_sak.commands.download_canvas_course import (assignment_headers, discussion_filename,
+                                                        discussion_headers, ensure_dirs, render_content)
 from canvas_sak.commands.rubrics import rubric_files
 from canvas_sak.commands.upload_canvas_course import (CANVAS_FILES_ROOT, page_name_to_url,
                                                       template_identifiers)
@@ -274,10 +274,7 @@ class CourseExport:
 
     def assignment_headers(self, assignment):
         def get(name):
-            value = child_text(assignment, name)
-            is_type = name == "submission_types"
-            # a graded discussion is a discussion, not an assignment
-            return "" if is_type and (assignment.tag != "assignment" or value == "discussion_topic") else value
+            return "" if name == "submission_types" and assignment.tag != "assignment" else child_text(assignment, name)
 
         return assignment_headers(get, self.groups.get(child_text(assignment, "assignment_group_identifierref")))
 
@@ -301,14 +298,10 @@ class CourseExport:
 
     def render_topic(self, resource):
         meta, soup = resource.data
-        headers = {"title": resource.title}
         assignment = meta.find("assignment")
-        if assignment is not None:
-            headers.update(self.assignment_headers(assignment))
-        for name in ("allow_rating", "only_graders_can_rate"):
-            if child_text(meta, name) == "true":
-                headers[name] = "true"
-        headers["published"] = str(child_text(meta, "workflow_state") != "unpublished").lower()
+        graded = {} if assignment is None else self.assignment_headers(assignment)
+        flags = [child.tag for child in meta if (child.text or "").strip() == "true"]
+        headers = discussion_headers(resource.title, graded, flags, child_text(meta, "workflow_state") != "unpublished")
         return render_content(headers, html_to_md(soup.decode_contents()))
 
     def render_assignment(self, resource):

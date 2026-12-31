@@ -7,6 +7,10 @@
   headers as the ones from `export-to-md`. `--all` now uploads assignments, but
   not announcements, because students would be notified: use
   `--announcements true`
+- discussions that `download-course-content` wrote can be uploaded: they have the
+  headers that `upload-course-content` needs, including the points and dates of
+  graded discussions. files without a `title:` header, such as the ones from
+  earlier versions, are skipped with a warning instead of stopping the upload
 - `code-similarity` skips a submission that can't be downloaded, instead of
   comparing the error page
 - `upload-course-content` and `download-course-content` handle rubrics with

@@ -78,23 +78,6 @@ def discussion_filename(title):
     return despace(title.strip().replace("\\", "-").replace("/", "-").replace(":", ";")) + ".md"
 
 
-def download_discussions(course, target, dryrun):
-    os.makedirs(target, exist_ok=True)
-    for discussion in course.get_discussion_topics():
-        target_file = os.path.join(target, discussion_filename(discussion.title))
-        if os.path.exists(target_file):
-            info(f"{target_file} already exists for {discussion.title}")
-        else:
-            if dryrun:
-                info(f"would download {target_file} for {discussion.title}")
-            else:
-                info(f"downloading {target_file} for {discussion.title}")
-                with open(ensure_dirs(target_file), "w+") as fd:
-                    fd.write(f"# {discussion.title}\n")
-                    # todo: we need to fix up the links based on the rr maps
-                    fd.write(html2mdstr(discussion.message))
-
-
 def render_content(headers, body):
     """Return the content of a file for upload-course-content. body is markdown"""
     # a header is one line
@@ -106,14 +89,31 @@ def render_content(headers, body):
 def assignment_headers(get, group):
     """get returns the value of an attribute of a canvas assignment as a string, or something false"""
     headers = {"points": get("points_possible") and format_points(get("points_possible")),
-               "assignment_group": group, "submission_types": get("submission_types")}
+               "assignment_group": group}
+    if get("submission_types") != "discussion_topic":  # a graded discussion is a discussion, not an assignment
+        headers["submission_types"] = get("submission_types")
     for header, name in ASSIGNMENT_DATES.items():
         headers[header] = get(name) and utc_to_local(get(name))
     return {k: v for k, v in headers.items() if v}
 
 
+def api_assignment_headers(assignment, groups):
+    """groups are the names of the assignment groups by id"""
+    def get(name):
+        value = getattr(assignment, name, None)
+        return ",".join(value) if isinstance(value, list) else "" if value is None else str(value)
+
+    return assignment_headers(get, groups.get(assignment.assignment_group_id))
+
+
+def discussion_headers(title, graded, flags, published):
+    """graded are the assignment_headers of a graded discussion, and flags the names of the options that are on"""
+    return {"title": title, **graded, **{name: "true" for name in ("allow_rating", "only_graders_can_rate")
+                                         if name in flags}, "published": str(published).lower()}
+
+
 def description_to_md(course, html):
-    """Convert the html that canvas has for an assignment or announcement"""
+    """Convert the html that canvas has for an assignment, discussion, or announcement"""
     soup = BeautifulSoup(html or "", "html.parser")
     for tag in soup.find_all(["link", "script"]):
         tag.decompose()  # the style of the institution, which canvas adds
@@ -124,7 +124,7 @@ def description_to_md(course, html):
 
 
 def save_descriptions(course, items, target, dryrun):
-    """items are the (headers, html) of assignments or announcements"""
+    """items are the (headers, html) of assignments, discussions, or announcements"""
     names = set()
     for headers, html in items:
         title = headers["title"]
@@ -158,13 +158,22 @@ def download_assignments(course, target, dryrun):
             types = assignment.submission_types
             if "online_quiz" in types or "discussion_topic" in types:
                 continue  # canvas has an assignment for each quiz and graded discussion
-
-            def get(name):
-                value = getattr(assignment, name, None)
-                return ",".join(value) if isinstance(value, list) else "" if value is None else str(value)
-
-            yield ({"title": assignment.name, **assignment_headers(get, groups.get(assignment.assignment_group_id)),
+            yield ({"title": assignment.name, **api_assignment_headers(assignment, groups),
                     "published": str(assignment.published).lower()}, assignment.description)
+
+    save_descriptions(course, to_download(), target, dryrun)
+
+
+def download_discussions(course, target, dryrun):
+    groups = {g.id: g.name for g in course.get_assignment_groups()}
+    assignments = {a.id: a for a in course.get_assignments()}
+
+    def to_download():
+        for topic in by_id(course.get_discussion_topics()):
+            assignment = assignments.get(topic.assignment_id)
+            graded = api_assignment_headers(assignment, groups) if assignment else {}
+            flags = [name for name, value in vars(topic).items() if value is True]
+            yield discussion_headers(topic.title, graded, flags, topic.published), topic.message
 
     save_descriptions(course, to_download(), target, dryrun)
 

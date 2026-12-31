@@ -276,15 +276,10 @@ def start_upload(kind, title, file, exists, dryrun, force):
 
 
 def upload_discussions(course, source, dryrun, force):
-    all_files = list(walk_relative_files(source))
-    to_upload = set(filter_ignored_paths(all_files))
     add_group = assignment_group_finder(course)
-    for file in to_upload:
-        with open(os.path.join(source, file), "r") as fd:
-            page = fd.read()
-        headers, page = parse_headers(page, DISCUSSION_KEYWORDS)
-        dict, group_name = build_discussion_params(headers)
-        dict['message'] = md2htmlstr(page)
+    for file, title, headers, body in titled_files(source, DISCUSSION_KEYWORDS):
+        dict, group_name = build_discussion_params({"title": title, **headers})
+        dict['message'] = md2htmlstr(body)
         dict['discussion_type'] = 'threaded'
         if not add_group(dict.get('assignment'), group_name, dict['title']):
             continue

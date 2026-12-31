@@ -1,4 +1,4 @@
-"""Tests for the assignments and announcements of {download,upload}-course-content"""
+"""Tests for the assignments, discussions, and announcements of {download,upload}-course-content"""
 
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -7,10 +7,12 @@ import pytest
 from click.testing import CliRunner
 
 from canvas_sak import core
-from canvas_sak.commands.download_canvas_course import download_announcements, download_assignments
+from canvas_sak.commands.download_canvas_course import (download_announcements, download_assignments,
+                                                        download_discussions)
 from canvas_sak.commands.set_due_dates import parse_date
 from canvas_sak.commands.upload_canvas_course import (upload_announcements, upload_assignments,
-                                                      upload_course_content)
+                                                      upload_course_content, upload_discussions)
+from canvas_sak.xml_util import utc_to_local
 
 LAB = """\
 title: Lab: 1/2
@@ -209,6 +211,64 @@ class TestDownloadAssignments:
         download_assignments(course, str(tmp_path / "a"), dryrun=False)
         upload_assignments(course, str(tmp_path / "a"), dryrun=False, force=True)
         course.create_assignment.assert_not_called()
+
+
+def make_discussion(**kwargs):
+    return SimpleNamespace(**{"id": 9, "title": "Week 1: Compute", "message": "<p>say <strong>hi</strong></p>",
+                              "assignment_id": None, "allow_rating": False, "only_graders_can_rate": False,
+                              "published": True, **kwargs})
+
+
+class TestDiscussions:
+    def transfer(self, tmp_path, *topics, assignments=()):
+        """Return the text of each downloaded file, and the params of each discussion made from them"""
+        course = make_course(assignments, topics)
+        course.create_discussion_topic.return_value = SimpleNamespace(id=1, html_url="http://x/1", title="t")
+        target = tmp_path / "discussions"
+        download_discussions(course, str(target), dryrun=False)
+        upload_discussions(course, str(target), dryrun=False, force=False)
+        return ({p.name: p.read_text() for p in target.iterdir()},
+                [c.kwargs for c in course.create_discussion_topic.call_args_list])
+
+    def test_download_and_upload_again(self, tmp_path, records):
+        files, uploads = self.transfer(tmp_path, make_discussion())
+        assert files == {"Week_1;_Compute.md": "title: Week 1: Compute\npublished: true\n\nsay **hi**\n"}
+        assert uploads == [{"title": "Week 1: Compute", "published": "true", "discussion_type": "threaded",
+                            "message": "<p>say <strong>hi</strong></p>"}]
+
+    def test_graded(self, tmp_path, records):
+        graded = make_assignment(id=7, points_possible=1.0, submission_types=["discussion_topic"])
+        files, uploads = self.transfer(tmp_path, make_discussion(assignment_id=7, allow_rating=True, published=False),
+                                       assignments=[make_assignment(), graded])
+        assert "submission_types" not in files["Week_1;_Compute.md"]
+        assert uploads[0]["assignment"] == {
+            "points_possible": 1.0, "grading_type": "points", "assignment_group_id": 3,
+            "unlock_at": parse_date(utc_to_local(graded.unlock_at)), "due_at": parse_date(utc_to_local(graded.due_at))}
+        assert uploads[0]["allow_rating"] == "true" and "only_graders_can_rate" not in uploads[0]
+        assert uploads[0]["published"] == "false"
+        assert uploads[0]["message"] == "<p>say <strong>hi</strong></p>"
+
+    def test_same_title_and_no_message(self, tmp_path, records):
+        files, _ = self.transfer(tmp_path, make_discussion(message=None), make_discussion(id=10))
+        assert set(files) == {"Week_1;_Compute.md", "Week_1;_Compute-2.md"}
+
+    def test_download_dryrun_and_existing_file(self, tmp_path):
+        course = make_course(topics=[make_discussion()])
+        download_discussions(course, str(tmp_path / "discussions"), dryrun=True)
+        assert not list(tmp_path.iterdir())
+        write(tmp_path, "discussions/Week_1;_Compute.md", "mine")
+        download_discussions(course, str(tmp_path / "discussions"), dryrun=False)
+        assert (tmp_path / "discussions" / "Week_1;_Compute.md").read_text() == "mine"
+
+    def test_file_without_a_title(self, tmp_path, records, capsys):
+        """such as the ones that were downloaded by earlier versions"""
+        write(tmp_path, "discussions/a.md", "# Week 1\nhi\n")
+        write(tmp_path, "discussions/b.md", "title: Week 2\n\nhi\n")
+        course = make_course()
+        course.create_discussion_topic.return_value = SimpleNamespace(id=1, html_url="http://x/1", title="t")
+        upload_discussions(course, str(tmp_path / "discussions"), dryrun=False, force=False)
+        assert [c.kwargs["title"] for c in course.create_discussion_topic.call_args_list] == ["Week 2"]
+        assert "a.md does not have a title header" in capsys.readouterr().err
 
 
 class TestAnnouncements:
