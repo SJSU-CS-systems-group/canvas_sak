@@ -95,6 +95,28 @@ class TestWhatIsNotShown:
         lab.create_override({"course_section_id": course.get_sections()[0].id, "unlock_at": PAST})
         assert any("do it" in text for text in build().values())
 
+    @pytest.mark.parametrize("own, first, second, is_open", [
+        # every section has its own date, so the one of the assignment is for nobody
+        (None, {"unlock_at": FUTURE}, {"unlock_at": FUTURE}, False),
+        (PAST, {"unlock_at": FUTURE}, {"unlock_at": FUTURE}, False),
+        (FUTURE, {"unlock_at": FUTURE}, {"unlock_at": PAST}, True),
+        # the second section has the one of the assignment
+        (None, {"unlock_at": FUTURE}, None, True),
+        (FUTURE, {"unlock_at": FUTURE}, None, False),
+        (None, {"unlock_at": FUTURE}, {"due_at": FUTURE}, True),
+        (FUTURE, {"due_at": FUTURE}, {"due_at": FUTURE}, False),
+        # always available for that section
+        (FUTURE, {"unlock_at": None}, None, True)])
+    def test_dates_of_sections(self, course, build, own, first, second, is_open):
+        course.settings["sections"] = [{"id": 1, "name": "A"}, {"id": 2, "name": "B"}]
+        lab = course.create_assignment({"name": "Lab", "published": True, "unlock_at": own, "description": "SECRET"})
+        for section, dates in (1, first), (2, second):
+            if dates:
+                lab.create_override({"course_section_id": section, **dates})
+        site = build()
+        assert any("SECRET" in text for text in site.values()) == is_open
+        assert ("Apr 1, 2026, 10:00 AM" in site["assignments.html"]) == (not is_open)
+
     def test_announcements(self, course, build):
         course.create_discussion_topic(title="SECRET", message="SECRET", is_announcement=True, delayed_post_at=FUTURE)
         course.create_discussion_topic(title="hello", message="x", is_announcement=True, delayed_post_at=PAST)

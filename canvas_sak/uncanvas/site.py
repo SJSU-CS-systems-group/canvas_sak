@@ -76,8 +76,12 @@ class Site:
 
     def opens(self, assignment):
         """Return the date when the first section can see it, or None. everybody can see what is on the site"""
-        dates = [assignment.unlock_at] + [o["unlock_at"] for o in assignment.overrides if o.get("unlock_at")]
-        return min(dates) if assignment.unlock_at else None
+        # a section has the date of the assignment, unless it has its own. that can be None, for always
+        dates = [override.get("unlock_at", assignment.unlock_at) for override in assignment.overrides]
+        sections = {section.id for section in self.course.get_sections()}
+        if not sections or sections.difference(override.get("course_section_id") for override in assignment.overrides):
+            dates.append(assignment.unlock_at)
+        return min(dates) if all(dates) else None
 
     def is_available(self, thing):
         """Whether the students can see what is in it"""

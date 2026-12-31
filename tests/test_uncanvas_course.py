@@ -111,6 +111,22 @@ class TestMadeByHand:
         write_files(course.directory, {"pages/a.html": "---\nid: 5000\n---\n"})
         assert course.reopen().create_page({"title": "b"}).id > 5000
 
+    @pytest.mark.parametrize("files", [
+        {"pages/a.html": "x", "pages/b.html": "---\nid: {}\n---\n"},
+        {"announcements/z.html": "---\nid: {}\n---\n", "discussions/a.html": "x"},
+        {"pages/a.html": "x", "assignments/a.html": "---\noverrides:\n- id: {}\n---\n"},
+        {"pages/a.html": "x", "modules.yml": "- name: M\n  id: 1\n  items:\n  - id: {}\n"},
+        {"pages/a.html": "x", "rubrics.yml": "- id: {}\n"},
+        {"pages/a.html": "x", "files.yml": "{}: x.txt\n", "files/x.txt": "x"}])
+    def test_ids_that_are_taken_already(self, course, files):
+        """by something that is read later than what has no id yet"""
+        next_id = course.reopen().settings["next_id"]
+        write_files(course.directory, {path: text.replace("{}", str(next_id)) for path, text in files.items()})
+        again = course.reopen()
+        things = [*again.get_pages(), *again.get_discussion_topics(), *again.get_discussion_topics(only_announcements=True)]
+        assert next_id not in [thing.id for thing in things if "id:" not in files[thing.path]]
+        assert again.create_page({"title": "new"}).id > next_id
+
     def test_copied_file(self, course):
         page = course.create_page({"title": "a"})
         with open(os.path.join(course.directory, page.path)) as fd:

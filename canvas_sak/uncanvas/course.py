@@ -108,6 +108,17 @@ DATES = ("unlock_at", "due_at", "lock_at", "publish_at", "delayed_post_at", "pos
 LISTS = ("submission_types", "allowed_extensions", "overrides", "prerequisite_module_ids")
 
 
+def find_ids(value):
+    """Yield every id in what was read from yaml"""
+    if isinstance(value, dict):
+        if isinstance(value.get("id"), int):
+            yield value["id"]
+        value = value.values()
+    if not isinstance(value, (str, bytes)) and hasattr(value, "__iter__"):
+        for part in value:
+            yield from find_ids(part)
+
+
 class Thing:
     """Something in a course. settings has the attributes that can be changed, with their defaults"""
     settings = {}
@@ -168,7 +179,8 @@ class Document(Thing):
         setattr(self, self.body_name, body)
 
     @classmethod
-    def read(cls, course, path):
+    def parse(cls, course, path):
+        """Return the settings in a file, and the rest of it"""
         text = course._read(path)
         settings, body = {}, text
         if SETTINGS_START.match(text):
@@ -178,6 +190,11 @@ class Document(Thing):
             if not isinstance(settings, dict):
                 raise CourseError(f"{path} is not usable: it has to start with its settings, between lines of ---")
             body = text[found.end():]
+        return settings, body
+
+    @classmethod
+    def read(cls, course, path):
+        settings, body = cls.parse(course, path)
         settings.setdefault(cls.title_name, os.path.splitext(os.path.basename(path))[0])
         next_id = course.settings["next_id"]
         document = cls(course, course.use_id(settings.pop("id", None)), path, body, **settings)
@@ -528,8 +545,14 @@ class Course:
         first, and before something new gets one"""
         if not self._is_loaded:
             self._is_loaded = True
+            kinds = Page, Assignment, Discussion, Announcement, Quiz
+            # what has no id must not get one that somebody wrote by hand, wherever that is
+            written = [self.settings.get("sections"), self.settings.get("assignment_groups"), self._list("modules.yml"),
+                       self._list("rubrics.yml"), [{"id": id} for id in self._list("files.yml")],
+                       [kind.parse(self, path)[0] for kind in kinds for path in self._paths(kind)]]
+            self.settings["next_id"] = max([self.settings["next_id"], *(id + 1 for id in find_ids(written))])
             self.get_sections(), self.get_assignment_groups()
-            for kind in Page, Assignment, Discussion, Announcement, Quiz:
+            for kind in kinds:
                 self.documents(kind)
             self.get_modules(), self.get_rubrics(), self.get_files()
 
@@ -550,6 +573,10 @@ class Course:
                 raise CourseError(f"{self.directory} is not a course: there is no {path}")
             return default
 
+    def _list(self, path):
+        """Return what is in modules.yml, rubrics.yml or files.yml. a course doesn't need them"""
+        return read_yaml(self._read(path, ""), path) or []
+
     def write(self, path, text):
         """Every change ends up here"""
         while self.unsaved:
@@ -568,11 +595,7 @@ class Course:
 
     def use_id(self, id):
         """Return the id of something that was read. it gets one if it has none"""
-        if id is None:
-            return self.new_id()
-        if isinstance(id, int) and id >= self.settings["next_id"]:  # somebody wrote it by hand
-            self.settings["next_id"] = id + 1
-        return id
+        return self.new_id() if id is None else id
 
     def to_utc(self, date, name):
         if not date:
@@ -631,16 +654,17 @@ class Course:
     def documents(self, kind):
         self.load()
         if kind not in self._documents:
-            directory = self.directory
-            self._documents[kind] = []
-            for path in sorted(glob.glob(os.path.join(glob.escape(directory), kind.directory, "*.html"))):
-                self._documents[kind].append(kind.read(self, f"{kind.directory}/{os.path.basename(path)}"))
+            self._documents[kind] = [kind.read(self, path) for path in self._paths(kind)]
             self._documents[kind].sort(key=lambda document: document.id)
             for one, other in itertools.pairwise(self._documents[kind]):
                 if one.id == other.id:
                     raise CourseError(f"{one.path} and {other.path} have the same id, {one.id}. "
                                       "remove that line from the one that is a copy")
         return self._documents[kind]
+
+    def _paths(self, kind):
+        return [f"{kind.directory}/{os.path.basename(path)}" for path in
+                sorted(glob.glob(os.path.join(glob.escape(self.directory), kind.directory, "*.html")))]
 
     def _get(self, kind, id):
         for document in self.documents(kind):
@@ -710,7 +734,7 @@ class Course:
         if "_modules" not in self.__dict__:
             next_id = self.settings["next_id"]
             self._modules = [Module(self, self.use_id(module.pop("id", None)), **module) for module in
-                             read_yaml(self._read("modules.yml", ""), "modules.yml") or []]
+                             self._list("modules.yml")]
             if self.settings["next_id"] != next_id:
                 self.unsaved.append(self.save_modules)
         return self._modules
@@ -731,7 +755,7 @@ class Course:
         if "_rubrics" not in self.__dict__:
             next_id = self.settings["next_id"]
             self._rubrics = [Rubric(self, self.use_id(rubric.pop("id", None)), **rubric) for rubric in
-                             read_yaml(self._read("rubrics.yml", ""), "rubrics.yml") or []]
+                             self._list("rubrics.yml")]
             if self.settings["next_id"] != next_id:
                 self.unsaved.append(self.save_rubrics)
         return self._rubrics
@@ -768,7 +792,7 @@ class Course:
             root = self._path("files")
             there = {os.path.relpath(os.path.join(parent, name), root).replace(os.sep, "/")
                      for parent, _, names in os.walk(root) for name in names}
-            known = read_yaml(self._read("files.yml", ""), "files.yml") or {}
+            known = self._list("files.yml") or {}
             self._files = [File(self, id, path) for id, path in known.items() if path in there]
             new = there.difference(known.values())
             self._files += [File(self, self.new_id(), path) for path in sorted(new)]
