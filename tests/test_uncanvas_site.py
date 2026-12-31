@@ -309,6 +309,25 @@ class TestAvailabilityDate:
 
 
 class TestLinks:
+    def test_address_on_the_web_site(self, course, build, tmp_path):
+        """somebody copies it from the browser. that can be the only link to a file"""
+        add_file(course, tmp_path, "week 1/a.txt", "hello")
+        locked = course.get_file(add_file(course, tmp_path, "key.txt", "SECRET"))
+        add_module(course, locked, unlock_at=FUTURE)
+        course.create_page({"title": "b", "published": True, "body": '<p id="part">x</p>'})
+        course.create_page({"title": "hidden", "body": "SECRET"})
+        links = ["files/week%201/a.txt", "files/key.txt", "pages/b.html#part", "pages/hidden.html", "modules.html", "files/gone.txt"]
+        body = "".join(f'<a href="{course.site}/{link}">{link}</a>' for link in links) + f'<a href="{course.site}2/files/key.txt">other</a>'
+        course.create_page({"title": "a", "published": True, "body": body})
+        site = build()
+        soup = BeautifulSoup(site["pages/a.html"], "html.parser").main
+        assert {a.get_text(): a["href"] for a in soup.find_all("a")} == {
+            "files/week%201/a.txt": "../files/week%201/a.txt", "pages/b.html#part": "b.html#part",
+            # it can't be said what these are
+            "modules.html": f"{course.site}/modules.html", "files/gone.txt": f"{course.site}/files/gone.txt",
+            "other": f"{course.site}2/files/key.txt"}
+        assert site["files/week 1/a.txt"] == "hello" and not any("SECRET" in text for text in site.values())
+
     @pytest.mark.parametrize("url", ["https://example.com]", "http://[your-ip:8080/x"])
     def test_what_is_not_a_url(self, course, tmp_path, url):
         """announcement post makes the first one from a text in brackets"""

@@ -158,6 +158,19 @@ class Site:
                                                 if str(t.id) == name]}.get(kind, list)()
         return bool(things), self.path(things[0]) if things else None, ""
 
+    def find_address(self, full):
+        """Return what has this address on the web site, or None. somebody can copy it from the browser"""
+        site = urlparse(self.course.site + "/")
+        if full.netloc.lower() != site.netloc.lower() or not full.path.startswith(site.path):
+            return None
+        path = unquote(full.path[len(site.path):])
+        if path.startswith("files/"):
+            return next((file for file in self.course.get_files() if f"files/{file.path}" == path), None)
+        course = self.course
+        return next((thing for things in (course.get_pages(), course.get_assignments(),
+                                          course.get_discussion_topics(only_announcements=True))
+                     for thing in things if thing.path == path), None)
+
     def resolve(self, url, source, base):
         """Return the url for the site, or None if there is nothing. base is where canvas has the source"""
         full = parse_url(url.strip(), BASE + base)
@@ -165,7 +178,11 @@ class Site:
             self.messages.append(f"{source.title}: {url} is not a link that works")
             return None
         if full.scheme in ("http", "https", "mailto", "tel", "data") and full.netloc != urlparse(BASE).netloc:
-            return url
+            thing = self.find_address(full)
+            if not thing:
+                return url
+            path = self.path(thing)
+            return path and self.relative(path, source.path) + (f"#{full.fragment}" if full.fragment else "")
         if url.startswith("#"):
             return url
         root = f"/courses/{self.course.id}"
