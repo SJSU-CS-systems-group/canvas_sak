@@ -337,20 +337,22 @@ class TestSaving:
         code, output = uncanvas("download-course-content", "CS 1", "--modules", "--target", str(tmp_path / "out"), "--no-dryrun")
         assert code == 0, output
         assert (tmp_path / "out" / "modules").read_text().splitlines()[1:] == [
-            "  * Info; Page; target=exam-info", "  * a; Page", "  * b; File", "  * c; File"]
-        assert all(f"{title} refers to" in output for title in "abc") and "Info refers to" not in output
+            "  * Info; Page; target=exam-info"]  # upload-course-content would make new things for the others
+        assert all(f"leaving out {title}: " in output for title in "abc") and "leaving out Info" not in output
 
     def test_copy_of_a_course(self, github, uncanvas, course, tmp_path):
         """GitHub can fork a repo, or make one from a template. it would have the id and the web site of the first"""
         before = repo.call("GET", "/repos/school/cs-1")
         github.call("POST", "/orgs/school/repos", {"name": "cs-2", "description": "", "private": True})
-        github.call("PUT", "/repos/school/cs-2/topics", {"names": [repo.TOPIC]})
         push(github, tmp_path, "school/cs-2", {"course.yml": github.text("school/cs-1").replace("CS 1", "CS 2")})
+        for dryrun in "--dryrun", "--no-dryrun":
+            code, output = uncanvas(CREATE[0], "CS 2", *CREATE[2:], dryrun)
+            assert code == 1 and "school/cs-2 is a copy of another course" in output
+            assert not github.repos["school/cs-2"]["topics"]  # it is left as it is
         assert before["id"] != github.call("GET", "/repos/school/cs-2")["id"]
+        github.call("PUT", "/repos/school/cs-2/topics", {"names": [repo.TOPIC]})
         code, output = uncanvas("list-courses")
         assert code == 0 and "school/cs-2 is a copy of another course" in output and "CS 2" not in output
-        code, output = uncanvas(CREATE[0], "CS 2", *CREATE[2:], "--no-dryrun")
-        assert code == 1 and "school/cs-2 is a copy of another course" in output
 
     def test_windows(self, github, uncanvas, course, content, tmp_path, monkeypatch):
         """it doesn't have fcntl"""

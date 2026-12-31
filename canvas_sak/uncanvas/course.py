@@ -111,7 +111,7 @@ LISTS = ("submission_types", "allowed_extensions", "overrides", "prerequisite_mo
 def find_ids(value):
     """Yield every id in what was read from yaml"""
     if isinstance(value, dict):
-        if isinstance(value.get("id"), int):
+        if type(value.get("id")) is int:
             yield value["id"]
         value = value.values()
     if not isinstance(value, (str, bytes)) and hasattr(value, "__iter__"):
@@ -149,7 +149,9 @@ class Thing:
     def convert_override(self, override):
         sections = {section.id: section.name for section in self.course.get_sections()}
         override["id"] = self.course.use_id(override.get("id"))
-        override["title"] = str(override.get("title") or sections.get(override.get("course_section_id"), "some students"))
+        if override.get("title") is None:
+            override["title"] = sections.get(override.get("course_section_id"), "some students")
+        override["title"] = str(override["title"])
         return {name: self.course.to_utc(value, name) if name in DATES else value for name, value in override.items()}
 
     def change(self, params):
@@ -600,7 +602,7 @@ class Course:
         """Return the id of something that was read. it gets one if it has none"""
         if id is None:
             return self.new_id()
-        if not isinstance(id, int):
+        if type(id) is not int:  # yaml reads no as False, which is an int too
             raise CourseError(f"id: {id} is not usable. it has to be a number")
         return id
 
@@ -638,7 +640,7 @@ class Course:
         self.load()
         for section in self.settings.get("sections") or []:
             section["id"] = self.use_id(section.get("id"))
-            section["name"] = str(section.get("name") or section["id"])
+            section["name"] = str(section["id"] if section.get("name") is None else section["name"])
         return [SimpleNamespace(**section) for section in self.settings.get("sections") or []]
 
     def get_tabs(self):

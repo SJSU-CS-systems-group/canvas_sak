@@ -18,6 +18,9 @@
   file. files that are already in the course are only replaced with `--force`
 - `download-course-content --files`: files whose names only differ in spaces are all
   downloaded
+- `upload-course-content --modules` no longer crashes on a missing file whose name has no
+  folder, and `download-course-content --modules` leaves out items that refer to
+  something that is not in the course, with a warning, instead of crashing
 - `code-similarity` skips a submission that can't be downloaded, instead of
   comparing the error page
 - `upload-course-content` and `download-course-content` handle rubrics with

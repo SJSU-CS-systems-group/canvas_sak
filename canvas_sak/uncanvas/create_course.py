@@ -1,3 +1,4 @@
+import base64
 import datetime
 import json
 import os
@@ -8,7 +9,7 @@ import click
 
 from canvas_sak.core import info, warn
 from canvas_sak.uncanvas import repo
-from canvas_sak.uncanvas.course import Course, CourseError, new_course, write_file
+from canvas_sak.uncanvas.course import Course, CourseError, new_course, read_yaml, write_file
 from canvas_sak.uncanvas.repo import GitHubError
 
 README = """# {name}
@@ -64,9 +65,12 @@ def check(org, full_name):
     there = get_or_none(f"/repos/{full_name}")
     if there and not there["private"]:
         raise CourseError(f"{full_name} is public, so everybody could see what is not published yet")
-    if there and get_or_none(f"/repos/{full_name}/commits?per_page=1") \
-            and not get_or_none(f"/repos/{full_name}/contents/course.yml"):
-        raise CourseError(f"{full_name} is there already, and is something else. use another --repo")
+    if there and get_or_none(f"/repos/{full_name}/commits?per_page=1"):
+        file = get_or_none(f"/repos/{full_name}/contents/course.yml")
+        if not file:
+            raise CourseError(f"{full_name} is there already, and is something else. use another --repo")
+        text = base64.b64decode(file["content"]).decode("utf-8", "replace")
+        repo.check_original(Course(settings=read_yaml(text, "course.yml")), there["id"], full_name)
     return there
 
 
@@ -127,7 +131,6 @@ def create_course(name, org, repo_name, start, end, time_zone, sections, install
         checkout.push("uncanvas-sak create-course")
 
     course = Course(directory)
-    repo.check_original(course, there["id"], full_name)
     # the first run of the workflow needs the web site, so the workflow comes last
     pages = get_or_none(f"/repos/{full_name}/pages") or repo.call("POST", f"/repos/{full_name}/pages", {"build_type": "workflow"})
     if not os.path.exists(os.path.join(directory, repo.WORKFLOW)):

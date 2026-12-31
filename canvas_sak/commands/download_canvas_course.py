@@ -19,13 +19,14 @@ def download_modules(course, target, dryrun):
             record = rr4id.get(module_item.type + str(module_item.content_id))
         else:
             record = rr4url.get(getattr(module_item, "page_url", None))
-        if record:
-            module_item_target_name = record.name
-            if record.type == "File" and local_names[record.id] != despace(record.name):
-                # the name that upload-course-content gives it
-                module_item_target_name = f"{CANVAS_FILES_ROOT}/{course_file_path('files/' + local_names[record.id])}"
-        else:
-            warn(f"{module_item.title} refers to a {module_item.type} that is not in the course")
+        if not record:
+            # upload-course-content would make something new for it
+            warn(f"leaving out {module_item.title}: it refers to a {module_item.type} that is not in the course")
+            return None
+        module_item_target_name = record.name
+        if record.type == "File" and local_names[record.id] != despace(record.name):
+            # the name that upload-course-content gives it
+            module_item_target_name = f"{CANVAS_FILES_ROOT}/{course_file_path('files/' + local_names[record.id])}"
 
         if module_item_target_name == module_item.title:
             module_item_target_name = None
@@ -66,7 +67,8 @@ def download_modules(course, target, dryrun):
         rendered += ms + '\n'
         for item in module.get_module_items():
             if item.type in module_renderers:
-                rendered += module_renderers[item.type](item) + '\n'
+                line = module_renderers[item.type](item)
+                rendered += line + '\n' if line else ''
             else:
                 warn(f"cannot render {item.__dict__}")
 

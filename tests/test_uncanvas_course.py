@@ -153,11 +153,11 @@ class TestMadeByHand:
 
     def test_names_that_are_numbers(self, course):
         settings = read_yaml(files(course)["course.yml"].decode(), "course.yml")
-        write_files(course.directory, {"course.yml": write_yaml({**settings, "sections": [{"id": 1, "name": 1}]}),
-                                       "assignments/a.html": "---\noverrides:\n- course_section_id: 1\n- title: 2\n---\n"})
+        write_files(course.directory, {"course.yml": write_yaml({**settings, "sections": [{"id": 1, "name": 0}, {"id": 2}]}),
+                                       "assignments/a.html": "---\noverrides:\n- course_section_id: 1\n- title: 0\n---\n"})
         again = course.reopen()
-        assert again.get_sections()[0].name == "1"
-        assert [override["title"] for override in again.get_assignments()[0].overrides] == ["1", "2"]
+        assert [section.name for section in again.get_sections()] == ["0", "2"]
+        assert [override["title"] for override in again.get_assignments()[0].overrides] == ["0", "0"]
 
     @pytest.mark.parametrize("name", ["body", "path", "course", "self"])
     def test_settings_with_any_name(self, course, name):
@@ -205,6 +205,7 @@ class TestMadeByHand:
         ("pages/a.html", "---\njust text\n---\n", "pages/a.html is not usable"),
         ("pages/a.html", "---\nid: intro\n---\n", "id: intro is not usable"),
         ("files.yml", "intro: a.txt\n", "id: intro is not usable"),
+        ("pages/a.html", "---\nid: no\n---\n", "id: False is not usable"),
         ("course.yml", "name: x\n", "id, next_id is missing"), ("course.yml", "", "id, name, next_id is missing")])
     def test_mistakes(self, course, path, content, message):
         write_files(course.directory, {path: content})

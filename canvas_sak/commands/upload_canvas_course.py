@@ -37,7 +37,7 @@ class FileStub:
 
 
 def create_file(course, name, content=b' '):
-    last_slash = name.rindex("/")
+    last_slash = name.rfind("/")
     file = name[last_slash + 1:]
     parent = name[0:last_slash] if last_slash != -1 else ""
     # course.upload expects a file path, not bytes - use a temp file

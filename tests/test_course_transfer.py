@@ -211,6 +211,15 @@ class TestFiles:
         assert 'href="b.md"' in new.assignments[0].description
 
 
+def test_module_with_a_file_that_is_missing(new, content):
+    """the name can be without a folder too"""
+    write_files(content, {"modules": "# M\n  * notes.pdf; File\n  * a; File; target=course files/week 1/a.pdf\n"})
+    result = upload(new, content, "--modules")
+    assert result.exit_code == 0, result.output
+    assert sorted(file.display_name for file in new.files) == ["a.pdf", "notes.pdf"]
+    assert [item.title for item in new.modules[0].items] == ["notes.pdf", "a"]
+
+
 class TestFileNames:
     """download_files replaces the spaces in names, but everything still has to refer to the same file"""
 

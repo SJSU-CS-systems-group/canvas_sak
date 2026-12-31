@@ -1,5 +1,6 @@
 """The parts of GitHub that uncanvas-sak uses. The repos are bare git repos in a directory"""
 
+import base64
 import re
 import subprocess
 
@@ -73,7 +74,7 @@ class FakeGitHub:
     def contents(self, body, name, path):
         if self.text(name, path) is None:
             raise GitHubError("Not Found", 404)
-        return {"path": path}
+        return {"path": path, "encoding": "base64", "content": base64.encodebytes(self.text(name, path).encode()).decode()}
 
     def get_pages(self, body, name):
         if name not in self.pages:
