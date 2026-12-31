@@ -349,7 +349,7 @@ class TestSaving:
         assert before["id"] != github.call("GET", "/repos/school/cs-2")["id"]
         code, output = uncanvas("list-courses")
         assert code == 0 and "school/cs-2 is a copy of another course" in output and "CS 2" not in output
-        code, output = uncanvas("create-course", "CS 2", "--org", "school", "--no-dryrun")
+        code, output = uncanvas(CREATE[0], "CS 2", *CREATE[2:], "--no-dryrun")
         assert code == 1 and "school/cs-2 is a copy of another course" in output
 
     def test_windows(self, github, uncanvas, course, content, tmp_path, monkeypatch):
