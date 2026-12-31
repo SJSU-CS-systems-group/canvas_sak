@@ -9,7 +9,8 @@
   `--announcements true`
 - discussions that `download-course-content` wrote can be uploaded: they have the
   headers that `upload-course-content` needs, including the points and dates of
-  graded discussions. files without a `title:` header, such as the ones from
+  graded discussions, and when a discussion opens and closes (`publish_at` and
+  `lock_at`). files without a `title:` header, such as the ones from
   earlier versions, are skipped with a warning instead of stopping the upload
 - removed the `min-grade-analyzer` command
 - `upload-course-content` exits with status 1 if something could not be uploaded, and

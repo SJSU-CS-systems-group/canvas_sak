@@ -218,10 +218,11 @@ def make_discussion(**kwargs):
 class TestDiscussions:
     def transfer(self, tmp_path, *topics, assignments=()):
         """Return the text of each downloaded file, and the params of each discussion made from them"""
-        course = make_course(assignments, topics)
-        course.create_discussion_topic.return_value = SimpleNamespace(id=1, html_url="http://x/1", title="t")
         target = tmp_path / "discussions"
-        download_discussions(course, str(target), dryrun=False)
+        download_discussions(make_course(assignments, topics), str(target), dryrun=False)
+        course = make_course()
+        course.create_discussion_topic.side_effect = lambda **params: SimpleNamespace(
+            id=1, html_url="http://x/1", title=params["title"])
         upload_discussions(course, str(target), dryrun=False, force=False)
         return ({p.name: p.read_text() for p in target.iterdir()},
                 [c.kwargs for c in course.create_discussion_topic.call_args_list])
@@ -245,8 +246,10 @@ class TestDiscussions:
         assert uploads[0]["message"] == "<p>say <strong>hi</strong></p>"
 
     def test_same_title_and_no_message(self, tmp_path, records):
-        files, _ = self.transfer(tmp_path, make_discussion(message=None), make_discussion(id=10))
+        files, uploads = self.transfer(tmp_path, make_discussion(message=None), make_discussion(id=10))
         assert set(files) == {"Week_1;_Compute.md", "Week_1;_Compute-2.md"}
+        assert sorted((u["title"], u["message"]) for u in uploads) == [
+            ("Week 1: Compute", ""), ("Week 1: Compute", "<p>say <strong>hi</strong></p>")]
 
     def test_download_dryrun_and_existing_file(self, tmp_path):
         course = make_course(topics=[make_discussion()])
@@ -261,7 +264,7 @@ class TestDiscussions:
         write(tmp_path, "discussions/a.md", "# Week 1\nhi\n")
         write(tmp_path, "discussions/b.md", "title: Week 2\n\nhi\n")
         course = make_course()
-        course.create_discussion_topic.return_value = SimpleNamespace(id=1, html_url="http://x/1", title="t")
+        course.create_discussion_topic.return_value = SimpleNamespace(id=1, html_url="http://x/1", title="Week 2")
         upload_discussions(course, str(tmp_path / "discussions"), dryrun=False, force=False)
         assert [c.kwargs["title"] for c in course.create_discussion_topic.call_args_list] == ["Week 2"]
         assert "a.md does not have a title header" in capsys.readouterr().err
@@ -269,7 +272,8 @@ class TestDiscussions:
 
 class TestAnnouncements:
     def topic(self, **kwargs):
-        return MagicMock(**{"id": 9, "title": "Hi", "message": "<p>hello</p>", "delayed_post_at": None, **kwargs})
+        return MagicMock(**{"id": 9, "title": "Hi", "message": "<p>hello</p>", "delayed_post_at": None,
+                            "lock_at": None, **kwargs})
 
     def test_create(self, tmp_path):
         write(tmp_path, "announcements/a.md", "title: Hi\npublish_at: 2026-08-24-13:00\n\nhello\n")

@@ -23,9 +23,9 @@ def create_assignment(course, name, description="", **params):
     return rc
 
 
-def create_discussion(course, name, message=""):
-    rc = course.create_discussion_topic(title=name, message=message)
-    process_resource_record(ResourceRecord(rc.id, base_url(rc.html_url), "Discussion", name, not message))
+def create_discussion(course, title, message="", **params):
+    rc = course.create_discussion_topic(title=title, message=message, **params)
+    process_resource_record(ResourceRecord(rc.id, base_url(rc.html_url), "Discussion", title, not message))
     return rc
 
 
@@ -169,14 +169,23 @@ ASSIGNMENT_DATES = {"available": "unlock_at", "due": "due_at", "until": "lock_at
 GRADED_KEYWORDS = {"points", "assignment_group", *ASSIGNMENT_DATES}
 
 ASSIGNMENT_KEYWORDS = {"title", "published", "submission_types"} | GRADED_KEYWORDS
-ANNOUNCEMENT_KEYWORDS = {"title", "published", "publish_at"}
-DISCUSSION_KEYWORDS = {"title", "published", "publish_at", "allow_rating", "only_graders_can_rate"} | GRADED_KEYWORDS
+
+# when a discussion or announcement opens and closes. it doesn't need to be graded for that
+TOPIC_DATES = {"publish_at": "delayed_post_at", "lock_at": "lock_at"}
+TOPIC_FLAGS = ("allow_rating", "only_graders_can_rate")
+ANNOUNCEMENT_KEYWORDS = {"title", "published", *TOPIC_DATES, *TOPIC_FLAGS}
+DISCUSSION_KEYWORDS = ANNOUNCEMENT_KEYWORDS | GRADED_KEYWORDS
+
+
+def take_dates(headers, names):
+    """Remove the dates from headers and return them as canvas params. names is ASSIGNMENT_DATES or TOPIC_DATES.
+
+    Dates use the due-dates file format (YYYY-MM-DD-hh:mm, local time)."""
+    return {name: parse_date(headers.pop(header)) for header, name in names.items() if header in headers}
 
 
 def take_graded_params(headers):
     """Remove the GRADED_KEYWORDS from headers and return them as canvas assignment params.
-
-    Dates use the due-dates file format (YYYY-MM-DD-hh:mm, local time).
 
     Returns (params, assignment_group_name). see assignment_group_finder for the name.
     """
@@ -184,9 +193,7 @@ def take_graded_params(headers):
     if "points" in headers:
         params["points_possible"] = float(headers.pop("points"))
         params["grading_type"] = "points"
-    for header, name in ASSIGNMENT_DATES.items():
-        if header in headers:
-            params[name] = parse_date(headers.pop(header))
+    params.update(take_dates(headers, ASSIGNMENT_DATES))
     return params, headers.pop("assignment_group", None)
 
 
@@ -212,14 +219,16 @@ def build_discussion_params(headers):
 
     The graded headers (points, assignment_group, available, due, until) collect
     into an assignment sub-dict, which makes the discussion a graded discussion.
+    The TOPIC_DATES are the discussion's own, and don't.
 
     Returns (params, assignment_group_name); assignment_group is returned as a
     name for the caller to resolve to an id in params['assignment'].
     """
     params = dict(headers)
-    for key in ("allow_rating", "only_graders_can_rate"):
+    for key in TOPIC_FLAGS:
         if key in params:
             params[key] = params[key].lower()
+    params.update(take_dates(params, TOPIC_DATES))
     assignment, group_name = take_graded_params(params)
     if assignment or group_name is not None:
         params["assignment"] = assignment
@@ -339,28 +348,16 @@ def start_upload(kind, title, file, exists, dryrun, force):
 
 def upload_discussions(course, source, dryrun, force):
     add_group = assignment_group_finder(course)
-    failed = set()
-    for file, title, headers, body in titled_files(source, DISCUSSION_KEYWORDS):
-        dict, group_name = build_discussion_params({"title": title, **headers})
-        dict['message'] = md2htmlstr(body)
-        dict['discussion_type'] = 'threaded'
-        try:
-            add_group(dict.get('assignment'), group_name)
-        except ValueError as e:
-            error(f"failed to upload {dict['title']} from {file}: {e}")
-            failed.add(("Discussion", dict['title']))
-            continue
-        rrkey = "Discussion" + dict['title']
-        exists = rrkey in rr4name
-        if not start_upload("discussion", dict['title'], file, exists, dryrun, force) or dryrun:
-            continue
-        if exists:
-            dt = course.get_discussion_topic(rr4name[rrkey].id)
-            rc = dt.update(**dict)
-        else:
-            rc = course.create_discussion_topic(**dict)
-            process_resource_record(ResourceRecord(rc.id, base_url(rc.html_url), "Discussion", rc.title, False))
-    return failed
+
+    def make_params(title, headers):
+        params, group_name = build_discussion_params({"title": title, **headers})
+        add_group(params.get("assignment"), group_name)
+        return {**params, "discussion_type": "threaded"}
+
+    existing = [(topic.title, topic) for topic in course.get_discussion_topics()]
+    return upload_titled(course, "discussion", titled_files(source, DISCUSSION_KEYWORDS), source, existing, dryrun, force,
+                         make_params, "message", lambda params: create_discussion(course, **params),
+                         lambda topic, params: topic.update(**params))
 
 
 def is_plain_assignment(assignment):
@@ -615,8 +612,9 @@ def upload_announcements(course, source, dryrun, force):
         return True
 
     def make_params(title, headers):
-        dates = {"delayed_post_at": parse_date(headers["publish_at"])} if "publish_at" in headers else {}
-        return {"title": title, **dates}
+        params, _ = build_discussion_params({"title": title, **headers})
+        params.pop("published", None)
+        return params
 
     files = [file for file in titled_files(source, ANNOUNCEMENT_KEYWORDS) if published(*file)]
     existing = [(topic.title, topic) for topic in course.get_discussion_topics(only_announcements=True)]

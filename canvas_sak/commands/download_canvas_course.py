@@ -1,8 +1,8 @@
 from bs4 import BeautifulSoup
 
 from canvas_sak.commands.rubrics import fetch_rubrics, rubric_files
-from canvas_sak.commands.upload_canvas_course import (ASSIGNMENT_DATES, is_plain_assignment,
-                                                      page_name_to_url)
+from canvas_sak.commands.upload_canvas_course import (ASSIGNMENT_DATES, TOPIC_DATES, TOPIC_FLAGS,
+                                                      is_plain_assignment, page_name_to_url)
 from canvas_sak.core import *
 from canvas_sak.html_to_md import html_to_md
 from canvas_sak.md2fhtml import *
@@ -98,19 +98,24 @@ def assignment_headers(get, group):
     return {k: v for k, v in headers.items() if v}
 
 
-def api_assignment_headers(assignment, groups):
-    """groups are the names of the assignment groups by id"""
+def attributes(item):
+    """Return the get function of assignment_headers and topic_headers for something from the canvas api"""
     def get(name):
-        value = getattr(assignment, name, None)
+        value = getattr(item, name, None)
         return ",".join(value) if isinstance(value, list) else "" if value is None else str(value)
 
-    return assignment_headers(get, groups.get(assignment.assignment_group_id))
+    return get
 
 
-def discussion_headers(title, graded, flags, published):
-    """graded are the assignment_headers of a graded discussion, and flags the names of the options that are on"""
-    return {"title": title, **graded, **{name: "true" for name in ("allow_rating", "only_graders_can_rate")
-                                         if name in flags}, "published": str(published).lower()}
+def topic_headers(get, graded=None):
+    """The dates and options of a discussion or announcement. get is as in assignment_headers,
+    and graded are the headers of its assignment"""
+    graded = graded or {}
+    headers = {header: utc_to_local(get(name)) for header, name in TOPIC_DATES.items() if get(name)}
+    for header, assignment_header in (("publish_at", "available"), ("lock_at", "until")):
+        if assignment_header in graded:
+            headers.pop(header, None)  # canvas uses the one of the assignment
+    return {**graded, **headers, **{name: "true" for name in TOPIC_FLAGS if get(name).lower() == "true"}}
 
 
 def downloaded_file(course, url):
@@ -180,7 +185,8 @@ def download_assignments(course, target, dryrun):
         for assignment in by_id(course.get_assignments()):
             if not is_plain_assignment(assignment):
                 continue
-            yield ({"title": assignment.name, **api_assignment_headers(assignment, groups),
+            yield ({"title": assignment.name,
+                    **assignment_headers(attributes(assignment), groups.get(assignment.assignment_group_id)),
                     "published": str(assignment.published).lower()}, assignment.description)
 
     save_descriptions(course, to_download(), target, dryrun)
@@ -193,9 +199,9 @@ def download_discussions(course, target, dryrun):
     def to_download():
         for topic in by_id(course.get_discussion_topics()):
             assignment = assignments.get(topic.assignment_id)
-            graded = api_assignment_headers(assignment, groups) if assignment else {}
-            flags = [name for name, value in vars(topic).items() if value is True]
-            yield discussion_headers(topic.title, graded, flags, topic.published), topic.message
+            graded = assignment and assignment_headers(attributes(assignment), groups.get(assignment.assignment_group_id))
+            yield ({"title": topic.title, **topic_headers(attributes(topic), graded),
+                    "published": str(topic.published).lower()}, topic.message)
 
     save_descriptions(course, to_download(), target, dryrun)
 
@@ -283,10 +289,7 @@ def download_rubrics(course, target, dryrun):
 def download_announcements(course, target, dryrun):
     def to_download():
         for topic in by_id(course.get_discussion_topics(only_announcements=True)):
-            headers = {"title": topic.title}
-            if topic.delayed_post_at:
-                headers["publish_at"] = utc_to_local(topic.delayed_post_at)
-            yield headers, topic.message
+            yield {"title": topic.title, **topic_headers(attributes(topic))}, topic.message
 
     save_descriptions(course, to_download(), target, dryrun)
 

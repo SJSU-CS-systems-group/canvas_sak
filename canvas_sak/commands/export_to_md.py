@@ -4,8 +4,8 @@ from string import Template
 
 from bs4 import BeautifulSoup
 
-from canvas_sak.commands.download_canvas_course import (assignment_headers, discussion_filename,
-                                                        discussion_headers, ensure_dirs, render_content)
+from canvas_sak.commands.download_canvas_course import (assignment_headers, discussion_filename, ensure_dirs,
+                                                        render_content, topic_headers)
 from canvas_sak.commands.rubrics import rubric_files
 from canvas_sak.commands.upload_canvas_course import (CANVAS_FILES_ROOT, page_name_to_url,
                                                       template_identifiers)
@@ -239,7 +239,7 @@ class CourseExport:
                 return path
             local = f"{parent}files/{CANVAS_FILES_ROOT}/{path}"
             # upload-course-content uploads what these refer to
-            if tag_name not in ("img", "a") or resource.type not in ("Page", "Assignment", "Announcement"):
+            if tag_name not in ("img", "a") or resource.type not in ("Page", "Assignment", "Discussion", "Announcement"):
                 self.unresolved.add((resource.path, local))
             return local
         if kind == "CANVAS_COURSE_REFERENCE":
@@ -299,10 +299,10 @@ class CourseExport:
     def render_topic(self, resource):
         meta, soup = resource.data
         assignment = meta.find("assignment")
-        graded = {} if assignment is None else self.assignment_headers(assignment)
-        flags = [child.tag for child in meta if (child.text or "").strip() == "true"]
-        headers = discussion_headers(resource.title, graded, flags, child_text(meta, "workflow_state") != "unpublished")
-        return render_content(headers, html_to_md(soup.decode_contents()))
+        graded = None if assignment is None else self.assignment_headers(assignment)
+        return render_content({"title": resource.title, **topic_headers(lambda name: child_text(meta, name), graded),
+                               "published": str(child_text(meta, "workflow_state") != "unpublished").lower()},
+                              html_to_md(soup.decode_contents()))
 
     def render_assignment(self, resource):
         root, soup = resource.data
