@@ -346,6 +346,22 @@ def test_draft_that_is_published_later(new, content, dryrun):
     assert (draft.published, draft.message) == ((False, "<p>old</p>") if dryrun else (True, "<p>new</p>"))
 
 
+def test_draft_with_the_title_of_another_announcement(old, new, content, make_course):
+    """the file of the draft is not uploaded, so the other one can only be meant for the other one"""
+    for course in old, new:
+        for published in True, False:
+            course.create_discussion_topic(title="Reminder", message=f"{course is old} {published}", is_announcement=True,
+                                           published=published)
+    download(old, content, "--announcements", "true")
+    third = make_course(8)
+    third.create_discussion_topic(title="Reminder", message="draft", is_announcement=True, published=False)
+    for course, expected in (new, {(True, "True True"), (False, "False False")}), (third, {(True, "True True"), (False, "draft")}):
+        result = upload(course, content, "--announcements", "true", "--force")
+        assert result.exit_code == 0, result.output
+        topics = course.get_discussion_topics(only_announcements=True)
+        assert {(t.published, re.sub("</?p>", "", t.message).strip()) for t in topics} == expected
+
+
 class TestSettingsOfModules:
     """without them the students can see what they shouldn't, or can't see what they should"""
 
@@ -361,15 +377,42 @@ class TestSettingsOfModules:
         module, = new.modules
         assert module.published == settings.get("published", True)
         assert same_time(module.unlock_at, settings.get("unlock_at"))
+        assert module.require_sequential_progress == settings.get("require_sequential_progress", False)
+
+    @pytest.mark.parametrize("dryrun", [True, False])
+    def test_prerequisites(self, old, new, content, dryrun):
+        """the first module is in the course already, and names can have commas"""
+        ids = [old.create_module({"name": name}).id for name in ("Week 1", "Lists, trees", "trees")]
+        old.create_module({"name": "Exam", "prerequisite_module_ids": ids[:2]})
+        old.create_module({"name": "End", "prerequisite_module_ids": ids[2:]})
+        new.create_module({"name": "Week 1"})
+        download(old, content, "--modules")
+        result = upload(new, content, "--modules", dryrun=dryrun)
+        assert result.exit_code == 0, result.output
+        names = {module.id: module.name for module in new.modules}
+        assert {module.name: [names[id] for id in module.prerequisite_module_ids] for module in new.modules} == (
+            {"Week 1": []} if dryrun else
+            {"Week 1": [], "Lists, trees": [], "trees": [], "Exam": ["Week 1", "Lists, trees"], "End": ["trees"]})
+
+    @pytest.mark.parametrize("dryrun", [True, False])
+    def test_prerequisite_that_is_not_there(self, new, content, dryrun):
+        """without it everybody could open the module. a prerequisite has to be before the module"""
+        write_files(content, {"modules": "# Week 1; prereqs=Week 2\n# Week 2\n", "assignments/a.md": "title: Lab\n\nx\n"})
+        result = upload(new, content, "--all", dryrun=dryrun)
+        assert result.exit_code == 1 and "Week 1" in result.output and "no module Week 2" in result.output
+        assert not new.modules and not new.assignments
 
     @pytest.mark.parametrize("options, published, unlock_at", [
         ("unlock=2030-04-01-10:00; published=true", True, datetime(2030, 4, 1, 10).astimezone().isoformat()),
         ("published=False; sequential; unlock=2030-04-01-10:00", False, datetime(2030, 4, 1, 10).astimezone().isoformat()),
-        ("prereqs=Week 0", True, None), ("unlock=", True, None)])
+        ("unlock=2030-04-01T10:00", True, datetime(2030, 4, 1, 10).astimezone().isoformat()),
+        ("prereqs=", True, None), ("sequential=false", True, None), ("unlock=", True, None)])
     def test_written_by_hand(self, new, content, options, published, unlock_at):
         write_files(content, {"modules": f"# Week 1; {options}\n"})
         assert upload(new, content, "--modules").exit_code == 0
-        assert new.modules[0].published == published and same_time(new.modules[0].unlock_at, unlock_at)
+        module, = new.modules
+        assert module.published == published and same_time(module.unlock_at, unlock_at)
+        assert module.require_sequential_progress == ("sequential;" in options)
 
     @pytest.mark.parametrize("date", ["tomorrow", "2030-04-01T99:00:00Z"])
     @pytest.mark.parametrize("dryrun", [True, False])

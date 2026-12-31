@@ -17,16 +17,20 @@ PROGRAMS = {"canvas-sak": canvas_sak.core.canvas_sak, "uncanvas-sak": make_progr
 
 def code(text):
     """Yield (line number, line) of what is in code blocks, with continued lines as one"""
-    fence = None
-    lines = enumerate(text.split("\n"), 1)
-    for number, line in lines:
+    fence = start = None
+    continued = ""
+    for number, line in enumerate(text.split("\n"), 1):
         mark = re.match(r"\s*(```+)", line)
         if mark and (fence is None or len(mark[1]) >= len(fence)):
             fence = mark[1] if fence is None else None
         elif fence:
-            while line.endswith("\\"):
-                line = line[:-1] + next(lines)[1]
-            yield number, line
+            start = start or number
+            continued += line.removesuffix("\\")
+            if line.endswith("\\"):
+                continue
+        if continued:
+            yield start, continued
+        start, continued = None, ""
 
 
 def commands(text):
@@ -34,16 +38,19 @@ def commands(text):
     for number, line in code(text):
         if not re.search(r"canvas-sak\b", line):
             continue
+        # the files are not for the command, and neither is what comes before it
+        line = re.sub(r"""("[^"]*"|'[^']*')|\d*[<>]+(&\d|\s*[^\s;|&]+)""", lambda found: found[1] or " ", line)
         lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
         words = []
         for word in (*lexer, ";"):
-            if not re.fullmatch(r"[();<>|&]+", word):
-                words.append(word)
+            if not re.fullmatch(r"[();|&]+", word):
+                if words or word != "$" and not re.match(r"\w+=", word):
+                    words.append(word)
                 continue
-            start = next((i for i, w in enumerate(words) if w != "$"), 0)
-            if words[start:] and words[start] in PROGRAMS:
-                yield number, words[start], words[start + 1:]
-            words = [] if word[0] in "();|&" else ["the file"]
+            if words and words[0] in PROGRAMS:
+                yield number, words[0], words[1:]
+            words = []
 
 
 def problem(command, words):
@@ -81,7 +88,19 @@ def test_they_are_found():
     ("canvas-sak list-courses \\\n  --bad", True), ("canvas-sak", False), ("canvas-sak # nothing", False),
     ("uncanvas-sak announcement post CS --subject a --message b", False), ("uncanvas-sak announcement create CS", True),
     ("uncanvas-sak list-students CS --emails", True), ("canvas-sak list-students CS --emails", False),
-    ("pip install canvas-sak --bad", False)])
+    ("pip install canvas-sak --bad", False), ("canvas-sak settings-navigation update CS < nav.txt --bad", True),
+    ("canvas-sak list-courses > a.txt --bad", True), ("< a.txt canvas-sak list-courses --bad", True),
+    ("TZ=UTC canvas-sak list-courses --bad", True), ("TZ=UTC canvas-sak list-courses", False),
+    ("canvas-sak list-courses 2>/dev/null", False), ("canvas-sak list-courses 2>&1 | less", False),
+    ("canvas-sak list-courses 2> a.txt --bad", True), ("canvas-sak set-course-image CS https://x.test/a.png", False),
+    ("canvas-sak list-students FA26:CMPE-30,[x]", False), ("canvas-sak list-students CS '2' more", True),
+    ("canvas-sak list-students 'a > b' > 'a.txt'", False), ('canvas-sak list-students "a <b" --bad', True)])
 def test_mistakes_are_found(line, wrong):
     found = [problem(PROGRAMS[program], words) for _, program, words in commands(f"```bash\n{line}\n```\ncanvas-sak --bad\n")]
     assert any(found) == wrong, found
+
+
+def test_the_last_line_of_a_block_is_continued():
+    """by mistake. what comes after the block is still seen"""
+    text = "```\ncanvas-sak list-courses \\\n```\nprose\n```\ncanvas-sak list-courses --bad \\\n```"
+    assert [words for _, _, words in commands(text)] == [["list-courses"], ["list-courses", "--bad"]]

@@ -317,6 +317,8 @@ class Discussion(Document):
         assignment = params.pop("assignment", None)
         if params.get("delayed_post_at"):
             params["posted_at"] = params["delayed_post_at"]
+        elif to_bool(params.get("published")) and not self.published:
+            params["posted_at"] = self.delayed_post_at or to_utc(now())
         super().update(params)
         # the assignment of a graded discussion has the same name, and is published with it
         if self.assignment_id:
@@ -421,14 +423,21 @@ class Rubric(Thing):
     # reads or changes it there
     @staticmethod
     def with_descriptions(criteria, change):
-        return [{**criterion, "long_description": change(str(criterion["long_description"]))}
+        return [{**criterion, "long_description": change(criterion["long_description"])}
                 if criterion.get("long_description") else criterion for criterion in criteria]
+
+    @classmethod
+    def with_texts(cls, entry):
+        """Return a criterion or rating whose texts are text. yaml reads 5 as a number"""
+        entry = {name: str(value) if name in ("description", "long_description") and value is not None else value
+                 for name, value in entry.items()}
+        return {**entry, "ratings": [cls.with_texts(rating) for rating in entry["ratings"]]} if entry.get("ratings") else entry
 
     def convert(self, name, value):
         value = super().convert(name, value)
         if name != "data":
             return value
-        return self.with_descriptions(value, lambda text: escape(text).replace("\n", "<br/>\n"))
+        return self.with_descriptions(map(self.with_texts, value), lambda text: escape(text).replace("\n", "<br/>\n"))
 
     def values(self):
         values = super().values()
@@ -442,10 +451,10 @@ class Rubric(Thing):
 
         self.title = params.get("title", self.title)
         if "criteria" in params:
-            self.data = entries(params["criteria"])
-            self.data = self.convert("data", self.data)
+            self.data = self.convert("data", [{**criterion, "ratings": entries(criterion.get("ratings"))}
+                                              for criterion in entries(params["criteria"])])
             for number, criterion in enumerate(self.data, 1):
-                criterion.update(id=f"_{number}", ratings=entries(criterion.get("ratings")))
+                criterion["id"] = f"_{number}"
         self.points_possible = sum(criterion["points"] for criterion in self.data)
 
     @property

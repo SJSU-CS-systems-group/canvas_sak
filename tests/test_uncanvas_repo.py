@@ -365,7 +365,9 @@ class TestSaving:
         assert code == 0 and "school/cs-2 is a copy of another course" in output and "CS 2" not in output
 
     def test_two_commands_at_the_same_time_on_windows(self, tmp_path):
-        """it has msvcrt in place of fcntl"""
+        """it has msvcrt in place of fcntl, and nobody else can change what is locked, not even by opening it to write"""
+        pytest.importorskip("fcntl")  # there the test above does this
+        (tmp_path / "7.lock").write_text("x")
         code = f"""if True:
             import fcntl, subprocess, sys, types  # subprocess has its own way to know what windows is
             def locking(fd, mode, count):
@@ -384,6 +386,7 @@ class TestSaving:
         assert not output and "another uncanvas-sak" in errors
         first.communicate("\n", timeout=30)
         assert run().communicate("\n", timeout=30)[0] == "locked\n"
+        assert (tmp_path / "7.lock").read_text() == "x"
 
     def test_a_broken_checkout_is_replaced(self, github, uncanvas, course, content, tmp_path):
         for checkout in (tmp_path / "checkouts").iterdir():

@@ -20,7 +20,8 @@
   modules are created before everything else
 - `upload-course-content --modules`: a published module that had another option, such as the
   ones that `download-course-content` writes, was made unpublished, and its `unlock` date was
-  ignored, as was `published=False` of an item
+  ignored, as were `sequential`, `prereqs`, and `published=False` of an item. a module that is in
+  `prereqs` has to be in the course or earlier in the file
 - `upload-course-content`: links to modules with `&` in their name work
 - `upload-course-content --dryrun`: a file without a title doesn't make it look like the
   module items of the other ones would be skipped

@@ -99,17 +99,39 @@ def hide(thing, kind):
         thing.edit(**{kind: {"published": False}})
 
 
-def module_params(line):
-    """Return what canvas needs to create the module of a line of the modules file"""
+def prerequisites(title, names, known):
+    """Return the names of the modules that names has. there are commas between them, and there can be some in them"""
+    parts = names.split(",") if names else []
+    found = []
+    while parts:
+        ends = [end for end in range(len(parts), 0, -1) if ",".join(parts[:end]).strip() in known]
+        if not ends:
+            error(f"module {title}: there is no module {','.join(parts).strip()} before it, for prereqs")
+            sys.exit(1)
+        found.append(",".join(parts[:ends[0]]).strip())
+        parts = parts[ends[0]:]
+    return found
+
+
+def module_params(line, known):
+    """Return what canvas needs to create the module of a line of the modules file, with the names of the prerequisites
+    in place of their ids. they have to be in known"""
     title, _, options = line[2:].strip().partition(";")
     options = extract_options(options)
     params = {"name": title, "published": is_published(options)}
+    if options.get("sequential") == "" or boolean_option("sequential", options):
+        params["require_sequential_progress"] = True
+    names = prerequisites(title, options.get("prereqs"), known)
+    if names:
+        params["prerequisite_module_ids"] = names
     date = options.get("unlock")
     if date:
         try:
-            # download-course-content writes it as canvas has it
-            params["unlock_at"] = (datetime.datetime.fromisoformat(date.replace("Z", "+00:00")).isoformat() if "T" in date
-                                   else parse_date(date))
+            if "T" in date:  # download-course-content writes it as canvas has it
+                parsed = datetime.datetime.fromisoformat(date.replace("Z", "+00:00"))
+                params["unlock_at"] = (parsed if parsed.tzinfo else parsed.astimezone()).isoformat()
+            else:
+                params["unlock_at"] = parse_date(date)
         except ValueError:
             error(f"module {title}: {date} is not a date. it has to be like 2026-01-31-23:59")
             sys.exit(1)
@@ -119,8 +141,11 @@ def module_params(line):
 def create_modules(course, source, dryrun):
     """Create the modules that the course doesn't have, without their items. what is uploaded before the items can
     have links to them"""
+    modules = []
     with open(source, "r") as fd:
-        modules = [module_params(line) for line in fd if line.startswith("# ")]
+        for line in fd:
+            if line.startswith("# "):
+                modules.append(module_params(line, {*course_modules, *(params["name"] for params in modules)}))
     for params in modules:
         title = params["name"]
         if title in course_modules:
@@ -130,6 +155,8 @@ def create_modules(course, source, dryrun):
             course_modules[title] = None
         else:
             info(f"creating {title} module")
+            if "prerequisite_module_ids" in params:
+                params["prerequisite_module_ids"] = [course_modules[name].id for name in params["prerequisite_module_ids"]]
             course_modules[title] = course.create_module(params)
             if not params["published"]:
                 hide(course_modules[title], "module")
@@ -681,10 +708,13 @@ def is_draft(announcement):
 
 
 def upload_announcements(course, source, dryrun, force):
+    skipped = set()
+
     def published(file, title, headers, body):
         if "published" in headers and not boolean_option("published", headers):
             # canvas doesn't have unpublished announcements
             info(f"skipping {file}: {title} is not published")
+            skipped.add(title)
             return False
         return True
 
@@ -694,7 +724,9 @@ def upload_announcements(course, source, dryrun, force):
         return params
 
     files = [file for file in titled_files(source, ANNOUNCEMENT_KEYWORDS) if published(*file)]
-    existing = [(topic.title, topic) for topic in course.get_discussion_topics(only_announcements=True)]
+    # the draft of a file that is skipped is not what another file with the same title is for
+    existing = [(topic.title, topic) for topic in course.get_discussion_topics(only_announcements=True)
+                if topic.title not in skipped or not is_draft(topic)]
     return upload_titled(course, "announcement", files, source, existing, dryrun, force, make_params, "message",
                          lambda params: course.create_discussion_topic(is_announcement=True, **params),
                          lambda topic, params: topic.update(**params, **({"published": True} if is_draft(topic) else {})))

@@ -1,6 +1,7 @@
 """Tests for courses that are kept as files, with the commands that work on them"""
 
 import os
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -8,7 +9,7 @@ from canvas_sak import host
 from canvas_sak.commands.announcement import post
 from canvas_sak.commands.download_canvas_course import download_course_content
 from canvas_sak.commands.list_due_dates import list_due_dates
-from canvas_sak.commands.rubrics import parse_rubric_definitions, rubrics
+from canvas_sak.commands.rubrics import format_rubric_definition, parse_rubric_definitions, rubrics
 from canvas_sak.commands.set_course_image import set_course_image
 from canvas_sak.commands.set_due_dates import set_due_dates
 from canvas_sak.commands.settings_navigation import list_navigation, update_navigation
@@ -16,7 +17,7 @@ from canvas_sak.commands.update_assignment import update_assignment
 from canvas_sak.commands.update_assignment_groups import update_assignment_groups
 from canvas_sak.commands.upload_canvas_course import upload_course_content
 from canvas_sak.commands.validate_course_setup import validate_course_setup
-from canvas_sak.uncanvas.course import CourseError, read_yaml, write_yaml
+from canvas_sak.uncanvas.course import CourseError, parse_utc, read_yaml, write_yaml
 from canvas_sak.uncanvas_sak import Uncanvas
 from tests.fake_course import run, write_files
 from tests.local_course import LocalCourse
@@ -161,6 +162,28 @@ class TestMadeByHand:
         things = [*again.get_pages(), *again.get_discussion_topics(), *again.get_discussion_topics(only_announcements=True)]
         assert next_id not in [thing.id for thing in things if "id:" not in files[thing.path]]
         assert again.create_page({"title": "new"}).id > next_id
+
+    def test_draft_of_an_announcement(self, course):
+        """it is posted when it is published. without a date it would be the last one in the list"""
+        write_files(course.directory, {"announcements/a.html": "---\ntitle: Exam\npublished: false\n---\nx"})
+        draft, = course.reopen().get_discussion_topics(only_announcements=True)
+        assert draft.posted_at is None
+        draft.update(message="y")
+        assert draft.posted_at is None
+        draft.update(published=True)
+        posted, = course.reopen().get_discussion_topics(only_announcements=True)
+        assert posted.published and abs(datetime.now(timezone.utc) - parse_utc(posted.posted_at)) < timedelta(minutes=1)
+        draft.update(message="z")
+        assert draft.posted_at == posted.posted_at
+
+    @pytest.mark.parametrize("value, text", [("5", "5"), ("0", "0"), ("2.50", "2.5"), ("yes", "True"), ("no", "False")])
+    def test_rubric_with_texts_that_look_like_something_else(self, course, value, text):
+        texts = f"description: {value}, long_description: {value}"
+        write_files(course.directory, {
+            "rubrics.yml": f"- title: R\n  data:\n  - {{{texts}, points: 1, ratings: [{{{texts}, points: 1}}]}}\n"})
+        rubric, = course.reopen().get_rubrics()
+        assert format_rubric_definition(rubric.title, 1, rubric.data)[1:] == [
+            f"* {text} (1 pts): {text}", f"  - {text} (1 pts): {text}"]
 
     def test_many_files_without_ids(self, course):
         write_files(course.directory, {f"pages/p{number}.html": f"text {number}" for number in range(1200)})

@@ -173,7 +173,7 @@ _locks = []
 
 def lock(directory):
     """Keep other uncanvas-saks away from a checkout until this one ends"""
-    _locks.append(open(directory + ".lock", "w"))
+    _locks.append(open(directory + ".lock", "a"))  # with w windows would try to change what is locked
     try:
         if fcntl:
             fcntl.flock(_locks[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)

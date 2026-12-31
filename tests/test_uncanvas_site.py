@@ -314,7 +314,7 @@ class TestLinks:
         add_file(course, tmp_path, "a b.txt", "hello")
         course.create_page({"title": "hidden", "body": "x"})
         module = add_module(course, **settings)
-        for url in f"{course.site}/files/a%20b.txt", f"{course.site}/pages/hidden.html", "https://x.test/?a=1&b=2":
+        for url in f"{course.site}/files/a%20b.txt", f"{course.site}/pages/hidden.html", " https://x.test/?a=1&b=2":
             module.create_module_item({"title": url, "type": "ExternalUrl", "indent": 0, "external_url": url, "new_tab": True})
         site = build()
         links = [a["href"] for a in BeautifulSoup(site["modules.html"], "html.parser").find(id=f"module-{module.id}").find_all("a")]
@@ -490,10 +490,11 @@ class TestContent:
         assert ("files/notes.txt" in site) == (not front_page)
         assert topic.path in site and "modules.html" not in site
 
-    @pytest.mark.parametrize("as_url", [False, True])
-    def test_image(self, course, build, tmp_path, as_url):
+    @pytest.mark.parametrize("image", [None, "{site}/files/my%20banner.png", "files/my banner.png"])
+    def test_image(self, course, build, tmp_path, image):
+        """somebody can write the path of the file in course.yml"""
         id = add_file(course, tmp_path, "my banner.png")
-        course.update({"image_url": f"{course.site}/files/my%20banner.png"} if as_url else {"image_id": id})
+        course.update({"image_url": image.format(site=course.site)} if image else {"image_id": id})
         site = build()
         assert "files/my banner.png" in site and 'src="files/my%20banner.png"' in site["index.html"]
 
