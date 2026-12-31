@@ -17,6 +17,7 @@ import os
 import posixpath
 import re
 import shutil
+from html import escape
 from types import SimpleNamespace
 from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -425,6 +426,8 @@ class Rubric(Thing):
         if "criteria" in params:
             self.data = entries(params["criteria"])
             for number, criterion in enumerate(self.data, 1):
+                if "long_description" in criterion:  # canvas keeps this one as html, and the commands know that
+                    criterion["long_description"] = escape(criterion["long_description"]).replace("\n", "<br/>\n")
                 criterion.update(id=f"_{number}", ratings=entries(criterion.get("ratings")))
         self.points_possible = sum(criterion["points"] for criterion in self.data)
 

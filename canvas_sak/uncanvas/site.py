@@ -12,6 +12,7 @@ from urllib.parse import quote, unquote, urljoin, urlparse
 
 from bs4 import BeautifulSoup, Comment
 
+from canvas_sak.commands.rubrics import html_to_text
 from canvas_sak.commands.upload_canvas_course import is_plain_assignment
 from canvas_sak.uncanvas.course import TABS, AssignmentGroup, CourseError, parse_utc
 from canvas_sak.xml_util import format_points
@@ -295,13 +296,13 @@ class Site:
         self.add(assignment.path, assignment.name, content, "assignments")
 
     def rubric(self, rubric):
-        def text(entry):
-            more = entry.get("long_description")
-            return escape(entry.get("description") or "") + (f"<br><small>{escape(more)}</small>" if more else "")
+        def text(entry, more):
+            more = escape(more or "").replace("\n", "<br>")
+            return escape(entry.get("description") or "") + (f"<br><small>{more}</small>" if more else "")
 
         rows = "".join(
-            f"<tr><th scope=row>{text(criterion)}</th><td><ul>" + "".join(
-                f"<li><b>{format_points(rating.get('points') or 0)}</b> {text(rating)}</li>" for rating in criterion.get("ratings") or [])
+            f"<tr><th scope=row>{text(criterion, html_to_text(criterion.get('long_description')))}</th><td><ul>" + "".join(
+                f"<li><b>{format_points(rating.get('points') or 0)}</b> {text(rating, rating.get('long_description'))}</li>" for rating in criterion.get("ratings") or [])
             + f"</ul></td><td>{format_points(criterion.get('points') or 0)}</td></tr>" for criterion in rubric.data)
         return (f"<h2>{escape(rubric.title)}</h2><table class=rubric><tr><th>Criterion</th><th>Ratings</th><th>Points</th></tr>"
                 f"{rows}</table>")

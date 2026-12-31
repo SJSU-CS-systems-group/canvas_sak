@@ -4,9 +4,11 @@ import os
 
 import pytest
 
+from canvas_sak import host
 from canvas_sak.commands.announcement import post
+from canvas_sak.commands.download_canvas_course import download_course_content
 from canvas_sak.commands.list_due_dates import list_due_dates
-from canvas_sak.commands.rubrics import rubrics
+from canvas_sak.commands.rubrics import parse_rubric_definitions, rubrics
 from canvas_sak.commands.set_course_image import set_course_image
 from canvas_sak.commands.set_due_dates import set_due_dates
 from canvas_sak.commands.settings_navigation import list_navigation, update_navigation
@@ -15,6 +17,7 @@ from canvas_sak.commands.update_assignment_groups import update_assignment_group
 from canvas_sak.commands.upload_canvas_course import upload_course_content
 from canvas_sak.commands.validate_course_setup import validate_course_setup
 from canvas_sak.uncanvas.course import CourseError, read_yaml, write_yaml
+from canvas_sak.uncanvas_sak import Uncanvas
 from tests.fake_course import run, write_files
 from tests.local_course import LocalCourse
 
@@ -68,6 +71,25 @@ def test_everything_is_there_for_the_next_command(course, tmp_path):
     ids = [thing["id"] if isinstance(thing, dict) else thing[0] for thing in everything(again)]
     ids += [item.id for item in again.get_modules()[0].items]
     assert len(set(ids)) == len(ids) and max(ids) < again.settings["next_id"]
+
+
+@pytest.mark.parametrize("update", [False, True])
+def test_text_of_a_rubric_stays_as_it_is(course, tmp_path, monkeypatch, update):
+    """canvas keeps the one of a criterion as html, but not the one of a rating"""
+    monkeypatch.setattr(host, "_host", Uncanvas())
+    text = ("R (2 pts)\n* code (2 pts): implement vector<T> & \"x\"\n\n  - it's &lt;b&gt;, not <b>\n"
+            "  - full (2 pts): a<b>\n  - none (0 pts)\n")
+    source, target = tmp_path / "content", tmp_path / "again"
+    if update:
+        write_files(source, {"rubrics/R.md": "R (2 pts)\n* old (2 pts): x\n"})
+        assert run(upload_course_content, course, "--rubrics", "--no-dryrun", "--source", str(source)).exit_code == 0
+    write_files(source, {"rubrics/R.md": text})
+    result = run(upload_course_content, course, "--rubrics", "--force", "--no-dryrun", "--source", str(source))
+    assert result.exit_code == 0, result.output
+    assert run(download_course_content, course.reopen(), "--rubrics", "--no-dryrun", "--target", str(target)).exit_code == 0
+    downloaded, = (target / "rubrics").iterdir()
+    assert parse_rubric_definitions(downloaded.read_text().splitlines()) == parse_rubric_definitions(text.splitlines())
+    assert "implement vector<T> & \"x\"" in downloaded.read_text() and "it's &lt;b&gt;, not <b>" in downloaded.read_text()
 
 
 class TestMadeByHand:

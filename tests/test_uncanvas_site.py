@@ -422,14 +422,15 @@ class TestContent:
             "name": "Lab", "published": True, "points_possible": 12.5, "due_at": "2026-03-09T06:59:00Z",
             "lock_at": "2026-03-11T06:59:00Z", "assignment_group_id": course.get_assignment_groups()[1].id})
         lab.create_override({"course_section_id": course.get_sections()[1].id, "due_at": "2026-03-10T06:59:00Z"})
-        rubric = course.create_rubric({"title": "R", "criteria": {"0": {"description": "Works", "points": 5.0, "ratings": {
+        rubric = course.create_rubric({"title": "R", "criteria": {"0": {
+            "description": "Works", "points": 5.0, "long_description": "vector<T> & more\nof it", "ratings": {
             "0": {"description": "Full", "points": 5.0, "long_description": "all <of> it"}}}}})["rubric"]
         course.create_rubric_association({"rubric_id": rubric.id, "association_id": lab.id})
         site = build()
         for text in site[lab.path], site["assignments.html"]:
             assert "Mar 8, 2026, 11:59 PM" in text and "12.5 points" in text
         assert "Section B" in site[lab.path] and "Mar 9, 2026, 11:59 PM" in site[lab.path]
-        assert "all &lt;of&gt; it" in site[lab.path]
+        assert "all &lt;of&gt; it" in site[lab.path] and "vector&lt;T&gt; &amp; more<br>of it" in site[lab.path]
         assert "Projects" in site["assignments.html"] and "40%" in site["assignments.html"]
 
     @pytest.mark.parametrize("groups", [True, False])

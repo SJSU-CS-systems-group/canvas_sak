@@ -38,7 +38,7 @@ def _fmt_pts(points):
     return points
 
 
-def _html_to_text(html):
+def html_to_text(html):
     """Undo what canvas does to the long description of a criterion when it is
     saved: it escapes the text, and adds tags for newlines, links and quotes"""
     # the <br/>\r\n of the last line of a quote is split by the end of the quote
@@ -78,7 +78,7 @@ def format_rubric_definition(title, points, criteria):
     for criterion in criteria:
         # the only text of a rubric that canvas keeps as html
         lines += _format_entry("* ", criterion.get('description'), criterion.get('points') or 0,
-                               _html_to_text(criterion.get('long_description')))
+                               html_to_text(criterion.get('long_description')))
         for rating in criterion.get('ratings') or []:
             lines += _format_entry("  - ", rating.get('description'), rating.get('points') or 0,
                                    rating.get('long_description'))
