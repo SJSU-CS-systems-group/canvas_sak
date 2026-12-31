@@ -7,6 +7,10 @@
   headers as the ones from `export-to-md`. `--all` now uploads assignments, but
   not announcements, because students would be notified: use
   `--announcements true`
+- `upload-course-content` exits with status 1 if something could not be uploaded, and
+  `--modules` no longer makes an empty assignment or discussion in its place
+- `upload-course-content`: links to something in the `files` directory work after
+  uploading, like images do
 - `code-similarity` skips a submission that can't be downloaded, instead of
   comparing the error page
 - `upload-course-content` and `download-course-content` handle rubrics with

@@ -217,7 +217,7 @@ class CourseExport:
 
     # -- links
 
-    def resolve(self, url, resource, images, is_image=False):
+    def resolve(self, url, resource, images, tag_name=None):
         """Turn an export reference into something that is useful in resource."""
         m = REFERENCE_RE.match(url)
         if not m:
@@ -230,7 +230,7 @@ class CourseExport:
 
         if kind == "IMS-CC-FILEBASE":
             path = urllib.parse.unquote(rest)
-            if resource.type == "Quiz" and is_image:
+            if resource.type == "Quiz" and tag_name == "img":
                 # text2qti puts the image into the quiz
                 return f"{parent}files/{CANVAS_FILES_ROOT}/{path}"
             if images is not None and FILES_PREFIX + path in self.names:
@@ -238,7 +238,8 @@ class CourseExport:
                 images.add(path)
                 return path
             local = f"{parent}files/{CANVAS_FILES_ROOT}/{path}"
-            if not (is_image and resource.type in ("Assignment", "Announcement")):  # those are uploaded with it
+            # upload-course-content uploads what these refer to
+            if tag_name not in ("img", "a") or resource.type not in ("Page", "Assignment", "Announcement"):
                 self.unresolved.add((resource.path, local))
             return local
         if kind == "CANVAS_COURSE_REFERENCE":
@@ -266,8 +267,7 @@ class CourseExport:
             for attr in ("href", "src", "data"):
                 if tag.get(attr):
                     is_page_image = tag.name == "img" and resource.type == "Page"
-                    tag[attr] = self.resolve(tag[attr], resource, images if is_page_image else None,
-                                             tag.name == "img")
+                    tag[attr] = self.resolve(tag[attr], resource, images if is_page_image else None, tag.name)
         return images
 
     # -- rendering
