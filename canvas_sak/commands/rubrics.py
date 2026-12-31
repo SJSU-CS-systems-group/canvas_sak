@@ -1,5 +1,5 @@
-import html
 import re
+from bs4 import BeautifulSoup
 from canvasapi.util import combine_kwargs
 from canvas_sak.core import *
 
@@ -19,13 +19,12 @@ def filter_assignment_associations(associations):
 def find_by_name(items, name, get_name, partial=True):
     """Find items by name: exact match first, then case-insensitive partial.
 
-    names are compared the way that they are written to files, so several items
-    can be an exact match."""
-    name = one_line(name)
-    exact = [i for i in items if one_line(get_name(i)) == name]
+    spaces around names are ignored, because they are lost in files"""
+    name = name.strip()
+    exact = [i for i in items if get_name(i).strip() == name]
     if exact or not partial:
         return exact
-    return [i for i in items if name.lower() in one_line(get_name(i)).lower()]
+    return [i for i in items if name.lower() in get_name(i).lower()]
 
 
 def find_rubrics_by_name(rubrics_list, name):
@@ -39,14 +38,30 @@ def _fmt_pts(points):
     return points
 
 
-def one_line(text):
-    """Collapse text to a single line. canvas keeps the text of rubrics as escaped html"""
-    return ' '.join(html.unescape(re.sub(r"<br\s*/?>", " ", text or "")).split())
+def _html_to_text(html):
+    """Undo what canvas does to the long description of a criterion when it is
+    saved: it escapes the text, and adds tags for newlines, links and quotes"""
+    # the <br/>\r\n of the last line of a quote is split by the end of the quote
+    html = re.sub(r"<br\s*/?>\r?((?:</div>)*)\n?", r"\1\n", html or "")
+    soup = BeautifulSoup(html, "html.parser")
+    for link in soup.select("a.show_quoted_text_link"):
+        link.decompose()
+    return soup.get_text()
 
 
-def _format_entry(name, points, long_description=None):
-    line = f"{one_line(name)} (N/A)" if points in (None, 'N/A') else f"{one_line(name)} ({_fmt_pts(points)} pts)"
-    return f"{line}: {one_line(long_description)}" if long_description else line
+def _format_entry(marker, name, points, long_description=None):
+    """Format a title, criterion or rating as a list of lines. as in markdown, the
+    text of a list item continues on lines that are indented"""
+    name = " ".join((name or "").split("\n")).strip()
+    header = f"{marker}{name} (N/A)" if points in (None, 'N/A') else f"{marker}{name} ({_fmt_pts(points)} pts)"
+    first, *rest = (long_description or "").strip().splitlines() or [""]
+    lines = [f"{header}: {first.rstrip()}" if first else header]
+    for line in rest:
+        text = line.strip()
+        if CRITERION_RE.match(text) or RATING_RE.match(text) or ESCAPED_RE.match(text):
+            line = line.replace(text, "\\" + text)
+        lines.append((" " * len(marker) + line).rstrip())
+    return lines
 
 
 def format_rubric_definition(title, points, criteria):
@@ -55,15 +70,18 @@ def format_rubric_definition(title, points, criteria):
 
         Title (20 pts)
         * Criterion (10 pts): optional long description
+          that can have more lines
           - Rating (10 pts): optional long description
+            that can have more lines
     """
-    def entry(e):
-        return _format_entry(e.get('description'), e.get('points') or 0, e.get('long_description'))
-
-    lines = [_format_entry(title, points)]
+    lines = _format_entry("", title, points)
     for criterion in criteria:
-        lines.append(f"* {entry(criterion)}")
-        lines += [f"  - {entry(rating)}" for rating in criterion.get('ratings') or []]
+        # the only text of a rubric that canvas keeps as html
+        lines += _format_entry("* ", criterion.get('description'), criterion.get('points') or 0,
+                               _html_to_text(criterion.get('long_description')))
+        for rating in criterion.get('ratings') or []:
+            lines += _format_entry("  - ", rating.get('description'), rating.get('points') or 0,
+                                   rating.get('long_description'))
     return lines
 
 
@@ -73,12 +91,14 @@ def format_rubric_associations(title, points, assignments):
         Title (20 pts)
           - Assignment
     """
-    return [_format_entry(title, points)] + ([f"  - {name}" for name in assignments] or ["  (no assignments)"])
+    return _format_entry("", title, points) + ([f"  - {name}" for name in assignments] or ["  (no assignments)"])
 
 
 # criterion/rating lines: name, then "(N pts)", then an optional long description
 CRITERION_RE = re.compile(r'^\*\s*(.+?)\s*\(([\d.]+)\s*pts?\)\s*(?::\s*(.*))?$')
 RATING_RE = re.compile(r'^-\s*(.+?)\s*\(([\d.]+)\s*pts?\)\s*(?::\s*(.*))?$')
+# a line of text that would otherwise be taken for a criterion or rating
+ESCAPED_RE = re.compile(r'^\\(?=[\\*-])')
 
 
 def is_rubric_definition_file(lines):
@@ -93,37 +113,48 @@ def parse_rubric_definitions(lines):
     rubrics = []
     current_rubric = None
     current_criterion = None
+    # the criterion or rating that indented lines of text belong to
+    entry = None
+    title_indent = entry_indent = blank_lines = 0
 
     for line in lines:
-        stripped = line.rstrip('\n\r').strip()
+        stripped = line.strip()
         if not stripped:
+            blank_lines += 1
             continue
+        indent = len(line) - len(line.lstrip())
 
-        match = CRITERION_RE.match(stripped)
-        if match and current_rubric is not None:
-            current_criterion = {
-                'description': match.group(1),
-                'points': float(match.group(2)),
-                'ratings': [],
-            }
+        criterion = CRITERION_RE.match(stripped) if current_rubric is not None else None
+        rating = RATING_RE.match(stripped) if current_criterion is not None else None
+        match = criterion or rating
+        if match:
+            entry = {'description': match.group(1), 'points': float(match.group(2))}
             if match.group(3):
-                current_criterion['long_description'] = match.group(3)
-            current_rubric['criteria'].append(current_criterion)
-            continue
-
-        match = RATING_RE.match(stripped)
-        if match and current_criterion is not None:
-            rating = {'description': match.group(1), 'points': float(match.group(2))}
-            if match.group(3):
-                rating['long_description'] = match.group(3)
-            current_criterion['ratings'].append(rating)
+                entry['long_description'] = match.group(3)
+            if criterion:
+                entry['ratings'] = []
+                current_criterion = entry
+                current_rubric['criteria'].append(entry)
+            else:
+                current_criterion['ratings'].append(entry)
+            entry_indent, blank_lines = indent, 0
             continue
 
         match = re.match(r'^(.+?)\s*\(\s*(?:[\d.]+\s*pts?|N/A)\s*\)\s*$', stripped, re.IGNORECASE)
-        if match and not stripped.startswith(('-', '*')):
+        if match and not stripped.startswith(('-', '*')) and (entry is None or indent <= title_indent):
             current_rubric = {'title': match.group(1), 'criteria': []}
-            current_criterion = None
+            current_criterion = entry = None
+            title_indent, blank_lines = indent, 0
             rubrics.append(current_rubric)
+        elif entry is not None and indent > entry_indent:
+            # the text of a list item starts after its marker
+            text = " " * (indent - entry_indent - 2) + ESCAPED_RE.sub("", stripped)
+            if 'long_description' in entry:
+                text = entry['long_description'] + "\n" * (blank_lines + 1) + text
+            entry['long_description'] = text
+            blank_lines = 0
+        elif entry is not None:
+            warn(f"ignoring a line that is not indented like the text above it: {stripped}")
 
     return rubrics
 
@@ -173,11 +204,11 @@ def rubric_files(rubrics):
     """
     merged = {}
     for rubric in rubrics:
-        title = one_line(rubric['title'])
+        title = rubric['title'].strip()
         definition = "\n".join(format_rubric_definition(title, rubric['points'], rubric['criteria'])) + "\n"
         # canvas makes a copy of a rubric when it is used for another assignment
         assignments = merged.setdefault((title, definition), (rubric['points'], []))[1]
-        assignments.extend(one_line(name) for name in rubric['assignments'])
+        assignments.extend(name.strip() for name in rubric['assignments'])
 
     files, used, warnings, associations = {}, set(), [], []
     titles = [title for title, _ in merged]
@@ -255,7 +286,7 @@ def attach_rubrics(course, associations, rubric_ids, dryrun, force, partial):
     attached = {a.id: ((getattr(a, 'rubric_settings', None) or {}).get('id'),
                        getattr(a, 'use_rubric_for_grading', True)) for a in assignments}
     for title, names in associations:
-        ids = rubric_ids.get(one_line(title), [])
+        ids = rubric_ids.get(title, [])
         if not ids:
             warn(f"rubric {title} not found")
             continue
@@ -294,10 +325,10 @@ def attach_rubrics(course, associations, rubric_ids, dryrun, force, partial):
 
 
 def rubric_ids_by_title(rubrics_list):
-    """Map each title, the way that it is written to files, to the ids of its rubrics"""
+    """Map each title, without the spaces around it that are lost in files, to the ids of its rubrics"""
     ids = defaultdict(list)
     for rubric in rubrics_list:
-        ids[one_line(getattr(rubric, 'title', ''))].append(rubric.id)
+        ids[getattr(rubric, 'title', '').strip()].append(rubric.id)
     return ids
 
 

@@ -15,13 +15,14 @@ from canvas_sak.core import safe_filename
 
 DEFINITION = """\
 Lab Rubric (10 pts)
-* Works (10 pts): it's "right"
+* Works (10 pts): it's
+  "right"
   - Full (10 pts)
   - None (0 pts)
 """
 
 
-def criteria(name="Works", long_description="it&#39;s\n&quot;right&quot;"):
+def criteria(name="Works", long_description="it&#39;s<br/>\r\n&quot;right&quot;"):
     return [{"description": name, "points": 10.0, "long_description": long_description,
              "ratings": [{"description": "Full", "points": 10.0}, {"description": "None", "points": 0.0}]}]
 
@@ -127,7 +128,7 @@ class TestUpload:
         upload_rubrics(course, str(source), dryrun=False, force=False)
         body = course.create_rubric.call_args.kwargs["rubric"]
         assert body["title"] == "Lab Rubric"
-        assert body["criteria"]["0"]["long_description"] == "it's \"right\""
+        assert body["criteria"]["0"]["long_description"] == "it's\n\"right\""
         assert self.associated(course) == [(99, 5)]
 
     def test_dryrun(self, source, capsys):
@@ -207,9 +208,9 @@ class TestUpload:
         assert course.create_rubric.call_count == 1
         assert self.associated(course) == [(99, 5)]
 
-    def test_names_that_are_cleaned_up_in_the_files(self, tmp_path):
-        course = make_course([SimpleNamespace(id=7, title="Lab  Rubric &amp; more", points_possible=10.0)],
-                             [assignment(" Lab  1 "), assignment("Lab 10", 6)])
+    def test_names_with_spaces_and_markup(self, tmp_path):
+        course = make_course([SimpleNamespace(id=7, title="Lab  Rubric &amp; more ", points_possible=10.0)],
+                             [assignment("Lab 1", 6), assignment(" Lab  1 <br> ")])
         course.get_rubric.return_value = SimpleNamespace(data=criteria(), associations=[
             {"association_type": "Assignment", "association_id": 5}])
         download_rubrics(course, str(tmp_path), dryrun=False)
@@ -218,12 +219,11 @@ class TestUpload:
         assert course._requester.request.call_args.args == ("PUT", "courses/1/rubrics/7")
         assert self.associated(course) == [(7, 5)]
 
-    def test_assignment_names_that_only_differ_in_spaces(self, source, capsys):
-        (source / "ASSIGNMENT_RUBRICS.md").write_text("Lab Rubric (10 pts)\n  - Lab 1\n")
+    def test_assignment_names_that_only_differ_in_spaces(self, source):
+        (source / "ASSIGNMENT_RUBRICS.md").write_text("Lab Rubric (10 pts)\n  - Lab  1\n")
         course = make_course(assignments=[assignment("Lab 1"), assignment("Lab  1", 6)])
         upload_rubrics(course, str(source), dryrun=False, force=True)
-        assert self.associated(course) == []
-        assert "matches" in capsys.readouterr().err
+        assert self.associated(course) == [(99, 6)]
 
     def test_failure_does_not_stop_the_others(self, source, capsys):
         (source / "rubrics" / "b.md").write_text(DEFINITION.replace("Lab", "B"))
@@ -272,7 +272,8 @@ def test_export(tmp_path):
     path = tmp_path / "c.imscc"
     xml = """<rubrics><rubric identifier="gr"><title>Lab Rubric</title><points_possible>10.0</points_possible><criteria>
       <criterion><points>10.0</points><description>Works</description>
-      <long_description>it&amp;#39;s &amp;quot;right&amp;quot;</long_description><ratings>
+      <long_description>it&amp;#39;s&lt;br/&gt;
+&amp;quot;right&amp;quot;</long_description><ratings>
       <rating><description>Full</description><points>10.0</points></rating>
       <rating><description>None</description><points>0.0</points></rating></ratings></criterion></criteria></rubric></rubrics>"""
     with zipfile.ZipFile(path, "w") as z:

@@ -5,7 +5,7 @@ from canvasapi.page import Page
 from canvas_sak.core import *
 from canvas_sak.core import filter_ignored_paths
 from canvas_sak.commands.rubrics import (ASSIGNMENT_RUBRICS_FILE, RUBRICS_DIR, attach_rubrics,
-                                         one_line, parse_rubric_definitions, parse_rubrics_file,
+                                         parse_rubric_definitions, parse_rubrics_file,
                                          rubric_ids_by_title, save_rubric)
 from canvas_sak.commands.set_due_dates import parse_date
 from canvas_sak.md2fhtml import md2htmlstr, md2inlinehtmlstr
@@ -441,7 +441,7 @@ def upload_rubrics(course, source, dryrun, force):
         if not specs:
             warn(f"no rubric found in {file}")
         for spec in specs:
-            definitions[one_line(spec['title'])].append((file, spec))
+            definitions[spec['title']].append((file, spec))
 
     ambiguous = set()
     for title, found in definitions.items():
@@ -466,7 +466,7 @@ def upload_rubrics(course, source, dryrun, force):
     if not os.path.exists(associations):
         return
     with open(associations, "r") as fd:
-        parsed = [(title, names) for title, names in parse_rubrics_file(fd) if one_line(title) not in ambiguous]
+        parsed = [(title, names) for title, names in parse_rubrics_file(fd) if title not in ambiguous]
     attach_rubrics(course, parsed, rubric_ids, dryrun, force, partial=False)
 
 
