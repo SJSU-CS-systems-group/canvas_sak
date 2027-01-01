@@ -1,6 +1,7 @@
 """Quizzes: each one is a Google form, and an assignment of the course. the questions are only in the form, because not
 everybody who can see the repo of a course may see the answers"""
 
+import random
 import re
 import xml.etree.ElementTree as ET
 import zipfile
@@ -112,10 +113,12 @@ class FormQuiz:
                 if group.items is None:
                     self.missing.append((group.pick, group.points))
                     continue
+                picked = range(len(group.items))
                 if group.pick < len(group.items):
                     warn(f"a group picks {group.pick} of {len(group.items)} questions for each student. a form can't do that, so "
-                         f"everybody gets the same questions: the first {group.pick}")
-                for item in group.items[:group.pick]:
+                         f"{group.pick} were picked at random, and everybody gets the same questions")
+                    picked = sorted(random.sample(picked, group.pick))
+                for item in (group.items[i] for i in picked):
                     yield item, 0 if self.is_text(item) else group.points
 
     def problem(self, text, number=None):

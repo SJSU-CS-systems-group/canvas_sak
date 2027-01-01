@@ -203,7 +203,20 @@ class TestUpload:
         assert text in output if text else "attempt" not in output
         assert course.get_quizzes()[0].allowed_attempts == int(attempts)
 
-    def test_group(self, fake, course, package):
+    def test_group_picks_at_random(self, fake, course, package):
+        """a form can't pick others for each student, but the rest of a group must have a chance"""
+        names = [f"q{i}" for i in range(40)]
+        path = package(group(10, "2.0", *(question("essay_question", f"<p>{name}</p>") for name in names)))
+        picks = []
+        for _ in range(3):
+            assignment, output = upload(course, path)
+            picks.append([title for title, _ in questions(fake, assignment)])
+            assert assignment.points_possible == 20 and "10 of 40 questions" in output and "at random" in output
+        assert all(len(set(pick)) == 10 and pick == sorted(pick, key=names.index) for pick in picks)  # in the order of the file
+        assert len(set(map(tuple, picks))) > 1
+
+    def test_group(self, fake, course, package, monkeypatch):
+        monkeypatch.setattr("canvas_sak.uncanvas.quizzes.random.sample", lambda things, count: list(things)[:count])
         def ask(name):
             return question("essay_question", f"<p>{name}</p>")
         assignment, output = upload(course, package(

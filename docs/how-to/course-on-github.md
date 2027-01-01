@@ -175,7 +175,8 @@ the computer has to be on, and not asleep. otherwise the quiz opens late.
 
 - a time limit, one question at a time, and an access code
 - a number of attempts. for one attempt, turn on `Limit to 1 response` in the settings of the form
-- **a question group that picks different questions for each student.** everybody gets the same ones
+- **a question group that picks different questions for each student.** the upload picks them at random, and everybody gets
+  the same ones
 - images, and questions for files: add those by hand. formulas are shown as LaTeX, and text has no formatting
 - points like 0.5. the points in the form are then a multiple of the ones in the course
 - a range of numbers as the answer. you have to grade that in the form, as you do for an essay. google compares a number as
