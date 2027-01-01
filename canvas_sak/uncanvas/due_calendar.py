@@ -3,11 +3,10 @@
 import datetime
 
 from canvas_sak.commands.upload_canvas_course import is_plain_assignment
-from canvas_sak.core import info
+from canvas_sak.core import info, warn
 from canvas_sak.uncanvas import google
 from canvas_sak.uncanvas.course import CourseError, parse_utc, to_utc
 
-SERVICES = ["calendar", "calendar sharing"]
 KEY = "uncanvas"  # the private property of an event that says what it is for
 
 
@@ -40,11 +39,14 @@ def is_same(event, there):
 
 
 def create_calendar(course):
-    """Return the id of a new calendar that everybody can see"""
-    client = google.connect(SERVICES)
+    """Return the id of a new calendar that everybody can see, if the school and the login allow that"""
+    client = google.connect(["calendar"])
     id = client.create_calendar(course.name)
     try:
-        client.publish_calendar(id)
+        google.connect(["calendar sharing"]).publish_calendar(id)
+    except google.GoogleError as e:
+        warn(f"the students can't see the calendar until you share it with them, in its settings at "
+             f"https://calendar.google.com: {e}")
     except BaseException:
         client.delete_calendar(id)
         raise
@@ -57,7 +59,7 @@ def update_calendar(course, dryrun=False):
     client, id = None, course.settings.get("calendar")
     there, extra = {}, []
     if id:
-        client = google.connect(SERVICES)
+        client = google.connect(["calendar"])
         try:
             found = client.events(id)
         except google.GoogleError as e:

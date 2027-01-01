@@ -64,10 +64,11 @@ run it again. a row has:
 
 - `Name` and `Email`. the email is how everything else finds the student, so it has to be the one of their
   google account
-- `Login` and `Student ID`, which is what `upload-assignment-grades` and `export-letter-grade` use. if you paste
-  them from another sheet, use "paste special" > "values only", so that IDs keep the 0 at the start
+- `Login`, which is what the `--id` option of `list-students` and `list-grades` shows. without one it is the email
+- `Student ID`, which is how `upload-assignment-grades` finds a student, and what `export-letter-grade` writes. if you
+  paste them from another sheet, use "paste special" > "values only", so that they keep a 0 at the start
 - `Section`: the name of a section of the course. somebody in two sections has two rows
-- `Role`: `Student`, `TA`, `Teacher`, `Designer`, or `Observer`. empty is a student
+- `Role`: `Student`, `TA`, `Instructor`, `Designer`, or `Observer`. empty is a student
 
 the grade commands work as with canvas: `list-students`, `list-grades`, `upload-assignment-grades`,
 `derive-assignment-score`, `set-letter-grade`, `export-letter-grade`, and `collect-reference-info`.
@@ -75,12 +76,13 @@ the grade commands work as with canvas: `list-students`, `list-grades`, `upload-
 you can also type grades in the `Grades` tab. it has a row for each student and a column for each published
 assignment:
 
-- empty is not graded yet. a zero is a 0
+- type the points, also if students see a percentage: 40 of 50, and not 80%. empty is not graded yet
 - `Current score` has only what is graded, and `Final score` counts the rest as 0. they are formulas that
   calculate what canvas does, also with weighted groups
 - you can sort it, move columns, and add your own. don't change the rows at the top, which say what each
   column is
-- if the email of a student changes, change it in `Roster` and in `Grades`
+- if the email of a student changes, change it in all of the tabs, with "find and replace" in all sheets.
+  `sync` lists the emails that have grades or comments but are not in the roster
 
 run `sync` after you changed something by hand, or added an assignment. it is safe to run it at any time.
 
@@ -102,7 +104,8 @@ in the `Comments` tab**.
 
 the calendar has every published assignment that has a due date, and one for each section with its own date. every
 command that changes the course updates it. events that you add yourself stay. **everybody can see it**, and the web
-site has a link to it.
+site has a link to it. if your school doesn't allow public calendars, or you left that out in `help-me-setup`, `sync`
+says so, and you have to share the calendar with the students yourself.
 
 ### mail
 
@@ -152,6 +155,7 @@ anymore, which uses about 30 minutes a month of what your organization has for g
 
 - students are not notified of announcements yet
 - there are no peer reviews, and no external tools
+- an assignment with letter grades or a GPA scale is not part of the totals
 - only the account that made the gradebook can use the commands for grades, also if you share the sheet
   with somebody
 - modules are open for everybody even if they have prerequisites, because a web site doesn't know who

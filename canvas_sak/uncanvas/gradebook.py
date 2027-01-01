@@ -63,9 +63,13 @@ class Table:
         self.title = sheet["properties"]["title"]
         self.grid = sheet["properties"]["gridProperties"]
         self.entered, self.cells, self.changes = {}, {}, {}
+        self.errors = {}  # the messages of the formulas that don't work
         for block in sheet.get("data", []):
             for row, line in enumerate(block.get("rowData", []), block.get("startRow", 0)):
                 for column, cell in enumerate(line.get("values", []), block.get("startColumn", 0)):
+                    error = cell.get("effectiveValue", {}).get("errorValue")
+                    if error:
+                        self.errors[row, column] = error.get("message") or error.get("type")
                     for values, kind in (self.entered, "userEnteredValue"), (self.cells, "effectiveValue"):
                         value = self.parse(cell.get(kind))
                         if value is not None:
@@ -74,16 +78,21 @@ class Table:
         self.width = max((column for _, column in self.cells), default=-1) + 1
 
     def parse(self, value):
-        if not value:
+        if not value or "errorValue" in value:
             return None
         (kind, content), = value.items()
         if kind == "formulaValue":
             return Formula(content)
-        if kind == "errorValue":
-            raise CourseError(f"{self.title} in the gradebook has an error: {content.get('message') or content.get('type')}")
         if isinstance(content, float) and content.is_integer():
             return int(content)
         return None if content == "" else content
+
+    def get(self, row, column):
+        """Return what is in a cell that is needed. somebody can have a formula that doesn't work somewhere else"""
+        if (row, column) in self.errors:
+            raise CourseError(f"{self.title} in the gradebook has an error in {column_name(column)}{row + 1}: "
+                              f"{self.errors[row, column]}")
+        return self.cells.get((row, column))
 
     def column(self, name):
         for column in range(self.width):
@@ -95,7 +104,7 @@ class Table:
         """Yield (row, [the texts in the columns with these names]) for what is below the names"""
         columns = [self.column(name) for name in names]
         for row in range(1, self.height):
-            texts = [text(self.cells.get((row, column))) for column in columns]
+            texts = [text(self.get(row, column)) for column in columns]
             if any(texts):
                 yield row, texts
 
@@ -166,6 +175,8 @@ def to_value(assignment, posted):
         return posted
     posted = str(posted).strip()
     points = assignment.points_possible or 0
+    if assignment.grading_type == "pass_fail" and not points:
+        return posted or None  # there is no score that says it
     if re.fullmatch(r"[-+]?(\d+\.?\d*|\.\d+)%?", posted):
         return float(posted[:-1]) * points / 100 if posted.endswith("%") else float(posted)
     if posted.lower() in ("complete", "pass"):
@@ -350,9 +361,16 @@ class Gradebook:
         for row, (email,) in tables[GRADES].rows(["Email"]):
             if row >= FIRST_STUDENT and email:
                 if email.lower() in rows:
-                    raise CourseError(f"{email} is in Grades in the gradebook twice, in rows {rows[email.lower()] + 1} and {row + 1}")
+                    raise CourseError(f"{email} is in Grades in the gradebook twice, in rows {rows[email.lower()] + 1} and {row + 1}. "
+                                      "delete the row without grades")
                 rows[email.lower()] = row
         return rows
+
+    @staticmethod
+    def addresses(tables):
+        """Return the emails that have something in the gradebook"""
+        return set(Gradebook.rows(tables)).union(
+            email.lower() for number in (COMMENTS, RUBRIC_SCORES) for _, (email,) in tables[number].rows(["Email"]) if email)
 
     @staticmethod
     def columns(tables):
@@ -365,7 +383,7 @@ class Gradebook:
         """Return {email: value}"""
         tables = tables or self.tables
         column = self.columns(tables).get(assignment_id)
-        return {email: tables[GRADES].cells.get((row, column)) for email, row in self.rows(tables).items()}
+        return {email: tables[GRADES].get(row, column) for email, row in self.rows(tables).items()}
 
     def entries(self, number, email, assignment_id):
         """Return the rows that Comments or Rubric scores have for a submission, each as {name of the column: value}"""
@@ -375,21 +393,25 @@ class Gradebook:
             columns = {name: table.column(name) for name in TABS[number][1]}
             for row, (whose, id) in table.rows(["Email", "Assignment ID"]):
                 self._entries[number][whose.lower(), id].append(
-                    {name: table.cells.get((row, column)) for name, column in columns.items()})
+                    {name: table.get(row, column) for name, column in columns.items()})
         return self._entries[number].get((email, str(assignment_id)), [])
 
+    @staticmethod
+    def comment(entry):
+        return "" if entry["Comment"] is None else str(entry["Comment"])
+
     def comments(self, email, assignment_id):
-        return [{"author_name": str(entry["Author"] or ""), "created_at": entry["Date"], "comment": str(entry["Comment"] or "")}
+        return [{"author_name": text(entry["Author"]), "created_at": entry["Date"], "comment": self.comment(entry)}
                 for entry in self.entries(COMMENTS, email, assignment_id)]
 
     def rubric_scores(self, email, assignment_id):
-        return {text(entry["Criterion ID"]): {"points": entry["Points"], "comments": str(entry["Comment"] or "")}
+        return {text(entry["Criterion ID"]): {"points": entry["Points"], "comments": self.comment(entry)}
                 for entry in self.entries(RUBRIC_SCORES, email, assignment_id)}
 
     def totals(self):
         """Return {email: {"current_score", "final_score"}}"""
         table = self.tables[GRADES]
-        return {id: {f"{kind}_score": table.cells.get((row, table.column(name)))
+        return {id: {f"{kind}_score": table.get(row, table.column(name))
                      for kind, name in (("current", CURRENT), ("final", FINAL))} for id, row in self.rows(self.tables).items()}
 
     def submissions(self, assignment):
@@ -416,24 +438,24 @@ class Gradebook:
     def counts(assignment):
         """Whether it is part of the totals"""
         return (assignment.published and not assignment.omit_from_final_grade and assignment.points_possible is not None
-                and assignment.grading_type not in ("not_graded", "letter_grade"))
+                and assignment.grading_type not in ("not_graded", "letter_grade", "gpa_scale"))
 
     @staticmethod
-    def spans(columns, totals):
-        """Return the [(first, last)] that have all of the columns, but not the totals, which can't depend on themselves"""
+    def spans(columns):
+        """Return the [(first, last)] that have these columns and no others. a total can be between them, or a formula
+        that uses it, and a total can't depend on itself"""
         spans = []
-        for column in range(min(columns, default=0), max(columns, default=-1) + 1):
-            if column in totals:
-                continue
+        for column in sorted(columns):
             if spans and spans[-1][1] == column - 1:
                 spans[-1] = spans[-1][0], column
             else:
                 spans.append((column, column))
         return spans
 
-    def lay_out(self, tables):
-        """Put the assignments and the students that are missing in Grades, and the formulas. returns what is new: how many
-        students and assignments, or None if nothing has to be changed"""
+    def lay_out(self, tables, graded=()):
+        """Put the assignments and the students that are missing in Grades, and the formulas. graded has the ids of the
+        assignments that need a column even if they are not published. returns what is new: how many students and
+        assignments, or None if nothing has to be changed"""
         table = tables[GRADES]
         columns, rows = self.columns(tables), self.rows(tables)
         before = len(rows), len(columns)
@@ -442,7 +464,7 @@ class Gradebook:
         assignments = {a.id: a for a in self.course.get_assignments()}
         place = max(table.width, len(TABS[GRADES][1]))
         for a in sorted(assignments.values(), key=lambda a: (a.due_at or "9", a.id)):
-            if a.id not in columns and a.published and a.grading_type != "not_graded":
+            if a.id not in columns and (a.published and a.grading_type != "not_graded" or a.id in graded):
                 columns[a.id] = place
                 place += 1
         groups = {group.id: group for group in self.course.get_assignment_groups()}
@@ -464,7 +486,12 @@ class Gradebook:
             for name, value in ("Name", person.name), ("Email", person.email), ("Section", sections):
                 table.put(rows[id], table.column(name), value)
         weights = {id: group.group_weight or 0 for id, group in sorted(groups.items())}
-        spans = self.spans(columns.values(), {table.column(CURRENT), table.column(FINAL)})
+        spans = self.spans(columns.values())
+        for id, column in columns.items():
+            if id in assignments and assignments[id].grading_type == "pass_fail":
+                for row in rows.values():  # the totals need the score for a word that somebody typed
+                    if isinstance(table.cells.get((row, column)), str):
+                        table.put(row, column, to_value(assignments[id], table.cells[row, column]))
         for row in rows.values():
             for name in CURRENT, FINAL:
                 table.put(row, table.column(name), total(row, spans, weights, name == FINAL) if spans else None)
@@ -476,7 +503,7 @@ class Gradebook:
     def save(self):
         """Write what the commands changed, at once or not at all"""
         seen, tables = self.tables, self.load()  # somebody can have changed something since
-        self.lay_out(tables)
+        self.lay_out(tables, {id for _, id in self.new_grades})
         rows, columns = self.rows(tables), self.columns(tables)
         # the new ones are only in the changes yet
         email_column = tables[GRADES].column("Email")

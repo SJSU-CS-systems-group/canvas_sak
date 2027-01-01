@@ -57,7 +57,7 @@ class FakeTab:
 
     def value(self, row, column):
         value = self.cells.get((row, column))
-        if not isinstance(value, dict):
+        if not isinstance(value, dict) or "error" in value:
             return value
         columns = [c for c in range(self.columns) if isinstance(self.cells.get((1, c)), int)]
         scores = canvas_scores([(self.cells[3, c], self.weights.get(self.cells[3, c]), self.cells[4, c]) if (3, c) in self.cells
@@ -79,6 +79,9 @@ class FakeTab:
             if entered is None:
                 return {}
             value = self.value(row, column)
+            if isinstance(value, dict):  # a formula of somebody else, as {"formulaValue", "error"}
+                return {"userEnteredValue": {"formulaValue": value["formulaValue"]},
+                        "effectiveValue": {"errorValue": {"type": "ERROR", "message": value["error"]}}}
             return {"userEnteredValue": entered if isinstance(entered, dict) else extended(entered),
                     "effectiveValue": extended("" if value is None else value)}
         table = self.table()

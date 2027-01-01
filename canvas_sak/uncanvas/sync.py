@@ -35,10 +35,10 @@ def sync_gradebook(gradebook, dryrun):
     students = gradebook.students(tables)
     if not students:
         warn(f"there are no students yet. add them to the Roster in {gradebook.url}, and run this again")
-    others = [email for email in gradebook.rows(tables) if email not in students]
+    others = gradebook.addresses(tables).difference(students)
     if others:
-        warn(f"these are in Grades, but are not students in the Roster: {', '.join(others)}. if somebody has a new address, "
-             "change it in both")
+        warn(f"these have grades or comments, but are not students in the Roster: {', '.join(sorted(others))}. if somebody has "
+             "a new address, change it in all of the tabs")
     if not dryrun:
         gradebook.send(tables)
 
@@ -60,14 +60,15 @@ def sync(course, share, dryrun):
     elif not gradebook.id:
         remember(course, "gradebook", gradebook.create(), lambda id: gradebook.call("delete_file", id))
         info(f"made the gradebook: {gradebook.url}")
+    if gradebook.id:
+        sync_gradebook(gradebook, dryrun)
+        StudentSheets(gradebook).sync(share, dryrun)
+    # comes last, because grades don't need it
     if not course.settings.get("calendar") and dryrun:
         info(f"would make a calendar for {course.name} that everybody can see")
     elif not course.settings.get("calendar"):
         remember(course, "calendar", create_calendar(course), lambda id: google.connect(["calendar"]).delete_calendar(id))
         info("made the calendar. the web site has a link to it in a few minutes")
     update_calendar(course, dryrun)
-    if gradebook.id:
-        sync_gradebook(gradebook, dryrun)
-        StudentSheets(gradebook).sync(share, dryrun)
     if dryrun:
         dryrun_warn()

@@ -209,6 +209,27 @@ class TestSync:
             for first, last in re.findall(r"\$([A-Z])\$?\d+:\$([A-Z])\$?\d+", formula):
                 assert not own & set(range(ord(first) - 65, ord(last) - 64)), formula  # it would need itself
 
+    def test_own_column_between_assignments(self, course):
+        """it can have a formula with the total, so the total must not depend on it"""
+        grades = course.tab(GRADES)
+        grades.cells[0, 7] = "curved"
+        grades.cells[FIRST_STUDENT, 7] = {"formulaValue": "=D6+5", "error": "Circular dependency detected"}
+        course.create_assignment({"name": "Lab 2", "points_possible": 5, "published": True})
+        assert run(sync, course, "--no-dryrun").exit_code == 0
+        assert course.tab(GRADES).table()[0][5:] == ["Lab 1", "Midterm", "curved", "Lab 2"]
+        formula = course.tab(GRADES).cells[FIRST_STUDENT, 3]["formulaValue"]
+        assert "$F6:$G6" in formula and "$I6:$I6" in formula and "H" not in formula
+
+    def test_formula_with_an_error(self, course):
+        """it only matters where it is needed"""
+        course.tab(GRADES).cells[FIRST_STUDENT, 5] = {"formulaValue": "=1/0", "error": "Division by zero"}
+        assert run(list_students, course).exit_code == 0 and run(list_grades, course, "Midterm").exit_code == 0
+        result = run(list_grades, course, "Lab 1")
+        assert result.exit_code == 1 and "has an error in F6: Division by zero" in result.output
+        course.tab(GRADES).cells[FIRST_STUDENT, 5] = 7
+        course.tab(GRADES).cells[FIRST_STUDENT, 3] = {"formulaValue": "=D6", "error": "Circular dependency detected"}
+        assert run(sync, course, "--no-dryrun").exit_code == 0 and scores(course)["Ann Ames"]["Current score"] == 70
+
     def test_only_work_that_has_no_weight(self, course):
         """as canvas, which then has no score, even if nothing with a weight is published yet"""
         labs, exams = course.get_assignment_groups()
@@ -257,13 +278,32 @@ class TestSync:
         assert run(sync, course, "--no-dryrun").exit_code == 1 and not fake.files
 
 
-    def test_students_with_a_new_address(self, course):
-        post(course, "Lab 1", {"bob": 7})
+    def test_student_with_a_new_address(self, course):
+        """nothing is lost, and it says what has to be changed"""
+        post(course, "Lab 1", {"bob": 7}, comment={"text_comment": "hi"})
         fill(course, ROSTER, [["Bob Bell", "bell@school.test"]], 2)
-        result = run(sync, course, "--no-dryrun")
-        assert "not students in the Roster: bob@school.test" in result.output
-        assert [(row[1], row[5]) for row in course.tab(GRADES).table()[FIRST_STUDENT:]] == [  # the grade is still there
+        assert "not students in the Roster: bob@school.test" in run(sync, course, "--no-dryrun").output
+        assert [(row[1], row[5]) for row in course.tab(GRADES).table()[FIRST_STUDENT:]] == [
             ("Ann@school.test", None), ("bob@school.test", 7), ("cy@school.test", None), ("bell@school.test", None)]
+        course.tab(GRADES).cells[6, 1] = "bell@school.test"
+        result = run(sync, course, "--no-dryrun")
+        assert result.exit_code == 1 and "twice, in rows 7 and 9. delete the row without grades" in result.output
+        cells = course.tab(GRADES).cells
+        for place in [place for place in cells if place[0] == 8]:
+            del cells[place]
+        assert "not students in the Roster: bob@school.test" in run(sync, course).output  # the comment still has it
+        course.tab(COMMENTS).cells[1, 0] = "bell@school.test"
+        assert "not students" not in run(sync, course).output
+        bob = course.get_assignments()[0].get_submission("bell@school.test")
+        assert bob.score == 7 and [comment["comment"] for comment in bob.submission_comments] == ["hi"]
+
+    def test_gradebook_when_the_calendar_fails(self, fake, course):
+        """it still has to be updated"""
+        fake.denied = {"calendars": (403, "not for you")}
+        fill(course, ROSTER, [["Di Dell", "di@school.test"]], 5)
+        result = run(sync, course, "--share", "--no-dryrun")
+        assert result.exit_code == 1 and "not for you" in result.output
+        assert "Di Dell" in scores(course) and len(student_sheets(fake)) == 4
 
     def test_gradebook_that_is_made_when_the_calendar_fails(self, fake, tmp_path):
         fake.denied = {"calendars": (403, "not for you")}
@@ -358,6 +398,24 @@ class TestStudentSheets:
         output = run(sync, course, "--share", "--no-dryrun").output
         assert "can't share it with Ann Ames" in output and who_sees(fake)["Bob Bell"]
 
+    def test_the_teacher_as_a_student(self, fake, course):
+        """to see what students see. it is their own file, so nobody has to share it"""
+        fill(course, ROSTER, [["Me", "Prof@school.edu"]], 5)
+        run(sync, course, "--share", "--no-dryrun")
+        run(sync, course, "--share", "--no-dryrun")
+        assert "Me" in student_sheets(fake) and "Prof@school.edu" not in [address for address, *_ in fake.sent]
+        assert "can't see their grades" not in run(sync, course).output
+
+    def test_typed_by_hand(self, fake, course):
+        rubric = course.create_rubric({"title": "R", "criteria": {"0": {"description": "style", "points": 4, "ratings": {}}}})
+        lab = course.get_assignments()[0]
+        course.create_rubric_association({"association_id": lab.id, "rubric_id": rubric["rubric"].id})
+        fill(course, COMMENTS, [["ann@school.test", lab.id, "", "", "", 0]])
+        course.tab(COMMENTS).cells[1, 5] = 0
+        fill(course, RUBRIC_SCORES, [["ann@school.test", lab.id, "", lab.rubric[0]["id"], "", "N/A", "late"]])
+        assert run(sync, course, "--share", "--no-dryrun").exit_code == 0
+        assert student_sheets(fake)["Ann Ames"][4][5:] == ["style: N/A/4 late", "0"]
+
     def test_interrupted(self, fake, course):
         fake.lost = ["POST .*permissions"]
         assert run(sync, course, "--share", "--no-dryrun").exit_code == 1
@@ -435,12 +493,26 @@ class TestCalendar:
         client.save("x")
         assert "the calendar could not be updated: Google: oops" in capsys.readouterr().err
 
-    def test_it_can_not_be_public(self, fake, tmp_path):
-        fake.denied = {"acl": (403, "not allowed")}
+    @pytest.mark.parametrize("denied", [True, False])
+    def test_it_can_not_be_public(self, fake, tmp_path, monkeypatch, denied):
+        """a school can forbid it, and help-me-setup says that it is optional"""
+        def connect(services):
+            if "calendar sharing" in services and not denied:
+                raise google.GoogleError("you are not logged in, or not for calendar sharing")
+            return google.Google(fake)
+        monkeypatch.setattr(google, "connect", connect)
+        fake.denied = {"acl": (403, "not allowed")} if denied else {}
         course = LocalCourse(7, tmp_path / "course")
         course.checkout = SimpleNamespace(save=lambda course, message: None)
-        assert run(sync, course, "--no-dryrun").exit_code == 1
-        assert not fake.calendars and "calendar" not in course.reopen().settings
+        result = run(sync, course, "--no-dryrun")
+        assert result.exit_code == 0 and "the students can't see the calendar" in result.output
+        assert list(fake.calendars) == [course.reopen().settings["calendar"]]
+
+    def test_interrupted_when_it_is_made(self, fake, tmp_path):
+        fake.interrupt = ["acl"]
+        course = LocalCourse(7, tmp_path / "course")
+        course.checkout = SimpleNamespace(save=lambda course, message: None)
+        assert run(sync, course, "--no-dryrun").exit_code == 1 and not fake.calendars
 
     def test_it_is_deleted(self, fake, course):
         fake.calendars.clear()
@@ -591,6 +663,24 @@ class TestGrades:
         post(course, "Lab 2", {"di": 4})
         assert scores(course)["Di Dell"]["Lab 2"] == 4
 
+    def test_assignment_that_is_not_published(self, fake, course):
+        """it can be graded, but students don't see it, and it doesn't count"""
+        labs, _ = course.get_assignment_groups()
+        course.create_assignment({"name": "Exam", "points_possible": 5, "assignment_group_id": labs.id})
+        post(course, "Exam", {"ann": 4})
+        assert scores(course)["Ann Ames"]["Exam"] == 4 and scores(course)["Ann Ames"]["Final score"] == 0
+        run(sync, course, "--share", "--no-dryrun")
+        assert "Exam" not in [row[0] for row in student_sheets(fake)["Ann Ames"]]
+
+    def test_words_that_somebody_typed(self, course):
+        """complete has to count, as when a command posts it"""
+        course.get_assignments()[0].edit({"grading_type": "pass_fail"})
+        fill(course, GRADES, [[None] * 5 + ["complete"], [None] * 5 + ["Fail"]], FIRST_STUDENT)
+        for number, name in enumerate(["Ann Ames", "Bob Bell"], FIRST_STUDENT):
+            course.tab(GRADES).cells.update({(number, 0): name, (number, 1): f"{name[:3].lower()}@school.test"})
+        run(sync, course, "--no-dryrun")
+        assert [row["Lab 1"] for row in scores(course).values()] == [10, 0, None]
+
     def test_letter_grades(self, course, tmp_path):
         course.create_assignment({"name": "Reported Letter Grade", "grading_type": "letter_grade", "points_possible": 0, "published": True})
         result = run(set_letter_grade, course)
@@ -645,7 +735,8 @@ class TestGrades:
     @pytest.mark.parametrize("posted, settings, value, score, grade", [
         (9, {}, 9, 9.0, "9"), ("9.50", {}, 9.5, 9.5, "9.5"), ("85%", {}, 8.5, 8.5, "8.5"), ("", {}, None, None, None), (None, {}, None, None, None),
         ("A-", {"grading_type": "letter_grade"}, "A-", None, "A-"), (8, {"grading_type": "percent"}, 8, 8.0, "80%"),
-        ("complete", {"grading_type": "pass_fail"}, 10, 10.0, "complete"), ("Fail", {"grading_type": "pass_fail"}, 0, 0.0, "incomplete")])
+        ("complete", {"grading_type": "pass_fail"}, 10, 10.0, "complete"),
+        ("complete", {"grading_type": "pass_fail", "points_possible": 0}, "complete", None, "complete"), ("Fail", {"grading_type": "pass_fail"}, 0, 0.0, "incomplete")])
     def test_as_canvas_reads_and_shows_it(self, course, posted, settings, value, score, grade):
         lab = course.get_assignments()[0]
         lab.edit(settings)

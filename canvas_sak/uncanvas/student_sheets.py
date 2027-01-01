@@ -22,6 +22,11 @@ def readers(file):
     return [permission for permission in file.get("permissions", []) if permission["role"] != "owner"]
 
 
+def can_see(person, file):
+    """the teacher can be in the roster as a student, to see what they see"""
+    return bool(readers(file)) or person.id in [p.get("emailAddress", "").lower() for p in file.get("permissions", [])]
+
+
 def digest(rows):
     return hashlib.sha256(json.dumps(rows).encode()).hexdigest()
 
@@ -39,7 +44,9 @@ def rubric_text(assignment, submission):
     for criterion in assignment.rubric or []:
         entry = submission.rubric_assessment.get(str(criterion.get("id")))
         if entry:
-            points = "" if entry["points"] is None else f" {format_points(entry['points'])}/{format_points(criterion['points'])}"
+            points = entry["points"]
+            points = "" if points is None else (
+                f" {points if isinstance(points, str) else format_points(points)}/{format_points(criterion['points'])}")
             lines.append(f"{criterion['description']}:{points}" + (f" {entry['comments']}" if entry["comments"] else ""))
     return "\n".join(lines)
 
@@ -119,7 +126,7 @@ class StudentSheets:
             info(f"{'would stop' if dryrun else 'stopped'} sharing the sheet of {id}, who is not in the roster any more")
             for permission in [] if dryrun else readers(files[id]):
                 self.call("unshare", files[id]["id"], permission["id"])
-        new = [person for id, person in students.items() if id not in files or not readers(files[id])]
+        new = [person for id, person in students.items() if id not in files or not can_see(person, files[id])]
         if not new:
             return
         if not share:
@@ -137,6 +144,8 @@ class StudentSheets:
         id = file["id"] if file else self.call(
             "create_private_sheet", f"{self.course.name} grades of {person.name}", {TAB: ("Grades", HEADER + 1)},
             self.requests(rows), {COURSE: str(self.course.id), STUDENT: person.id, CONTENT: digest(rows)})
+        if person.id == self.call("whoami").lower():
+            return
         try:
             self.call("share", id, person.email, f"your grades in {self.course.name}")
         except GoogleError as e:
