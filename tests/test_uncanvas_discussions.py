@@ -377,10 +377,25 @@ class TestOwnText:
         "{QUOTE}\n> QUOTED\n\nmine\n\n{FOOTER}", "> QUOTED\nmine\n", "mine\n\n{FOOTER}",
         "mine\n\nOn Fri, Jan 1, 2027 at 3:04 PM 'Ann Ames' via cs-1-discussions <\ncs-1@school.edu> wrote:\n\n> QUOTED\n",
         "mine\n\nAm Fr., 1. Jan. 2027 um 15:04 Uhr schrieb Ann <ann@school.test>:\n\n> QUOTED\n",
+        "mine\n{QUOTE}\n> QUOTED\n", "mine\nOn Friday Ann wrote:\n> QUOTED\n",
+        "mine\nOn Fri, Jan 1, 2027 at 3:04 PM Ann Ames\n<ann7@school.test> wrote:\n> QUOTED\n",
+        "mine\nOn Fri, Jan 1, 2027 at 3:04 PM 'Ann Ames' via cs-1-discussions <\ncs-1@school.edu> wrote:\n> QUOTED\n",
         "mine\n\n-- \nBob Bell\nQUOTED\n", "mine\n\n-----Original Message-----\nFrom: QUOTED\nQUOTED\n",
         "mine\n________________________________\nFrom: Ann\nSent: Friday\nQUOTED\n", "mine\r\n\r\nFrom: Ann\r\nSent: Friday\r\nQUOTED\r\n"])
     def test_text(self, text):
         assert self.read(text.format(QUOTE=QUOTE, FOOTER=FOOTER)) == "mine"
+
+    @pytest.mark.parametrize("name", ["old.eml", None])
+    def test_attached_mail(self, name):
+        """what is in it was written by somebody else, or for something else"""
+        import email.message
+        attached, message = email.message.EmailMessage(), email.message.EmailMessage()
+        attached.set_content("QUOTED")
+        attached.add_alternative("<p>QUOTED</p>", subtype="html")
+        message.set_content("mine")
+        message.add_attachment(attached, **({"filename": name} if name else {}))
+        message.add_attachment("<p>QUOTED</p>", subtype="html", **({"filename": "a.html"} if name else {}))
+        assert own_text(payload_of(message)).strip() == "mine"
 
     def test_what_looks_like_a_quote(self):
         text = "On the other hand, a < b is true.\nFrom: here to there -- that is:\n\n* mine <b>\n"
@@ -394,13 +409,15 @@ class TestOwnText:
         '<p>mine</p><div class="moz-cite-prefix">On 1/1/27 Ann wrote:</div><blockquote type="cite">QUOTED</blockquote>',
         '<div>mine</div><div id="appendonsend"></div><hr><div id="divRplyFwdMsg">From: QUOTED</div><div>QUOTED</div>',
         '<div>mine</div><div id="ms-outlook-mobile-signature">QUOTED</div><hr><div id="divRplyFwdMsg">QUOTED</div><div>QUOTED</div>',
+        '<div class="WordSection1"><p>mine</p><div><div style="border-top:solid"><p><b>From:</b> Ann<br><b>Sent:</b> QUOTED</p></div></div>'
+        '<p>QUOTED</p>QUOTED</div>QUOTED',
         '<style>QUOTED</style><div>mine</div><p></p>\n\n-- <br />\nYou received this message because QUOTED<br />\nTo unsubscribe <a href="mailto:cs-1+unsubscribe@school.edu">cs-1+unsubscribe@school.edu</a>.<br />\n'])
     def test_html(self, html):
         assert self.read("QUOTED", html) == "mine"
 
     def test_html_that_students_write(self):
-        html = '<div>mine</div><blockquote style="margin:0">a book says</blockquote><div>-- and more</div>'
-        assert self.read("x", html) == "mine a book says -- and more"
+        html = '<div>mine</div><blockquote style="margin:0">a book says</blockquote><div>-- and more</div><p><b>From:</b> here to there</p>'
+        assert self.read("x", html) == "mine a book says -- and more From: here to there"
 
     def test_nothing(self):
         assert own_text({"mimeType": "image/png", "filename": "a.png", "body": {"attachmentId": "x"}}) == ""

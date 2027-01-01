@@ -216,8 +216,11 @@ def decode(part):
 
 
 def texts(payload, kind):
-    """Yield what is in the parts of a message that are of this kind, without the files"""
-    if payload.get("mimeType") == kind and not payload.get("filename"):
+    """Yield what is in the parts of a message that are of this kind, without what is attached"""
+    if (payload.get("filename") or payload.get("mimeType", "").startswith("message/")
+            or headers_of({"payload": payload}).get("content-disposition", "").lower().startswith("attachment")):
+        return
+    if payload.get("mimeType") == kind:
         yield decode(payload)
     for part in payload.get("parts", []):
         yield from texts(part, kind)
@@ -235,16 +238,23 @@ REST = re.compile(r"^(?:-- |-{2,} ?Original Message ?-{2,}|_{10,}|From: .+\n(?:S
 
 def without_quotes(text):
     """Return a plain text without the lines that start with >, and without what a program puts before them: who wrote it, and when"""
-    paragraphs = []
+    own = []
     for is_quote, lines in itertools.groupby(text.split("\n"), key=lambda line: line.startswith(">")):
         if not is_quote:
-            paragraphs += "\n".join(lines).split("\n\n")
+            own += lines
             continue
-        while paragraphs and not paragraphs[-1].strip():
-            paragraphs.pop()
-        if paragraphs and paragraphs[-1].rstrip().endswith(":") and re.search(r"@|\bwrote:$", paragraphs[-1].rstrip()):
-            paragraphs.pop()
-    return "\n\n".join(paragraphs)
+        while own and not own[-1].strip():
+            own.pop()
+        if own and re.search(r"(?:@\S*|\bwrote) ?:$", own[-1].rstrip()):
+            # it can have up to 3 lines, and there doesn't have to be an empty one before it. it starts in the line with the date
+            for start in range(1, 4):
+                introduction = " ".join(own[-start:])
+                if introduction.count("<") >= introduction.count(">") and re.search(r"\d", re.sub(r"\S*@\S*", "", introduction)):
+                    break
+            else:
+                start = 1
+            del own[-start:]
+    return "\n".join(own)
 
 
 def own_text(payload):
@@ -254,6 +264,10 @@ def own_text(payload):
         soup = BeautifulSoup(html, "html.parser")
         for tag in soup.select(QUOTES):
             tag.extract()
+        for bold in soup.find_all("b", string=re.compile(r"^\s*From:\s*$")):  # of Outlook. everything after that is not theirs
+            if re.search(r"\b(?:Sent|Date):", bold.parent.get_text()):
+                for rest in [*bold.parent.find_all_next(string=True)]:
+                    rest.extract()
         return FOOTER.sub("", str(soup))
     text = "\n".join(texts(payload, "text/plain")).replace("\r\n", "\n")
     return escape(without_quotes(REST.sub("", FOOTER.sub("", text))))
