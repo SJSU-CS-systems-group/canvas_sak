@@ -118,6 +118,7 @@ def sync(course, share, dryrun):
     it is safe to run this as often as you want."""
     course = get_course(get_canvas_object(), course, is_active=False)
     update_site(course, dryrun)  # comes first, because it works without Google
+    sync_quizzes(course, dryrun)  # a mistake in the gradebook must not keep a quiz open
     gradebook = course.gradebook
     if not gradebook.id and dryrun:
         info(f"would make a gradebook for {course.name}")
@@ -129,7 +130,6 @@ def sync(course, share, dryrun):
         is_outdated = sync_gradebook(gradebook, dryrun)
         StudentSheets(gradebook).sync(share, dryrun, is_outdated)
     sync_forms(course, dryrun, remember)
-    sync_quizzes(course, dryrun)
     # comes last, because grades don't need it
     if not course.settings.get("calendar") and dryrun:
         info(f"would make a calendar for {course.name} that everybody can see")

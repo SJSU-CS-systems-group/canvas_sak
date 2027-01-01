@@ -72,7 +72,7 @@ class FormQuiz:
 
     def __init__(self, meta, qti, banks):
         self.title = " ".join((child_text(meta, "title") or qti.find("assessment").get("title") or "Quiz").split())
-        self.html = child_text(meta, "description")
+        self.html, self.has_image = self.read_description(child_text(meta, "description"))
         self.settings = {name: child_text(meta, name) for name in SETTINGS if child_text(meta, name)}
         if "allowed_attempts" in self.settings:
             self.settings["allowed_attempts"] = int(self.settings["allowed_attempts"])
@@ -83,6 +83,8 @@ class FormQuiz:
         questions = list(self.questions(qti, banks))
         self.count = sum(not self.is_text(item) for item, _ in questions)
         self.points = sum(points for _, points in questions) + sum(pick * points for pick, points in self.missing)
+        if self.settings.get("quiz_type") == "graded_survey":  # everybody who answers gets all of them
+            self.points = float(child_text(meta, "points_possible") or self.points)
         # Google only has whole points
         self.scale = next((scale for scale in range(1, MAX_SCALE) if all(
             abs(points * scale - round(points * scale)) < 1e-6 for points in [*(p for _, p in questions), *(p for _, p in self.missing)])), MAX_SCALE)
@@ -91,6 +93,17 @@ class FormQuiz:
             self.add(item, points)
         self.description = "\n\n".join(text for text in (plain_text(self.html), DESCRIPTION, self.scale > 1 and (
             f"Google only has whole points, so the points here are {self.scale} times what they are in the course.")) if text)
+
+    @staticmethod
+    def read_description(html):
+        """Return what the web site can show, and whether it has an image that is missing there"""
+        soup, is_missing = BeautifulSoup(html, "html.parser"), False
+        for image in soup.find_all("img"):
+            is_formula = bool(image.get("data-equation-content"))
+            if is_formula or not re.match("https?:", image.get("src") or ""):
+                is_missing = is_missing or not is_formula
+                image.replace_with(_text(image))
+        return str(soup), is_missing
 
     @staticmethod
     def date(meta, name):
@@ -113,6 +126,8 @@ class FormQuiz:
                 if group.items is None:
                     self.missing.append((group.pick, group.points))
                     continue
+                if group.pick > len(group.items):
+                    self.missing.append((group.pick - len(group.items), group.points))
                 picked = range(len(group.items))
                 if group.pick < len(group.items):
                     warn(f"a group picks {group.pick} of {len(group.items)} questions for each student. a form can't do that, so "
@@ -178,7 +193,7 @@ class FormQuiz:
                 if low is None:
                     pass
                 elif low == high:
-                    answers = [show_number(low), *([f"{low:.1f}"] if low.is_integer() else [])]
+                    answers = [str(int(low)), f"{low:.1f}"] if low.is_integer() else [f"{low:.15g}"]
                     self.problem(f"Google compares numbers as text, so only this is right: {' or '.join(answers)}. add others in the form")
                 else:
                     self.to_grade(f"Google can't grade a range of numbers: {show_number(low)} to {show_number(high)}")
@@ -229,8 +244,10 @@ class FormQuiz:
     def warn(self, meta, url):
         """Say what the user has to do in the form, or can't have"""
         for pick, points in self.missing:
-            warn(f"{pick} questions of {format_points(points * self.scale)} points are missing, because they are in a question bank that is "
-                 "not in the file. add them to the form by hand")
+            warn(f"{pick} questions of {format_points(points * self.scale)} points are missing, because they are not in the file, as the ones of "
+                 "a question bank. add them to the form by hand")
+        if self.has_image:
+            warn("the description has an image, which is not on the web site and not in the form")
         for text, numbers in self.problems.items():
             warn(f"question{'s' if len(numbers) > 1 else ''} {', '.join(map(str, numbers))}: {text}")
         limits = [name for name, is_set in ((f"a time limit: it was {child_text(meta, 'time_limit')} minutes", child_text(meta, "time_limit")),

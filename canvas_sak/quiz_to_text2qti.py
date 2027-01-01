@@ -70,7 +70,9 @@ def full_scores(item):
 def correct_choices(item, multiple):
     """Return the identifiers of the choices that are correct"""
     choices = {label.get("ident") for label in item.findall("./presentation//response_label")}
-    condition = full_scores(item)[0]
+    condition, *others = full_scores(item)
+    if others:
+        raise Unsupported("a question with more than one answer for all of the points")
     negated = {id(v) for no in condition.iter("not") for v in no.iter("varequal")}
     correct = {v.text for v in condition.iter("varequal") if id(v) not in negated} & choices
     if len(choices) < 2 or not correct or (len(correct) > 1 and not multiple):

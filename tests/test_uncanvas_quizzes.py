@@ -13,11 +13,12 @@ from canvas_sak.commands.update_assignment import update_assignment
 from canvas_sak.commands.upload_qti_quiz import upload_qti_quiz
 from canvas_sak.uncanvas import google
 from canvas_sak.uncanvas.course import now
+from canvas_sak.uncanvas.gradebook import ROSTER
 from canvas_sak.uncanvas.quizzes import plain_text
 from canvas_sak.uncanvas.site import Site
 from canvas_sak.uncanvas.sync import sync
 from tests.test_quiz_to_text2qti import equal, esc, number, question
-from tests.test_uncanvas_gradebook import course, fake, run  # noqa: F401, two are fixtures
+from tests.test_uncanvas_gradebook import course, fake, fill, run  # noqa: F401, two are fixtures
 
 LATER, PAST = "2999-01-01T00:00:00Z", "2026-01-01T00:00:00Z"
 CHOICE = question("multiple_choice_question", "<p>Which call makes a <code>socket</code>?</p>", ["bind", "sockets", "listen"], equal(1), "2.0")
@@ -31,13 +32,13 @@ def group(pick, points, *items):
 @pytest.fixture
 def package(tmp_path):
     """Returns a function that makes a file as canvas and text2qti do"""
-    def package(*items, title="Week 1", dates="", banks=None, **settings):
+    def package(*items, title="Week 1", dates="", banks=None, description="<p>read <b>chapter 1</b></p>", **settings):
         fields = "".join(f"<{name}>{value}</{name}>" for name, value in {"quiz_type": "assignment", "show_correct_answers": "true", **settings}.items())
         path = tmp_path / "quiz.zip"
         with zipfile.ZipFile(path, "w") as z:
             z.writestr("imsmanifest.xml", "<manifest/>")
             z.writestr("g1/assessment_meta.xml", f"<quiz xmlns='http://canvas.instructure.com/xsd/cccv1p0'><title>{title}</title><description>"
-                       f"{esc('<p>read <b>chapter 1</b></p>')}</description>{fields}<assignment>{dates}</assignment></quiz>")
+                       f"{esc(description)}</description>{fields}<assignment>{dates}</assignment></quiz>")
             z.writestr("g1/g1.xml", f"<questestinterop><assessment ident='g1' title='{title}'><section ident='root_section'>{''.join(items)}"
                        "</section></assessment></questestinterop>")
             z.writestr("banks.xml", "<questestinterop>" + "".join(
@@ -169,6 +170,35 @@ class TestUpload:
                                                     several("numerical_question", number("5", "5", "5"), number("7", "7", "7"))))
         keys = [[answer["value"] for answer in q["grading"].get("correctAnswers", {}).get("answers", [])] for _, q in questions(fake, assignment)]
         assert keys == [["dns", "domain name system"], []] and "question 2: you have to grade it in the form" in output
+
+    @pytest.mark.parametrize("answer, keys", [("17179869184", ["17179869184", "17179869184.0"]), ("3.14159265359", ["3.14159265359"]), ("-2", ["-2", "-2.0"])])
+    def test_long_numbers(self, fake, course, package, answer, keys):
+        assignment, _ = upload(course, package(question("numerical_question", "<p>a</p>", condition=number(answer, answer, answer))))
+        assert [key["value"] for key in questions(fake, assignment)[0][1]["grading"]["correctAnswers"]["answers"]] == keys
+
+    def test_more_than_one_right_choice(self, fake, course, package):
+        """as after a regrade. Google must not say that one of them is wrong"""
+        item = question("multiple_choice_question", "<p>a</p>", ["x", "y"], equal(0))
+        item = item.replace("</resprocessing>", f"<respcondition><conditionvar>{equal(1)}</conditionvar><setvar>100</setvar></respcondition></resprocessing>")
+        assignment, output = upload(course, package(item))
+        assert "correctAnswers" not in questions(fake, assignment)[0][1]["grading"] and "question 1: you have to grade it" in output
+
+    def test_group_that_is_too_small(self, course, package):
+        assignment, output = upload(course, package(group(3, "2.0", question("essay_question", "<p>a</p>"))))
+        assert assignment.points_possible == 6 and "2 questions of 2 points are missing" in output
+
+    def test_points_of_a_survey(self, course, package):
+        """canvas gives all of them to everybody who answers, and the questions have none"""
+        item = question("essay_question", "<p>a</p>", points="0.0")
+        assert upload(course, package(item, quiz_type="graded_survey", points_possible="5.0"))[0].points_possible == 5
+        assert upload(course, package(item, quiz_type="assignment", points_possible="5.0"))[0].points_possible == 0
+
+    def test_description(self, fake, course, package):
+        assignment, output = upload(course, package(CHOICE, description=(
+            '<p>use <img src="$IMS-CC-FILEBASE$/a.png" alt="a map"> and <img src="https://x.test/b.png"> if <img class="equation_image" '
+            'src="/equation_images/n" data-equation-content="n &gt; 0" alt="LaTeX: n &gt; 0"></p>')))
+        assert assignment.description == '<p>use [image: a map] and <img src="https://x.test/b.png"/> if n &gt; 0</p>'
+        assert "use [image: a map] and [image] if n > 0" in form_of(fake, assignment)["description"] and "the description has an image" in output
 
     def test_bank_that_is_not_there(self, course, package):
         """canvas leaves it out of the file of a quiz"""
@@ -385,6 +415,15 @@ class TestSync:
     def test_other_submission_type(self, course, quiz):
         quiz.edit({"published": True, "submission_types": ["online_url"]})
         self.sync(course)
+
+    def test_mistake_in_the_gradebook(self, fake, course, quiz):
+        """a quiz must still close on time"""
+        quiz.edit({"published": True})
+        self.sync(course)
+        quiz.edit({"lock_at": PAST})
+        fill(course, ROSTER, [["Dan Dee"]], 5)  # without an email
+        result = run(sync, course, "--no-dryrun")
+        assert result.exit_code == 1 and "closed the quiz Week 1" in result.output and state(fake, quiz) == "closed"
 
     def test_gone(self, fake, course, quiz):
         """the other parts of sync still work"""
