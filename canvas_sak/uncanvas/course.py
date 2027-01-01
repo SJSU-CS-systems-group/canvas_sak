@@ -155,6 +155,17 @@ def find_ids(value):
             yield from find_ids(part)
 
 
+# what text2qti changes in a title
+TYPOGRAPHY = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2013": "-", "\u2014": "-", "\u2026": "..."})
+
+
+def same_title(title, other):
+    """Whether two titles are the same, except for how they are written"""
+    def simple(text):
+        return re.sub("-+", "-", " ".join(text.translate(TYPOGRAPHY).split())).casefold()
+    return simple(title) == simple(other)
+
+
 class Thing:
     """Something in a course. settings has the attributes that can be changed, with their defaults"""
     settings = {}
@@ -672,6 +683,9 @@ class Course:
             self.get_sections(), self.get_assignment_groups()
             for kind in kinds:
                 self.documents(kind)
+            for quiz in self.get_quizzes():  # somebody can change only one of the two files. the one of the assignment counts
+                if quiz.assignment:
+                    quiz.title, quiz.published = quiz.assignment.name, quiz.assignment.published
             self.get_modules(), self.get_rubrics(), self.get_files()
 
     def _path(self, path):
@@ -865,6 +879,11 @@ class Course:
 
     def create_quiz(self, quiz):
         if "question_count" not in quiz:
+            # a module wants it. with a second one, the one that is there could open before the module does
+            there = next((q for q in self.get_quizzes() if q.assignment and same_title(q.title, quiz["title"])), None)
+            if there:
+                there.assignment.edit({"name": quiz["title"]})  # somebody typed it, and it is the same in the other files of the course
+                return there
             self.warn_once("a quiz is only on the web site if it has questions. upload-qti-quiz makes one that has them")
         return self._create(Quiz, quiz)
 

@@ -13,7 +13,7 @@ from canvas_sak.core import info, warn
 from canvas_sak.quiz_to_text2qti import (Unsupported, correct_choices, metadata, numerical_answer, read_group,
                                          short_answers, show_number)
 from canvas_sak.uncanvas import google
-from canvas_sak.uncanvas.course import CourseError, now, parse_utc
+from canvas_sak.uncanvas.course import CourseError, now, parse_utc, same_title
 from canvas_sak.uncanvas.site import Site
 from canvas_sak.xml_util import child_text, format_points, parse_xml
 
@@ -23,8 +23,6 @@ BLOCKS = {"p", "div", "ul", "ol", "li", "table", "tr", "pre", "blockquote", "h1"
 SETTINGS = ("quiz_type", "allowed_attempts", "shuffle_answers", "show_correct_answers", "hide_results", "one_time_results")
 MAX_SCALE = 100
 MEDIA = ("iframe", "video", "audio", "object", "embed", "svg")
-# what text2qti changes in a title
-TYPOGRAPHY = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2013": "-", "\u2014": "-", "\u2026": "..."})
 
 
 # what the questions of a form can have: text with lines, and nothing else
@@ -78,11 +76,10 @@ def lost_parts(soup):
         (tag, "a link to something in canvas") for tag in soup.find_all("a", href=True) if not is_link(tag)]
 
 
-def same_title(title, other):
-    """Whether two titles are the same, except for how they are written"""
-    def simple(text):
-        return re.sub("-+", "-", " ".join(text.translate(TYPOGRAPHY).split())).casefold()
-    return simple(title) == simple(other)
+def in_all_cases(answer):
+    """Return the usual ways to write an answer in upper and lower case"""
+    lower = answer.lower()
+    return [answer, lower, answer.upper(), lower[:1].upper() + lower[1:], " ".join(word[:1].upper() + word[1:] for word in lower.split())]
 
 
 class FormQuiz:
@@ -99,10 +96,15 @@ class FormQuiz:
         self.problems = {}  # what is wrong: the numbers of the questions
         self.missing = []  # the (number, points) of questions of banks that are not in the file
         questions = list(self.questions(qti, banks))
+        is_survey = self.settings.get("quiz_type") == "survey"
+        if is_survey:  # a file can have points, but nobody gets them
+            questions, self.missing = [(item, 0) for item, _ in questions], [(pick, 0) for pick, _ in self.missing]
         self.count = sum(not self.is_text(item) for item, _ in questions)
         self.points = sum(points for _, points in questions) + sum(pick * points for pick, points in self.missing)
         if self.settings.get("quiz_type") == "graded_survey":  # everybody who answers gets all of them
             self.points = float(child_text(meta, "points_possible") or self.points)
+        elif is_survey:
+            self.points = None
         # Google only has whole points
         self.scale = next((scale for scale in range(1, MAX_SCALE) if all(
             abs(points * scale - round(points * scale)) < 1e-6 for points in [*(p for _, p in questions), *(p for _, p in self.missing)])), MAX_SCALE)
@@ -117,9 +119,12 @@ class FormQuiz:
         """Return what the web site can show, and {what the form can't show: whether the site can}"""
         soup, lost = BeautifulSoup(html, "html.parser"), {}
         for tag, what in lost_parts(soup):
-            is_online = bool(re.match("https?:", tag.get("src") or ""))
+            sources = [part["src"] for part in [tag, *tag.find_all("source")] if part.get("src")]
+            is_online = bool(sources) and all(re.match("https?:", source) for source in sources)
             lost[what] = lost.get(what, True) and is_online
-            if not is_online:
+            if tag.name == "a":
+                tag.unwrap()  # what is in it can be online
+            elif not is_online:
                 tag.replace_with(_text(tag))
         for formula in soup.find_all("img", {"data-equation-content": True}):
             formula.replace_with(_text(formula))
@@ -210,7 +215,10 @@ class FormQuiz:
         elif kind in ("short_answer_question", "numerical_question"):
             question, answers = {"textQuestion": {}}, []
             if kind == "short_answer_question":
-                answers = self.key(short_answers, item) or []
+                right = self.key(short_answers, item) or []
+                answers = list(dict.fromkeys(text for answer in right for text in in_all_cases(answer)))
+                if len(answers) > len(right):
+                    self.problem("Google compares upper and lower case. the usual ways to write the answer are right, add others in the form")
             else:
                 _, low, high = self.key(numerical_answer, item) or (None, None, None)
                 if low is None:
@@ -299,7 +307,8 @@ def read_package(path):
     try:
         with zipfile.ZipFile(path) as z:
             names = set(z.namelist())
-            roots = {name: parse_xml(z.read(name)) for name in sorted(names) if name.endswith((".xml", ".xml.qti"))}
+            roots = {name: parse_xml(z.read(name)) for name in sorted(names) if name.endswith((".xml", ".xml.qti"))
+                     and "__MACOSX" not in name.split("/")}  # what a mac knows about the files
     except (zipfile.BadZipFile, ET.ParseError, RuntimeError, NotImplementedError) as e:  # the last two: it has a password, or is packed in another way
         raise CourseError(f"{path} is not a QTI file that can be read: {e}")
     for name, root in roots.items():
@@ -334,14 +343,17 @@ def import_quizzes(course, path, remember):
             made.append(client.create_quiz_form(f"{course.name}: {quiz.title}", quiz.description, quiz.items))
         forms = dict(course.settings.get("forms") or {})
         for (quiz, meta), (id, url) in zip(quizzes, made):
-            params = {"title": quiz.title, "question_count": quiz.count, **quiz.settings}
             # upload-course-content makes an empty one for a module. without that module, the quiz could open before it
             empty = next((q for q in course.get_quizzes() if same_title(q.title, quiz.title) and not q.assignment), None)
+            if empty:
+                quiz.title = empty.title  # somebody typed it, and it is the same in the other files of the course
+            params = {"title": quiz.title, "question_count": quiz.count, **quiz.settings}
             document = empty.edit(params) if empty else course.create_quiz(params)
             assignment = course.create_assignment({
                 "name": quiz.title, "description": quiz.html, "submission_types": ["online_quiz"], "points_possible": quiz.points,
-                # canvas has no grades for these
-                "omit_from_final_grade": document.quiz_type in ("practice_quiz", "survey"), "quiz_id": document.id, **quiz.dates})
+                # canvas has no grades for the others
+                "grading_type": "points" if document.quiz_type in ("assignment", "graded_survey") else "not_graded",
+                "quiz_id": document.id, **quiz.dates})
             forms[assignment.id] = {"id": id, "url": url, "scale": quiz.scale}
     except BaseException:
         delete()
@@ -362,19 +374,34 @@ def sync_quizzes(course, dryrun):
     quizzes = [a for a in course.get_assignments() if a.quiz_id and a.form]
     for quiz in course.get_assignments():
         if quiz.quiz_id and not quiz.form and quiz.published:
-            warn(f"the quiz {quiz.name} has no form. remove it from the repo of the course, and upload it again")
-    if not quizzes:
+            # the file in quizzes stays, because a module can have it
+            warn(f"the quiz {quiz.name} has no form. remove {quiz.path} from the repo of the course, and upload the quiz again")
+    ids = {a.id for a in course.get_assignments()}
+    # only the forms of quizzes have a scale
+    removed = [form["id"] for id, form in (course.settings.get("forms") or {}).items() if "scale" in form and id not in ids]
+    if not quizzes and not removed:
         return
     client, site = google.connect(["files"]), Site(course, now())
-    for quiz in quizzes:
-        id = quiz.form["id"]
+
+    def form_state(id):
         try:
-            is_published, is_open = client.form_state(id)
+            return client.form_state(id)
         except google.GoogleError as e:
             if e.status != 404:
                 raise
+            return None
+    for id in removed:
+        if any(form_state(id) or ()):
+            if not dryrun:
+                client.set_form_state(id, False, False)
+            info(f"{'would close' if dryrun else 'closed'} the form of a quiz that is not in the course any more: {google.edit_url(id)}")
+    for quiz in quizzes:
+        id = quiz.form["id"]
+        state = form_state(id)
+        if not state:
             warn(f"the form of the quiz {quiz.name} is gone. if it is in the trash of your Google Drive, restore it")
             continue
+        is_published, is_open = state
         end = parse_utc(site.closes(quiz))
         is_available = site.is_available(quiz)
         if is_available and not (end and end <= site.now):

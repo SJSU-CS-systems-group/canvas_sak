@@ -171,12 +171,17 @@ itself. this line runs it every 10 minutes:
 
 the computer has to be on, and not asleep. otherwise the quiz opens late.
 
+to replace a quiz, delete its file in the directory `assignments` of the repo, but not the one in `quizzes`, which the modules
+need. then upload the new one. the next `sync` closes the old form.
+
 `upload-qti-quiz` lists what a form can't have, with the number of the question:
 
 - a time limit, one question at a time, and an access code
 - a number of attempts. for one attempt, turn on `Limit to 1 response` in the settings of the form
 - **a question group that picks different questions for each student.** the upload picks them at random, and everybody gets
   the same ones
+- short answers that are right in any mix of upper and lower case. google compares them exactly, so the form has the usual ways
+  to write them
 - images, and questions for files: add those by hand. formulas are shown as LaTeX, and text has no formatting
 - points like 0.5. the points in the form are then a multiple of the ones in the course
 - a range of numbers as the answer. you have to grade that in the form, as you do for an essay. google compares a number as

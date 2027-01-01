@@ -11,6 +11,7 @@ import zipfile
 import pytest
 
 from canvas_sak.commands.update_assignment import update_assignment
+from canvas_sak.commands.upload_canvas_course import upload_course_content
 from canvas_sak.commands.upload_qti_quiz import upload_qti_quiz
 from canvas_sak.uncanvas import google
 from canvas_sak.uncanvas.course import now
@@ -128,7 +129,7 @@ class TestUpload:
             question("essay_question", "<p>d</p>", points="5", feedback={"general_fb": "<p>thanks</p>"}),
             question("text_only_question", "<p>read this</p><p>and that</p>")))
         keys = [q and [answer["value"] for answer in q["grading"].get("correctAnswers", {}).get("answers", [])] for _, q in questions(fake, assignment)]
-        assert keys == [["dns", "domain name system"], ["16", "16.0"], [], [], None]
+        assert keys == [DNS, ["16", "16.0"], [], [], None]
         assert "question 2: Google compares numbers as text" in output
         essay, text = form_of(fake, assignment)["items"][3:]
         assert essay["questionItem"]["question"] == {"textQuestion": {"paragraph": True}, "questionId": essay["questionItem"]["question"]["questionId"],
@@ -169,6 +170,21 @@ class TestUpload:
         stub = course.create_quiz({"title": html.unescape(there), "description": ""})
         assignment, output = upload(course, package(CHOICE, title=title))
         assert (assignment.quiz_id == stub.id) == is_same and ("has no questions yet" in output) != is_same
+        # the other files of the course have the title that was typed
+        assert (assignment.name == html.unescape(there)) == is_same
+
+    @pytest.mark.parametrize("item, is_same", [("Quiz 2 -- TCP", True), ("Quiz 3", False)])
+    def test_module_that_comes_later(self, fake, course, package, tmp_path, item, is_same):
+        """it must find the quiz that is there, or the quiz opens before the module"""
+        assignment, _ = upload(course, package(CHOICE, title="Quiz 2 – TCP"))
+        assignment.edit({"published": True})
+        (tmp_path / "modules").write_text(f"# Week 2; unlock=2999-03-01-09:00\n  * {item}; Quiz\n")
+        result = run(upload_course_content, course, "--modules", "--source", str(tmp_path), "--no-dryrun")
+        assert result.exit_code == 0, result.output
+        ((quiz,),) = [module.items for module in course.get_modules()]
+        assert quiz.title == item and (quiz.content_id == assignment.quiz_id) == is_same and len(course.get_quizzes()) == (1 if is_same else 2)
+        run(sync, course, "--no-dryrun")
+        assert state(fake, assignment) == ("hidden" if is_same else "open")
 
     @pytest.mark.parametrize("content, text", [
         ('see <a href="$IMS-CC-FILEBASE$/data.csv">data.csv</a>', "a link to something in canvas"), ('see <a href="$WIKI_REFERENCE$/pages/a">a</a>', "a link to something in canvas"),
@@ -200,12 +216,21 @@ class TestUpload:
         assignment, output = upload(course, package(several("short_answer_question", equal("dns"), equal("domain name system")),
                                                     several("numerical_question", number("5", "5", "5"), number("7", "7", "7"))))
         keys = [[answer["value"] for answer in q["grading"].get("correctAnswers", {}).get("answers", [])] for _, q in questions(fake, assignment)]
-        assert keys == [["dns", "domain name system"], []] and "question 2: you have to grade it in the form" in output
+        assert keys == [DNS, []] and "question 2: you have to grade it in the form" in output
 
     @pytest.mark.parametrize("answer, keys", [("17179869184", ["17179869184", "17179869184.0"]), ("3.14159265359", ["3.14159265359"]), ("-2", ["-2", "-2.0"]), ("6.022e23", ["6.022e+23"])])
     def test_long_numbers(self, fake, course, package, answer, keys):
         assignment, _ = upload(course, package(question("numerical_question", "<p>a</p>", condition=number(answer, answer, answer))))
         assert [key["value"] for key in questions(fake, assignment)[0][1]["grading"]["correctAnswers"]["answers"]] == keys
+
+    def test_upper_and_lower_case(self, fake, course, package):
+        """canvas doesn't look at it, and Google does"""
+        items = [question("short_answer_question", "<p>a</p>", condition=f'<varequal respident="response1" case="No">{text}</varequal>')
+                 for text in ("domain name System", "TCP", "80")]
+        assignment, output = upload(course, package(*items))
+        assert [[key["value"] for key in item["grading"]["correctAnswers"]["answers"]] for _, item in questions(fake, assignment)] == [
+            ["domain name System", "domain name system", "DOMAIN NAME SYSTEM", "Domain name system", "Domain Name System"], ["TCP", "tcp", "Tcp"], ["80"]]
+        assert "questions 1, 2: Google compares upper and lower case" in output
 
     def test_more_than_one_right_choice(self, fake, course, package):
         """as after a regrade. Google must not say that one of them is wrong"""
@@ -338,7 +363,26 @@ class TestUpload:
     @pytest.mark.parametrize("type, counts", [("assignment", True), ("graded_survey", True), ("practice_quiz", False), ("survey", False)])
     def test_types(self, course, package, type, counts):
         assignment, _ = upload(course, package(CHOICE, quiz_type=type))
-        assert assignment.omit_from_final_grade != counts and course.get_quizzes()[0].quiz_type == type
+        assert (assignment.grading_type == "points") == counts and course.get_quizzes()[0].quiz_type == type
+        assert assignment.points_possible == (None if type == "survey" else 2)
+        assignment.edit({"published": True})
+        output = run(sync, course).output
+        assert ("1 new assignments" in output) == counts
+
+    def test_zip_of_a_mac(self, course, package):
+        path = package(CHOICE)
+        with zipfile.ZipFile(path, "a") as z:
+            z.writestr("__MACOSX/g1/._assessment_meta.xml", b"\x00\x05\x16\x07")
+        assert upload(course, path)[0].name == "Week 1"
+
+    def test_directory(self, course, tmp_path):
+        assert "is a directory" in upload(course, str(tmp_path), 2)[1]
+
+    @pytest.mark.parametrize("description, shown", [
+        ('<a href="$IMS-CC-FILEBASE$/a.png"><img src="https://x.test/a.png"/></a>', '<img src="https://x.test/a.png"/>'),
+        ('<video><source src="https://x.test/a.mp4"/></video>', '<video><source src="https://x.test/a.mp4"/></video>')])
+    def test_what_the_site_can_show(self, course, package, description, shown):
+        assert upload(course, package(CHOICE, description=description))[0].description == shown
 
     @pytest.mark.parametrize("content", [None, {"a.txt": "x"}, {"g1/g1.xml": "<questestinterop><asses"}, {"g1/g1.xml": "<html/>"}])
     def test_not_a_quiz(self, fake, course, tmp_path, content):
@@ -375,6 +419,10 @@ class TestUpload:
         subprocess.run([sys.executable, "-c", "from text2qti.cmdline import main; main()", "quiz.txt"], cwd=tmp_path, check=True, capture_output=True, input=b"")
         assignment, _ = upload(course, str(tmp_path / "quiz.zip"))
         assert [title for title, _ in questions(fake, assignment)] == ["How many bits has a port?", "Pi?", "Why?"] and assignment.points_possible == 4
+
+
+# the answers "dns" and "domain name system"
+DNS = ["dns", "DNS", "Dns", "domain name system", "DOMAIN NAME SYSTEM", "Domain name system", "Domain Name System"]
 
 
 @pytest.mark.parametrize("content, text", [
@@ -464,6 +512,17 @@ class TestSync:
         result = run(sync, course, "--no-dryrun")
         assert result.exit_code == 1 and "closed the quiz Week 1" in result.output and state(fake, quiz) == "closed"
 
+    def test_quiz_that_is_not_in_the_course_any_more(self, fake, course, quiz):
+        """somebody removed its files. nobody would close its form"""
+        quiz.edit({"published": True})
+        self.sync(course)
+        os.remove(os.path.join(course.directory, quiz.path))
+        course.get_assignments().remove(quiz)
+        assert "closed the form of a quiz that is not in the course any more" in self.sync(course) and state(fake, quiz) == "hidden"
+        assert "not in the course any more" not in self.sync(course)
+        del fake.files[quiz.form["id"]]
+        self.sync(course)
+
     def test_form_that_is_not_in_the_settings(self, course, quiz):
         quiz.edit({"published": True})
         del course.settings["forms"][quiz.id]
@@ -504,7 +563,20 @@ class TestSite:
         assert quiz.assignment is None and "Later" not in "".join(site_of(course).values())
 
 
+def test_published_by_hand_in_the_repo(course, package):
+    """only in the file of the assignment. that one counts"""
+    quiz, _ = upload(course, package(CHOICE))
+    path = os.path.join(course.directory, quiz.path)
+    with open(path, encoding="utf-8") as fd:
+        text = fd.read()
+    with open(path, "w", encoding="utf-8") as fd:
+        fd.write(text.replace("published: false", "published: true").replace("name: Week 1", "name: Week One"))
+    assert [(q.title, q.published) for q in course.reopen().get_quizzes()] == [("Week One", True)]
+
+
 def test_publish(course, package):
     quiz, _ = upload(course, package(CHOICE))
     assert run(update_assignment, course, "Week 1", "--published", "--attempts", "2").exit_code == 0 and quiz.published
     assert [(q.published, q.allowed_attempts) for q in course.get_quizzes()] == [(True, 2)]
+    with open(os.path.join(course.directory, course.get_quizzes()[0].path), encoding="utf-8") as fd:
+        assert "published: true" in fd.read()
