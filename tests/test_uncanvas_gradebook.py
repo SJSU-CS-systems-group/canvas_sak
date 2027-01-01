@@ -46,7 +46,8 @@ ROSTER_ROWS = [["Ann Ames", "Ann@school.test", "ann", "012345678", "Section A", 
 @pytest.fixture
 def fake(monkeypatch):
     fake = FakeGoogle()
-    monkeypatch.setattr(google, "connect", lambda services: google.Google(fake))
+    fake.credentials = SimpleNamespace(scopes=[scope for service, scopes in google.SCOPES.items() if service != "uploads" for scope in scopes])
+    monkeypatch.setattr(google, "saved_login", lambda: fake)
     monkeypatch.setattr(google.time, "sleep", lambda seconds: fake.slept.append(seconds))
     fake.slept = []
     host.use_host(Uncanvas())
@@ -859,6 +860,17 @@ class TestGrades:
         """they were _1, _2, and so on, which has nothing to do with the other ids of the course"""
         rubric = course.create_rubric({"title": "R"})["rubric"]
         rubric.data = [{"id": f"_{course.settings['next_id'] + n}", "description": str(n), "points": 1, "ratings": []} for n in range(3)]
+        course.save_rubric(rubric, {"title": "R", "criteria": {
+            str(n): {"description": str(n), "points": 1, "ratings": {}} for n in range(6)}})
+        assert len({criterion["id"] for criterion in rubric.data}) == 6
+
+    def test_criterion_that_was_written_by_hand(self, course):
+        """its id can be one that the course would use later"""
+        rubric = course.create_rubric({"title": "R"})["rubric"]
+        rubric.data = [{"id": f"c{course.settings['next_id'] + 3}", "description": "0", "points": 1, "ratings": []}]
+        course.save_rubric(rubric, {"title": "R", "criteria": {"0": {"description": "0", "points": 1, "ratings": {}}}})
+        course = course.reopen()
+        rubric = course.get_rubrics()[0]
         course.save_rubric(rubric, {"title": "R", "criteria": {
             str(n): {"description": str(n), "points": 1, "ratings": {}} for n in range(6)}})
         assert len({criterion["id"] for criterion in rubric.data}) == 6

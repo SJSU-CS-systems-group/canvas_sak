@@ -10,7 +10,7 @@ from urllib.parse import quote
 
 import click
 
-from canvas_sak.core import config_ini, info
+from canvas_sak.core import config_ini, info, warn
 
 TOKEN_FILE = click.get_app_dir("uncanvas_sak_google.json")
 
@@ -24,6 +24,7 @@ SCOPES = {
     "calendar sharing": [_SCOPE + "calendar.acls"],
     "groups": [_SCOPE + "cloud-identity.groups"],
     "gmail": [_SCOPE + "gmail.modify"],
+    "uploads": [_SCOPE + "drive.readonly"],  # Google doesn't say that a file was uploaded to a form of uncanvas-sak
 }
 
 AUTH = "https://accounts.google.com/o/oauth2/auth"
@@ -59,6 +60,10 @@ class GoogleError(click.ClickException):
 
     def format_message(self):
         return f"Google: {self.message}"
+
+
+def edit_url(form):
+    return f"https://docs.google.com/forms/d/{form}/edit"
 
 
 def config():
@@ -175,6 +180,7 @@ class Google:
         self.session = session
         self.patience = 0  # how many seconds are left to wait for APIs that were just turned on
         self._email = None
+        self.is_closed = False  # whether the school doesn't allow other accounts to answer a form
         self.is_changing = False  # whether a request can have changed something. it is for who sets it to False
 
     def request(self, method, url, body, params):
@@ -190,8 +196,11 @@ class Google:
         return response, response.status_code == 403 and any(
             reason in response.text for reason in ("SERVICE_DISABLED", "accessNotConfigured"))
 
-    def call(self, method, url, body=None, result=None, **params):
-        """Return the content of the response, or only its result, if that is given"""
+    def allows(self, service):
+        return bool(granted(self.session, [service]))
+
+    def send(self, method, url, body=None, **params):
+        """Return the response, if it worked"""
         response, disabled = self.request(method, url, body, params)
         while disabled and self.patience > 0:
             if self.patience == API_WAIT:
@@ -212,6 +221,11 @@ class Google:
                 message = response.text[:200]
             raise GoogleError(message or f"error {response.status_code}", status=response.status_code, disabled=disabled,
                               uncertain=method != "GET" and response.status_code >= 500)
+        return response
+
+    def call(self, method, url, body=None, result=None, **params):
+        """Return the content of the response, or only its result, if that is given"""
+        response = self.send(method, url, body, **params)
         try:
             content = response.json() if response.content else {}
         except ValueError:
@@ -238,28 +252,52 @@ class Google:
     def make_quiz(self, form_id):
         self.open_form(form_id, {"updateSettings": {"settings": {"quizSettings": {"isQuiz": True}}, "updateMask": "quizSettings.isQuiz"}})
 
-    def create_submission_form(self, title, description, questions):
-        """questions are [(title, whether there is space for more than a line)]. returns the id, and the link for students"""
-        form = self.call("POST", FORMS, {"info": {"title": title, "documentTitle": title}})
+    def create_submission_form(self, title, description, questions, template=None, properties=None):
+        """questions are [(title, whether there is space for more than a line)], which come after the ones of the template.
+        returns the id, and the link for students"""
+        if template:
+            id = self.call("POST", f"{DRIVE}/files/{template}/copy", {"name": title, "appProperties": properties}, result="id",
+                           ignoreDefaultVisibility="true")
+        else:
+            id = self.create_form(title)
         try:
-            self.open_form(form["formId"], {"updateFormInfo": {"info": {"description": description}, "updateMask": "description"}}, *(
+            form = self.call("GET", f"{FORMS}/{id}")
+            self.open_form(id, {"updateFormInfo": {"info": {"title": title, "description": description},
+                                                   "updateMask": "title,description"}}, *(
                 {"createItem": {"location": {"index": index}, "item": {"title": question, "questionItem": {"question": {
-                    "required": len(questions) == 1, "textQuestion": {"paragraph": is_long}}}}}}
-                for index, (question, is_long) in enumerate(questions)))
+                    "required": len(questions) == 1 and not template, "textQuestion": {"paragraph": is_long}}}}}}
+                for index, (question, is_long) in enumerate(questions, len(form.get("items", [])))))
         except BaseException:
-            self.delete_file(form["formId"])
+            self.discard_form(id)
             raise
-        return form["formId"], form["responderUri"]
+        return id, form["responderUri"]
+
+    def discard_form(self, id):
+        """Delete a form because of another problem, which must not get lost"""
+        try:
+            self.delete_file(id)
+        except GoogleError as e:
+            warn(f"there is a form that is not used, and could not be deleted: {edit_url(id)} {e.format_message()}")
 
     def read_questions(self, form_id):
-        """Return {id: title}"""
+        """Return {id: question with title and is_file}"""
         found = {}
         for item in self.call("GET", f"{FORMS}/{form_id}").get("items", []):
             if "questionItem" in item:
-                found[item["questionItem"]["question"]["questionId"]] = item.get("title", "")
+                question = item["questionItem"]["question"]
+                found[question["questionId"]] = SimpleNamespace(title=item.get("title", ""), is_file="fileUploadQuestion" in question)
             for question in item.get("questionGroupItem", {}).get("questions", []):  # the rows of a grid
-                found[question["questionId"]] = question.get("rowQuestion", {}).get("title", "")
+                found[question["questionId"]] = SimpleNamespace(title=question.get("rowQuestion", {}).get("title", ""), is_file=False)
         return found
+
+    def download(self, id, type):
+        """Return the content of a file. a document of Google itself has none, so it is made into a PDF"""
+        if type.startswith("application/vnd.google-apps."):
+            return self.send("GET", f"{DRIVE}/files/{id}/export", mimeType="application/pdf").content
+        return self.send("GET", f"{DRIVE}/files/{id}", alt="media").content
+
+    def check_uploads(self):
+        self.call("GET", f"{DRIVE}/files", pageSize=1, fields="files(id)")
 
     def read_responses(self, form_id):
         return self.list(f"{FORMS}/{form_id}/responses", "responses")
@@ -278,7 +316,21 @@ class Google:
         for permission in visible:
             self.unshare(form_id, permission["id"])
         if visible or not any(p["type"] == "anyone" for p in permissions):
-            self.call("POST", f"{DRIVE}/files/{form_id}/permissions", {"type": "anyone", "role": "reader", "view": "published"})
+            self.let_answer(form_id)
+
+    def let_answer(self, form_id):
+        """Let everybody answer a form, or if the school doesn't allow that, everybody in it"""
+        url, permission = f"{DRIVE}/files/{form_id}/permissions", {"role": "reader", "view": "published"}
+        if not self.is_closed:
+            try:
+                self.call("POST", url, {**permission, "type": "anyone"})
+                return
+            except GoogleError as e:
+                if e.status not in (400, 403):
+                    raise
+                self.is_closed = True
+                warn(f"only accounts of {self.email.partition('@')[2]} can answer forms, because your school doesn't allow others")
+        self.call("POST", url, {**permission, "type": "domain", "domain": self.email.partition("@")[2]})
 
     def create_sheet(self, title):
         return self.call("POST", SHEETS, {"properties": {"title": title}}, result="spreadsheetId")

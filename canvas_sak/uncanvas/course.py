@@ -119,20 +119,24 @@ LISTS = ("submission_types", "allowed_extensions", "overrides", "prerequisite_mo
 
 
 LINK, TEXT = "Link to your work", "Your answer"
-# what the form to hand in something asks for, and whether there is space for more than a line. a program can't make a
-# question for a file
+# what the form to hand in something asks for, and whether there is space for more than a line. for files it asks for a link,
+# if it is not a copy of the template that has a question for them
 QUESTIONS = {"online_upload": (LINK, False), "online_url": (LINK, False), "online_text_entry": (TEXT, True)}
 
 
-def questions(assignment):
-    return sorted({QUESTIONS[type] for type in assignment.submission_types if type in QUESTIONS})
+def online_types(assignment):
+    """Return what is handed in with a form"""
+    return [type for type in assignment.submission_types if type in QUESTIONS]
 
 
 def find_ids(value):
     """Yield every id in what was read from yaml"""
     if isinstance(value, dict):
-        if type(value.get("id")) is int:
-            yield value["id"]
+        id = value.get("id")
+        if type(id) is int:
+            yield id
+        elif isinstance(id, str) and re.fullmatch(r"c[0-9]+", id):  # of a criterion
+            yield int(id[1:])
         value = value.values()
     if not isinstance(value, (str, bytes)) and hasattr(value, "__iter__"):
         for part in value:

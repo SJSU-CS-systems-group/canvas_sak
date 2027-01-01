@@ -110,13 +110,25 @@ google drive.
 - students sign in with google, and it has to be the email that they have in the `Roster`
 - they can hand in more than once. the last one before the `until` date counts, or before the `due` date if there is
   no `until`. a section can have its own dates. it is the time when google got it
-- **a form can't take files yet.** for `online_upload` it asks for a link to the work
+- for `online_upload` the form takes files, if you set that up as below. otherwise it asks for a link to the work
+
+to let students hand in files:
+
+1. run `uncanvas-sak help-me-setup`, and include `uploads`. this lets `uncanvas-sak` read every file in your google drive,
+   because google has no permission that is only for what students uploaded
+2. run `sync`. it makes a template, and shows a link to it
+3. open the link, and add a question of the type `File upload`. choose how many files students can hand in, and how large
+   they can be. a program can't add that question, but you only do this once, for all of your courses
+4. run `sync` again. each assignment gets a copy of the template
+
+the files use the space of your google drive. an assignment that already has a form keeps it. to replace a form that nobody
+has used, delete the assignment under `forms` in `course.yml`, and run `sync`.
 
 the commands for it:
 
-- `download-submissions` writes the answers to text files, and the comments. it lists who handed in too late, and who
+- `download-submissions` writes the answers to text files, the files that they uploaded, and the comments. it lists who handed in too late, and who
   used an email that is not in the `Roster`, because that doesn't count
-- `code-similarity` compares what the students typed in the form. it doesn't follow links
+- `code-similarity` compares the files, and what the students typed in the form. it doesn't follow links
 - `grade-submission` puts the grade and the comment in the gradebook, and the student sees them in their own sheet. use
   `--sisid` to say who it is, so the student needs a `Student ID` in the `Roster`. `--attachment` doesn't work: put a
   link in the message
@@ -180,7 +192,7 @@ anymore, which uses about 30 minutes a month of what your organization has for g
 
 - students are not notified of announcements yet
 - there are no peer reviews, and no external tools
-- students can't hand in files yet, only links and text, and a comment can't have a file attached
+- a comment can't have a file attached
 - an assignment with letter grades or a GPA scale is not part of the totals
 - only the account that made the gradebook can use the commands for grades, also if you share the sheet
   with somebody

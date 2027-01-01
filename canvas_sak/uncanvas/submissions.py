@@ -1,55 +1,89 @@
 """What students hand in: each assignment that is handed in online has a Google form, and their answers are in it"""
 
+import collections
+import functools
+import re
 from types import SimpleNamespace
 
-from canvas_sak.core import info, warn
+from canvas_sak.core import despace, info, safe_filename, unique_name, warn
 from canvas_sak.uncanvas import google
-from canvas_sak.uncanvas.course import LINK, QUESTIONS, CourseError, parse_utc, questions
+from canvas_sak.uncanvas.course import LINK, QUESTIONS, CourseError, online_types, parse_utc
 from canvas_sak.uncanvas.student_sheets import latest, overrides_for
 
 DESCRIPTION = ("sign in with the email address that your instructor has for you, or nobody can see that it is from you. you can "
                "hand in more than once: the last one before the deadline counts.")
-texts = {}  # url of an answer: its content
+# a program can't make a question for files, but it can copy a form that has one. that form is the same for all courses
+TEMPLATE, COPY = {"uncanvas_form": "template"}, {"uncanvas_form": "copy"}
+contents = {}  # url of something that was handed in: a function that returns what is in it
 
 
-def edit_url(form):
-    return f"https://docs.google.com/forms/d/{form}/edit"
+def check_types(assignment, form, connected):
+    """Warn if the submission types were changed after the form was made, and it doesn't have the questions for them"""
+    new = set(online_types(assignment)).difference(form["types"])
+    asked = connected().read_questions(form["id"]).values() if new else []  # maybe somebody already added them
+    missing = {QUESTIONS[type][0] for type in new if not any(
+        question.title == QUESTIONS[type][0] or question.is_file and type == "online_upload" for question in asked)}
+    if missing:
+        warn(f"the form to hand in {assignment.name} doesn't ask for: {', '.join(sorted(missing))}. add a question with that title "
+             f"in {google.edit_url(form['id'])}, and check there which ones are required")
 
 
-def connect():
-    return google.connect(["files"])
+def find_template(client, dryrun):
+    """Return the id of the form that is copied for files, or None if somebody has to add the question to it first"""
+    templates = [file["id"] for file in client.find_files(TEMPLATE)]
+    for id in templates:
+        if any(question.is_file for question in client.read_questions(id).values()):
+            return id
+    if dryrun and not templates:
+        info("would make a template for the forms that take files")
+        return None
+    if templates:
+        id = templates[0]
+    else:
+        id = client.create_form("uncanvas-sak template for files")
+        try:
+            client.set_properties(id, TEMPLATE)
+        except BaseException:
+            client.discard_form(id)
+            raise
+    warn("assignments where students hand in files have no form yet, because a program can't make a question for files. open "
+         f"{google.edit_url(id)}, add a question of the type File upload, and choose how many files it takes. then run this again. you "
+         "only have to do that once, for all of your courses")
+    return None
 
 
 def sync_forms(course, dryrun, remember):
     """Make the forms that are missing. remember saves a setting of the course, or else calls a function"""
     forms = course.settings.get("forms") or {}
-    client = None
-    for a in course.get_assignments():
-        if a.published and a.id in forms:
-            new = {title for title, _ in questions(a)}.difference(forms[a.id]["asks"])
-            if new:  # its submission type was changed, so maybe somebody already added the question
-                client = client or connect()
-                new = sorted(new.difference(client.read_questions(forms[a.id]["id"]).values()))
-            if new:
-                warn(f"the form to hand in {a.name} doesn't ask for: {', '.join(new)}. add a question with that title in "
-                     f"{edit_url(forms[a.id]['id'])}")
-    missing = [a for a in course.get_assignments() if a.published and questions(a) and a.id not in forms]
-    for assignment in missing:
-        info(f"{'would make' if dryrun else 'making'} a form to hand in {assignment.name}")
+    connected = functools.lru_cache(None)(lambda: google.connect(["files"]))
+    wanted = [a for a in course.get_assignments() if a.published and online_types(a)]
+    for a in wanted:
+        if a.id in forms:
+            check_types(a, forms[a.id], connected)
+    missing = [a for a in wanted if a.id not in forms]
+    template = None
+    # without that login nobody could download the files, so these forms ask for a link
+    if any("online_upload" in a.submission_types for a in missing) and connected().allows("uploads"):
+        template = find_template(connected(), dryrun)
+        if not template:
+            missing = [a for a in missing if "online_upload" not in a.submission_types]
+    for a in missing:
+        info(f"{'would make' if dryrun else 'making'} a form to hand in {a.name}")
     if dryrun or not missing:
         return
-    client, made = client or connect(), {}
+    client, made = connected(), {}
 
     def delete():
         for form in made.values():
-            try:
-                client.delete_file(form["id"])
-            except google.GoogleError as e:
-                warn(f"there is a form that is not used, and could not be deleted: {edit_url(form['id'])} {e.format_message()}")
+            client.discard_form(form["id"])
     try:
         for a in missing:
-            id, url = client.create_submission_form(f"{course.name}: {a.name}", DESCRIPTION, questions(a))
-            made[a.id] = {"id": id, "url": url, "asks": [title for title, _ in questions(a)]}
+            types = online_types(a)
+            takes_files = template and "online_upload" in types
+            questions = sorted({QUESTIONS[type] for type in types if not (takes_files and type == "online_upload")})
+            id, url = client.create_submission_form(f"{course.name}: {a.name}", DESCRIPTION, questions,
+                                                    template if takes_files else None, COPY)
+            made[a.id] = {"id": id, "url": url, "types": types}
     except BaseException:
         delete()
         raise
@@ -57,13 +91,13 @@ def sync_forms(course, dryrun, remember):
 
 
 def deadline(assignment, person):
-    """Return when a student could hand in something for the last time, or None: the latest one of their sections that have
-    their own dates, or else the general one"""
+    """Return when a student could hand in something for the last time, or None for never: the latest one of their sections
+    that have their own dates, or else the general one"""
     ends = []
     for dates in [o for o in overrides_for(assignment, person) if "due_at" in o or "lock_at" in o] or [{}]:
         due, until = (dates.get(name, getattr(assignment, name)) for name in ("due_at", "lock_at"))
-        # the until of the others must not cut off a section that only has a later due date
-        ends.append(max(due, until) if due and until and "due_at" in dates and "lock_at" not in dates else until or due)
+        # the until of the others must not cut off a section that only has a later due date, or none
+        ends.append(latest([due, until]) if until and "due_at" in dates and "lock_at" not in dates else until or due)
     return latest(ends)
 
 
@@ -80,8 +114,11 @@ def handed_in(assignment):
         raise CourseError(f"there is no form to hand in {assignment.name}. uncanvas-sak sync makes one if it is published, and its "
                           f"submission type is one of {', '.join(QUESTIONS)}")
     try:
-        client = connect()
-        titles, responses = client.read_questions(form["id"]), client.read_responses(form["id"])
+        client = google.connect(["files"])
+        questions = client.read_questions(form["id"])
+        if any(question.is_file for question in questions.values()):
+            client = google.connect(["files", "uploads"])
+        responses = client.read_responses(form["id"])
     except google.GoogleError as e:
         if e.status == 404:
             raise CourseError(f"the form to hand in {assignment.name} is gone. if it is in the trash of your Google Drive, restore it")
@@ -96,41 +133,60 @@ def handed_in(assignment):
         end = deadline(assignment, students[email])
         if end and parse_time(response["lastSubmittedTime"]) > (parse_utc(end), 0):
             late.add(email)
-        elif response.get("answers"):  # one that is empty must not replace another
-            last[email] = response
+        else:  # one that is empty must not replace another
+            last[email] = attachments(client, form, questions, response) or last.get(email, [])
     if late:
         warn(f"{assignment.name} was handed in after the deadline, which doesn't count: {', '.join(sorted(late))}")
     if unknown:
         warn(f"{assignment.name} was handed in by who is not in the Roster as students: {', '.join(sorted(unknown))}")
-    return {email: attachments(form, titles, response) for email, response in last.items()}
+    return last
 
 
-def attachments(form, titles, response):
-    """titles are the questions of the form: {id: title}"""
-    found = []
+def attachments(client, form, questions, response):
+    found, used = [], set()
+
+    def add(name, url, read, is_typed=False):
+        contents[url] = read
+        found.append(SimpleNamespace(filename=name, url=url, is_typed=is_typed))
     answers = response.get("answers", {})
-    for id, title in titles.items():
+    for id in [*questions, *(id for id in answers if id not in questions)]:  # the others were deleted
         for answer in answers.get(id, {}).get("textAnswers", {}).get("answers", []):
-            is_typed = title != LINK
-            before = sum(a.is_typed == is_typed for a in found)  # somebody can add questions, also some with several answers
-            name = f"{'answer' if is_typed else 'link'}{before + 1 if before else ''}.txt"
-            url = f"{form['url']}#{response['responseId']}/{name}"
-            texts[url] = answer["value"].encode()
-            found.append(SimpleNamespace(filename=name, url=url, is_typed=is_typed))
+            text = answer.get("value", "")
+            if text.strip():
+                is_link = id in questions and questions[id].title == LINK
+                name = unique_name("link.txt" if is_link else "answer.txt", used)
+                add(name, f"{form['url']}#{response['responseId']}/{name}", text.encode, not is_link)
         for answer in answers.get(id, {}).get("fileUploadAnswers", {}).get("answers", []):
-            warn(f"uncanvas-sak can't download files yet: {answer.get('fileName')} of {response.get('respondentEmail')}")
+            name = unique_name(original_name(answer), used)
+            add(name, f"https://drive.google.com/file/d/{answer['fileId']}/view", functools.partial(download, client, name, answer))
     return found
+
+
+def original_name(answer):
+    """Google puts the name of the student at the end: main - Ann Ames.c"""
+    name = re.sub(r"^(.+) - .*?(\.[^.\s]+)?$", lambda m: m[1] + (m[2] or ""), answer["fileName"])
+    return safe_filename(name) + (".pdf" if answer["mimeType"].startswith("application/vnd.google-apps.") else "")
+
+
+def download(client, name, answer):
+    try:
+        return client.download(answer["fileId"], answer["mimeType"])
+    except google.GoogleError as e:
+        if e.status not in (403, 404):
+            raise
+        warn(f"could not download {name}: {e.message}")  # the other files are still good
+        return None
 
 
 def fetch_submissions(assignment):
     """Return what download-submissions needs"""
     names = {id: person.name for id, person in assignment.course.gradebook.students().items()}
-    several = {name for name in names.values() if list(names.values()).count(name) > 1}
-    return [{"name": f"{names[s.user_id]} {s.user_id}" if names[s.user_id] in several else names[s.user_id],
+    directories = collections.Counter(despace(name).lower() for name in names.values())
+    return [{"name": f"{names[s.user_id]} {s.user_id}" if directories[despace(names[s.user_id]).lower()] > 1 else names[s.user_id],
              "attachments": [{"url": a.url, "displayName": a.filename} for a in s.attachments],
              "comments": [{"comment": comment["comment"], "attachments": []} for comment in s.submission_comments]}
             for s in assignment.get_submissions()]
 
 
 def fetch_attachment(url):
-    return texts[url]
+    return contents[url]()

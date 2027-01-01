@@ -350,6 +350,8 @@ class Gradebook:
             id = email.lower()
             person = people.setdefault(id, Person(id=id, name=name or email, email=email, login_id=login or email,
                                                   sis_user_id=None, enrollments=[]))
+            if sis and person.sis_user_id not in (None, sis):
+                raise CourseError(f"{email} is in the Roster in the gradebook twice, and with another Student ID in row {row + 1}")
             person.sis_user_id = person.sis_user_id or sis or None  # it can be in any of their rows
             other, other_row = numbers.setdefault(sis, (id, row)) if sis else (id, row)
             if other != id:  # one would get the grades of the other

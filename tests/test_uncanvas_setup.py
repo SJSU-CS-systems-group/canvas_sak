@@ -66,7 +66,7 @@ def logins(config):
         yield logins
 
 
-OPTIONAL = ["calendar sharing", "groups", "gmail"]
+OPTIONAL = ["calendar sharing", "groups", "gmail", "uploads"]
 
 
 def run(command="help-me-setup", *args, include=OPTIONAL, create=True):
@@ -80,11 +80,17 @@ def test_everything_works(logins):
     assert result.exit_code == 0, result.output
     assert "as prof@school.edu" in result.output
     assert logins.attempts == [ALL]
-    for what in "form", "sheet", "calendar", "public calendar", "group", "gmail":
+    for what in "form", "sheet", "calendar", "public calendar", "group", "gmail", "uploads":
         assert f"{what}: works" in result.output
     # nothing is left behind
     fake = logins.google
     assert not fake.files and not fake.calendars and fake.groups == fake.existing_groups
+
+
+def test_school_that_allows_only_its_own_accounts(logins):
+    logins.google.is_closed = True
+    result = run()
+    assert result.exit_code == 0 and "form: works" in result.output and "only accounts of school.edu can answer" in result.output
 
 
 def test_nothing_is_created_without_asking(logins):

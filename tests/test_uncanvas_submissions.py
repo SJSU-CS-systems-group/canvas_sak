@@ -1,6 +1,8 @@
 """What students hand in with uncanvas-sak, with forms of the fake Google"""
 # ruff: noqa: F811, the fixtures have the names of the parameters
 
+import re
+
 import pytest
 from click.testing import CliRunner
 
@@ -8,12 +10,18 @@ from canvas_sak import uncanvas_sak
 from canvas_sak.commands.code_similarity import code_similarity
 from canvas_sak.commands.download_submissions import download_submissions
 from canvas_sak.commands.grade_submission import grade_submission
-from canvas_sak.uncanvas import repo
+from canvas_sak.uncanvas import google, repo
 from canvas_sak.uncanvas.course import CourseError, now
 from canvas_sak.uncanvas.gradebook import COMMENTS, ROSTER
 from canvas_sak.uncanvas.site import build_site
 from canvas_sak.uncanvas.sync import sync
 from tests.test_uncanvas_gradebook import command, course, fake, fill, run, scores  # noqa: F401, two are fixtures
+
+
+@pytest.fixture
+def moss(tmp_path, monkeypatch):
+    (tmp_path / "config.ini").write_text("[MOSS]\nuserid = 1\n")
+    monkeypatch.setitem(code_similarity.callback.__globals__, "config_ini", str(tmp_path / "config.ini"))
 
 
 class TestSync:
@@ -73,6 +81,25 @@ class TestSync:
         assert result.exit_code == 1 and "no network" in result.output and set(fake.files) - before == {made[0]["id"]}
         assert f"https://docs.google.com/forms/d/{made[0]['id']}/edit" in result.output and made[1]["id"] not in result.output
 
+    def test_school_that_allows_only_its_own_accounts(self, fake, course):
+        for name in "Essay 1", "Essay 2":
+            course.create_assignment({"name": name, "submission_types": ["online_url"], "published": True})
+        fake.is_closed = True
+        result = run(sync, course, "--no-dryrun")
+        assert result.exit_code == 0 and result.output.count("only accounts of school.edu can answer") == 1
+        for form in list(course.settings["forms"].values())[2:]:
+            assert [(p["type"], p.get("domain"), p.get("view")) for p in fake.files[form["id"]]["permissions"][1:]] == [
+                ("domain", "school.edu", "published")]
+
+    def test_form_that_is_left(self, fake, course):
+        """Google doesn't let the form be finished, or deleted"""
+        course.create_assignment({"name": "Essay", "submission_types": ["online_url"], "published": True})
+        before, fake.denied = set(fake.files), {"POST .*forms.*:batchUpdate": (500, "the first problem"), "DELETE": (500, "the second one")}
+        result = run(sync, course, "--no-dryrun")
+        form, = set(fake.files) - before
+        assert result.exit_code == 1 and "the first problem" in result.output
+        assert f"https://docs.google.com/forms/d/{form}/edit" in result.output
+
     def test_another_submission_type(self, fake, course):
         lab = course.get_assignments()[0]
         form = course.settings["forms"][lab.id]["id"]
@@ -121,6 +148,7 @@ class TestDownload:
         ({"due_at": "2026-02-05T08:00:00Z", "overrides": [{"due_at": "2026-02-03T08:00:00Z"}]}, 4, 2),
         ({"due_at": "2026-02-05T08:00:00Z", "overrides": [{"due_at": None}]}, 4, 9),
         ({"due_at": "2026-02-05T08:00:00Z", "lock_at": "2026-02-03T13:00:00Z"}, 3, 3),
+        ({"due_at": "2026-02-03T08:00:00Z", "lock_at": "2026-02-04T08:00:00Z", "overrides": [{"due_at": None}]}, 3, 9),
         # the section has more time, but nobody gave it another until
         ({"due_at": "2026-02-03T08:00:00Z", "lock_at": "2026-02-04T08:00:00Z", "overrides": [{"due_at": "2026-02-06T13:00:00Z"}]}, 3, 6)])
     def test_the_last_one_before_the_deadline(self, fake, course, tmp_path, monkeypatch, dates, ann, bob):
@@ -147,6 +175,15 @@ class TestDownload:
         """it must not replace the one before"""
         self.answer(fake, course, "ann", "2026-02-01T08:00:00Z", "the work")
         self.answer(fake, course, "ann", "2026-02-02T08:00:00Z", None)
+        self.answer(fake, course, "ann", "2026-02-03T08:00:00Z", " ")
+        form = fake.files[course.settings["forms"][course.get_assignments()[0].id]["id"]]
+        form["responses"][-1]["answers"]["other"] = {"textAnswers": {"answers": [{}]}}  # Google leaves out the value if it is empty
+        assert self.download(course, tmp_path, monkeypatch) == {"Ann_Ames": "the work"}
+
+    def test_question_that_was_deleted(self, fake, course, tmp_path, monkeypatch):
+        """the answers to it are still there"""
+        self.answer(fake, course, "ann", "2026-02-01T08:00:00Z", "the work")
+        del fake.files[course.settings["forms"][course.get_assignments()[0].id]["id"]]["items"][0]
         assert self.download(course, tmp_path, monkeypatch) == {"Ann_Ames": "the work"}
 
     def test_several_answers_to_a_question(self, fake, course, tmp_path, monkeypatch):
@@ -190,11 +227,13 @@ class TestDownload:
         fake.answer(course.settings["forms"][essay.id]["id"], "ann@school.test", "2026-02-01T08:00:00Z", None, "two\nlines \u00e9")
         assert self.download(course, tmp_path, monkeypatch, "Essay") == {"Ann_Ames": "two\nlines \u00e9"}
 
-    def test_students_with_the_same_name(self, fake, course, tmp_path, monkeypatch):
-        course.tab(ROSTER).cells[2, 0] = "Ann Ames"
+    @pytest.mark.parametrize("name", ["Ann Ames", "Ann_Ames", "ann ames"])  # these would use the same directory
+    def test_students_with_the_same_name(self, fake, course, tmp_path, monkeypatch, name):
+        course.tab(ROSTER).cells[2, 0] = name
         for name in "ann", "bob":
             self.answer(fake, course, name, "2026-02-01T08:00:00Z", name)
-        assert sorted(self.download(course, tmp_path, monkeypatch).values()) == ["ann", "bob"]
+        found = self.download(course, tmp_path, monkeypatch)
+        assert sorted(found.values()) == ["ann", "bob"] and len({name.lower() for name in found}) == 2  # as some filesystems do
 
     @pytest.mark.parametrize("problem, message", [("none", "uncanvas-sak sync"), ("deleted", "trash")])
     def test_no_form(self, fake, course, tmp_path, monkeypatch, problem, message):
@@ -206,11 +245,6 @@ class TestDownload:
             del fake.files[form["id"]]
         result = run(download_submissions, course, "Lab 1", "--no-dryrun")
         assert result.exit_code == 1 and message in result.output
-
-    @pytest.fixture
-    def moss(self, tmp_path, monkeypatch):
-        (tmp_path / "config.ini").write_text("[MOSS]\nuserid = 1\n")
-        monkeypatch.setitem(code_similarity.callback.__globals__, "config_ini", str(tmp_path / "config.ini"))
 
     def test_code_similarity_keeps_all(self, fake, course, moss):
         """also those of students with the same name, and of each question"""
@@ -234,6 +268,89 @@ class TestDownload:
         assert "Ann_Ames/answer.c" in result.output and "link" not in result.output
 
 
+class TestFiles:
+    """with a login that can read what the students upload. that is optional"""
+
+    @pytest.fixture(autouse=True)
+    def login(self, fake, course):
+        fake.credentials.scopes += google.SCOPES["uploads"]
+
+    @pytest.fixture
+    def essay(self, fake, course):
+        """has a form that takes files"""
+        essay = course.create_assignment({"name": "Essay", "submission_types": ["online_upload"], "published": True})
+        run(sync, course, "--no-dryrun")
+        template, = self.templates(fake)
+        fake.add_file_question(template)
+        assert run(sync, course, "--no-dryrun").exit_code == 0
+        return essay
+
+    @staticmethod
+    def templates(fake):
+        return [id for id, file in fake.files.items() if "template" in file["name"]]
+
+    def test_template(self, fake, course):
+        """somebody has to add the question for files by hand, but only once"""
+        essay, lab, url = (course.create_assignment({"name": name, "submission_types": types, "published": True}) for name, types in (
+            ("Essay", ["online_upload"]), ("Lab 2", ["online_upload", "online_text_entry"]), ("Repo", ["online_url"])))
+        before = set(fake.files)
+        assert "would make a template" in run(sync, course).output and set(fake.files) == before
+        for _ in range(2):
+            result = run(sync, course, "--no-dryrun")
+            template, = self.templates(fake)
+            assert result.exit_code == 0 and f"https://docs.google.com/forms/d/{template}/edit" in result.output
+            forms = course.settings["forms"]
+            assert essay.id not in forms and lab.id not in forms and url.id in forms  # the others don't wait for it
+        fake.add_file_question(template)
+        assert "would make a form to hand in Essay" in run(sync, course).output and essay.id not in course.settings["forms"]
+        run(sync, course, "--no-dryrun")
+        form, other = (fake.files[course.settings["forms"][a.id]["id"]] for a in (essay, lab))
+        assert form["title"] == form["name"] == "Course 7: Essay" and form["published"] and "email" in form["description"]
+        assert form["settings"] == {"emailCollectionType": "VERIFIED"}
+        assert ("anyone", "published") in [(p["type"], p.get("view")) for p in form["permissions"]]
+        assert [item["title"] for item in form["items"]] == ["Your files"]
+        assert [item["title"] for item in other["items"]] == ["Your files", "Your answer"]
+        assert not fake.files[template]["published"] and len(fake.files[template]["items"]) == 1
+        count = len(fake.files)
+        result = run(sync, course, "--no-dryrun")
+        assert len(fake.files) == count and "form" not in result.output
+
+    def test_interrupted_while_making_the_template(self, fake, course):
+        course.create_assignment({"name": "Essay", "submission_types": ["online_upload"], "published": True})
+        before, fake.denied = set(fake.files), {"PATCH": (500, "not now")}
+        assert run(sync, course, "--no-dryrun").exit_code == 1 and set(fake.files) == before
+
+    def test_files(self, fake, course, essay, tmp_path, monkeypatch):
+        form = course.settings["forms"][essay.id]["id"]
+        files = [fake.upload("main - Ann Ames.c", b"\xffint a;"), fake.upload("main - part 2 - Ann Ames.c", b"int b;"),
+                 fake.upload("Essay v1.2 - Ann Ames", b"%PDF", "application/vnd.google-apps.document")]
+        fake.answer(form, "ann@school.test", "2026-02-01T08:00:00Z", files)
+        fake.answer(form, "bob@school.test", "2026-02-01T08:00:00Z", [fake.upload("virus - Bob Bell.exe", None), fake.upload("ok - Bob Bell.txt", b"ok")])
+        monkeypatch.chdir(tmp_path)
+        result = run(download_submissions, course, "Essay", "--no-dryrun")
+        assert result.exit_code == 0 and "could not download virus.exe: This file has been identified as malware" in result.output
+        assert {str(path.relative_to(tmp_path / "Essay")): path.read_bytes() for path in (tmp_path / "Essay").rglob("*.*")} == {
+            "Ann_Ames/submission1.c": b"\xffint a;", "Ann_Ames/submission2.c": b"int b;", "Ann_Ames/submission3.pdf": b"%PDF",
+            "Bob_Bell/submission2.txt": b"ok"}
+
+    def test_similarity_of_files(self, fake, course, essay, moss):
+        files = [fake.upload(f"{name} - Ann Ames.c", b"int a;") for name in ("main", "main", "../../util", "a b")]
+        fake.answer(course.settings["forms"][essay.id]["id"], "ann@school.test", "2026-02-01T08:00:00Z", files)
+        result = run(code_similarity, course, "Essay", "c")
+        assert "would upload 4 files to MOSS" in result.output, result.output
+        assert {name for name in re.findall(r"/Ann_Ames/([^']*)'", result.output)} == {"main.c", "main-2.c", "util.c", "a_b.c"}
+
+    def test_login_without_it(self, fake, course, essay, tmp_path, monkeypatch):
+        fake.credentials.scopes = fake.credentials.scopes[:-1]
+        monkeypatch.chdir(tmp_path)
+        result = run(download_submissions, course, "Essay")
+        assert result.exit_code == 1 and "not for uploads" in result.output and "help-me-setup" in result.output
+
+    def test_type_that_was_added(self, fake, course, essay):
+        essay.edit({"submission_types": ["online_upload", "online_url"]})
+        assert "Essay doesn't ask for: Link to your work." in run(sync, course).output
+
+
 class TestGrade:
     ANN = "--sisid", "012345678"
 
@@ -242,6 +359,12 @@ class TestGrade:
         course.tab(ROSTER).cells[2, 3] = self.ANN[1]
         result = run(grade_submission, course, "Lab 1", *self.ANN, "--grade", "9", "--message", "good", "--no-dryrun")
         assert result.exit_code == 1 and "rows 2 and 3 of the Roster" in result.output
+
+    def test_student_with_two_numbers(self, course):
+        """somebody copied a row, and didn't change the email"""
+        fill(course, ROSTER, [["Di Dell", "ann@school.test", None, "012345677", "Section B"]], 5)
+        result = run(grade_submission, course, "Lab 1", "--sisid", "012345677", "--grade", "9", "--message", "good")
+        assert result.exit_code == 1 and "ann@school.test is in the Roster" in result.output and "Student ID" in result.output
 
     def test_number_in_the_second_section(self, course):
         course.tab(ROSTER).cells[1, 3] = None

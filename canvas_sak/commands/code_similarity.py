@@ -29,6 +29,7 @@ def code_similarity(course_name, language, assignment_name, dryrun, pause, multi
     moss_userid = parser['MOSS']['userid']
 
     moss = mosspy.Moss(moss_userid, language)
+    used = set()
     with tempfile.TemporaryDirectory("canvas_sak.attach") as tempdir:
         for course in courses:
             assignment = get_assignment(course, assignment_name)
@@ -39,11 +40,7 @@ def code_similarity(course_name, language, assignment_name, dryrun, pause, multi
                     if sub.user_id not in usermap:
                         continue
                     # two can have the same name, and with --multiple a student can be in both courses
-                    udir = name = f"{tempdir}/{despace(usermap[sub.user_id])}"
-                    count = 1
-                    while os.path.exists(udir):
-                        count += 1
-                        udir = f"{name}-{count}"
+                    udir = f"{tempdir}/{unique_name(despace(usermap[sub.user_id]), used)}"
                     os.makedirs(udir)
                     bar.update(1, usermap[sub.user_id])
                     for attachment in sub.attachments:

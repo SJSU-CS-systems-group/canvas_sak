@@ -22,7 +22,7 @@ class Test(NamedTuple):
 
     @property
     def makes_something(self):
-        return self.service != "gmail"
+        return self.service not in ("gmail", "uploads")
 
 
 def try_form(client, name, cleanup):
@@ -74,6 +74,8 @@ TESTS = [
     Test("group", "groups", try_group, "you have to make the group by hand at https://groups.google.com"),
     Test("gmail", "gmail", lambda client, name, cleanup: client.check_gmail(),
          "discussions, message-students, and archive-inbox can't work"),
+    Test("uploads", "uploads", lambda client, name, cleanup: client.check_uploads(),
+         "students can only hand in links and text, and no files"),
 ]
 
 REQUIRED = ["files", "calendar"]
@@ -85,6 +87,7 @@ OPTIONAL = {
     "groups": ("see, change, create, and delete every group that you can access, and its members",
                "make the group for the discussions"),
     "gmail": ("read, write, and send all of your mail", "read the discussions, send messages to students, and archive your inbox"),
+    "uploads": ("see and download every file in your Google Drive", "download the files that students hand in"),
 }
 
 
