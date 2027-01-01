@@ -1,6 +1,5 @@
 from canvas_sak.core import *
 from canvas_sak.core import filter_ignored_paths
-import collections
 import glob
 
 @canvas_sak.command()
@@ -30,7 +29,6 @@ def code_similarity(course_name, language, assignment_name, dryrun, pause, multi
     moss_userid = parser['MOSS']['userid']
 
     moss = mosspy.Moss(moss_userid, language)
-    used = collections.Counter()
     with tempfile.TemporaryDirectory("canvas_sak.attach") as tempdir:
         for course in courses:
             assignment = get_assignment(course, assignment_name)
@@ -41,10 +39,12 @@ def code_similarity(course_name, language, assignment_name, dryrun, pause, multi
                     if sub.user_id not in usermap:
                         continue
                     # two can have the same name, and with --multiple a student can be in both courses
-                    name = despace(usermap[sub.user_id])
-                    used[name] += 1
-                    udir = f"{tempdir}/{name}{f'-{used[name]}' if used[name] > 1 else ''}"
-                    os.makedirs(udir, exist_ok=True)
+                    udir = name = f"{tempdir}/{despace(usermap[sub.user_id])}"
+                    count = 1
+                    while os.path.exists(udir):
+                        count += 1
+                        udir = f"{name}-{count}"
+                    os.makedirs(udir)
                     bar.update(1, usermap[sub.user_id])
                     for attachment in sub.attachments:
                         aname = f"{udir}/{despace(attachment.filename)}"

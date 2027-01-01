@@ -197,7 +197,8 @@ class FakeGoogle:
         """as a student does it. None is a question without an answer, and a list is what was chosen from several"""
         form = self.files[id]
         assert form["published"] and ("anyone", "published") in [(p["type"], p.get("view")) for p in form["permissions"]]
-        ids = [item["questionItem"]["question"]["questionId"] for item in self.files[id]["items"]]
+        ids = [question["questionId"] for item in self.files[id]["items"] for question in (
+            [item["questionItem"]["question"]] if "questionItem" in item else item.get("questionGroupItem", {}).get("questions", []))]
         answers = {question: {"questionId": question, "textAnswers": {
             "answers": [{"value": value} for value in (text if isinstance(text, list) else [text])]}}
             for question, text in zip(ids, texts) if text is not None}

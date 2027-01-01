@@ -253,8 +253,13 @@ class Google:
 
     def read_questions(self, form_id):
         """Return {id: title}"""
-        return {item["questionItem"]["question"]["questionId"]: item.get("title", "")
-                for item in self.call("GET", f"{FORMS}/{form_id}").get("items", []) if "questionItem" in item}
+        found = {}
+        for item in self.call("GET", f"{FORMS}/{form_id}").get("items", []):
+            if "questionItem" in item:
+                found[item["questionItem"]["question"]["questionId"]] = item.get("title", "")
+            for question in item.get("questionGroupItem", {}).get("questions", []):  # the rows of a grid
+                found[question["questionId"]] = question.get("rowQuestion", {}).get("title", "")
+        return found
 
     def read_responses(self, form_id):
         return self.list(f"{FORMS}/{form_id}/responses", "responses")

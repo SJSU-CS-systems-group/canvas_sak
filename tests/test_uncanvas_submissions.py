@@ -155,6 +155,16 @@ class TestDownload:
         assert self.download(course, tmp_path, monkeypatch) == {"Ann_Ames": "first"}
         assert [path.read_text() for path in tmp_path.glob("*/*/submission2.txt")] == ["second"]
 
+    def test_grid(self, fake, course, tmp_path, monkeypatch):
+        """somebody can add one by hand. each row is a question"""
+        form = course.settings["forms"][course.get_assignments()[0].id]["id"]
+        fake.files[form]["items"] += [{"title": "a picture", "imageItem": {}}, {"title": "How sure are you?", "questionGroupItem": {
+            "questions": [{"questionId": "r1", "rowQuestion": {"title": "part 1"}}, {"questionId": "r2", "rowQuestion": {"title": "part 2"}}],
+            "grid": {}}}]
+        self.answer(fake, course, "ann", "2026-02-01T08:00:00Z", "the work", "very", "not at all")
+        assert self.download(course, tmp_path, monkeypatch) == {"Ann_Ames": "the work"}
+        assert [path.read_text() for n in (2, 3) for path in tmp_path.glob(f"*/*/submission{n}.txt")] == ["very", "not at all"]
+
     def test_parts_of_a_second(self, fake, course, tmp_path, monkeypatch):
         course.get_assignments()[0].edit({"due_at": "2026-02-05T08:00:00Z"})
         for time in ".900Z", ".95Z", ".949999999Z", "Z", ".1Z":
