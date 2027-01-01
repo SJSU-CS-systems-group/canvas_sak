@@ -265,8 +265,8 @@ def own_text(payload):
         for tag in soup.select(QUOTES):
             tag.extract()
         for bold in soup.find_all("b", string=re.compile(r"^\s*From:\s*$")):  # of Outlook. everything after that is not theirs
-            if re.search(r"\b(?:Sent|Date):", bold.parent.get_text()):
-                for rest in [*bold.parent.find_all_next(string=True)]:
+            if re.search(r"\b(?:Sent|Date):", bold.parent.get_text(" ")):
+                for rest in bold.parent.find_all_next(string=True):
                     rest.extract()
         return FOOTER.sub("", str(soup))
     text = "\n".join(texts(payload, "text/plain")).replace("\r\n", "\n")
