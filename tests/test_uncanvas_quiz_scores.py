@@ -187,6 +187,39 @@ class TestSync:
         fake.answer(quiz.form["id"], ANN, "2026-09-02T10:00:00Z", "why")
         assert "has to grade" not in update(course) and column(course)["Ann"] == 0
 
+    @pytest.mark.parametrize("how", ["deleted", "late"])
+    def test_answer_that_does_not_count_any_more(self, fake, course, make, how):
+        """if somebody empties the form, the grades must not get lost"""
+        quiz = make(CHOICE)
+        fake.answer(quiz.form["id"], ANN, "2026-09-02T10:00:00Z", RIGHT)
+        fake.answer(quiz.form["id"], BOB, "2026-09-01T10:00:00Z", RIGHT)
+        assert "no answer that counts" not in update(course)
+        if how == "deleted":
+            form_of(fake, quiz)["responses"].clear()
+        else:
+            quiz.edit({"lock_at": "2026-09-02T00:00:00Z"})
+        output = update(course)
+        who = "ann@school.test" + (", bob@school.test" if how == "deleted" else "")
+        assert f"these have a score for Week 1, but no answer that counts any more: {who}. it stays" in output and column(course) == {"Ann": 2, "Bob": 2, "=Cy(1)": None}
+        del course.tab(GRADES).cells[5, course.tab(GRADES).table()[0].index("Week 1")]
+        assert "any more: ann@school.test" not in update(course) and column(course)["Ann"] is None
+
+    def test_survey_that_becomes_a_quiz(self, fake, course, make):
+        """its questions have no points yet"""
+        quiz = make(SHORT, quiz_type="graded_survey", points_possible="4.0")
+        fake.answer(quiz.form["id"], ANN, "2026-09-02T10:00:00Z", "domain name system")
+        update(course)
+        output = run(update_quiz, course, "Week", "--quiz-type", "assignment").output
+        assert "its questions have no points" in output
+        fake.answer(quiz.form["id"], BOB, "2026-09-02T10:00:00Z", "domain name system")
+        assert "its questions have no points" in update(course) and column(course) == {"Ann": 4, "Bob": None, "=Cy(1)": None}
+        command(course, set_fudge_points, "Week", "1", "--no-dryrun")
+        assert column(course) == {"Ann": 5, "Bob": None, "=Cy(1)": None}
+        form_of(fake, quiz)["items"][0]["questionItem"]["question"]["grading"]["pointValue"] = 3
+        for email in ANN, BOB:
+            fake.grade(quiz.form["id"], email, 0, 3)
+        assert "no points" not in update(course) and column(course) == {"Ann": 4, "Bob": 4, "=Cy(1)": None}
+
     def test_who_left_the_course(self, fake, course, make):
         quiz = make(CHOICE)
         fake.answer(quiz.form["id"], BOB, "2026-09-02T10:00:00Z", RIGHT)

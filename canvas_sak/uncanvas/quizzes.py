@@ -14,6 +14,7 @@ from canvas_sak.quiz_to_text2qti import (Unsupported, correct_choices, metadata,
                                          short_answers, show_number)
 from canvas_sak.uncanvas import google
 from canvas_sak.uncanvas.course import CourseError, Quiz, now, parse_utc, same_title
+from canvas_sak.uncanvas.quiz_scores import has_points, warn_points
 from canvas_sak.uncanvas.site import Site
 from canvas_sak.xml_util import child_text, format_points, parse_xml
 
@@ -316,10 +317,13 @@ def explain(quiz, changes):
     if not assignment or not assignment.form:
         return
     url = google.edit_url(assignment.form["id"])
-    if "quiz_type" in changes and quiz.is_graded != (assignment.grading_type != "not_graded"):
-        assignment.edit({"grading_type": "points" if quiz.is_graded else "not_graded"})
-        if quiz.is_graded and assignment.points_possible is None:
-            warn(f"the quiz has no points yet. give the questions points in {url}, and then the quiz with update-assignment --points")
+    if "quiz_type" in changes:
+        if quiz.is_graded != (assignment.grading_type != "not_graded"):
+            assignment.edit({"grading_type": "points" if quiz.is_graded else "not_graded"})
+        if quiz.quiz_type == "assignment" and not has_points(google.connect(["files"]).read_questions(assignment.form["id"])):
+            warn_points(quiz)
+        elif quiz.is_graded and not assignment.points_possible:
+            warn(f"{quiz.title} has no points yet. give it some with update-assignment --points")
     if "allowed_attempts" in changes:
         warn_attempts(quiz.allowed_attempts, url)
     if {"hide_results", "one_time_results", "show_correct_answers"}.intersection(changes) and (

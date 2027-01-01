@@ -27,6 +27,7 @@ class QuizSubmission:
             raise CourseError(f"row {entries[0]['Row']} of Quiz scores in the gradebook has Fudge points that are not a number: {self.fudge_points}")
         # Google keeps the answers to questions that were deleted
         self.answers = [{id: answer for id, answer in response.get("answers", {}).items() if id in questions} for response in responses]
+        self.questions = questions
         self.score = self.read_score(questions)
 
     def read_score(self, questions):
@@ -34,6 +35,8 @@ class QuizSubmission:
         self.is_waiting = False  # whether somebody has to grade one of the attempts that count
         if self.quiz.quiz_type == "graded_survey":  # everybody who answers gets all of the points
             return self.assignment.points_possible or 0
+        if not has_points(questions):
+            return self.entry["Score"]
         policy = self.quiz.scoring_policy if self.quiz.scoring_policy in POLICIES else "keep_highest"
         # Google leaves out a score of 0
         scores = [None if any(needs_grading(questions[id], answer) for id, answer in answers.items())
@@ -96,6 +99,15 @@ def needs_grading(question, answer):
     return bool(question.points and not question.has_key and not {"score", "feedback"}.intersection(answer.get("grade", {})))
 
 
+def has_points(questions):
+    return any(question.points for question in questions.values())
+
+
+def warn_points(quiz):
+    warn(f"{quiz.title} gives no scores, because its questions have no points, as in a survey. give them some in {google.edit_url(form_id(quiz))}, and "
+         "then the quiz with update-assignment --points")
+
+
 def form_id(quiz):
     if not quiz.assignment or not quiz.assignment.form:
         raise CourseError(f"the quiz {quiz.title} has no form. make it with upload-qti-quiz")
@@ -134,6 +146,17 @@ def warn_by_hand(submissions):
              f"them there: {', '.join(sorted(changed))}")
 
 
+def warn_gone(quiz, submissions):
+    """if somebody empties a form, or changes a date, the grades must not get lost"""
+    gradebook, answered = quiz.course.gradebook, {submission.user_id for submission in submissions}
+    grades = gradebook.grades(quiz.assignment.id)
+    gone = [email for email, grade in grades.items() if grade is not None and email not in answered and any(
+        entry["Grade"] is not None for entry in gradebook.entries(QUIZ_SCORES, ["Grade"], email, quiz.assignment.id))]
+    if gone:
+        warn(f"these have a score for {quiz.title}, but no answer that counts any more: {', '.join(sorted(gone))}. it stays in the gradebook until you "
+             "delete it there")
+
+
 def sync_scores(course, dryrun):
     """Put the scores that are new in the gradebook. returns whether it would have to change, in a dryrun"""
     is_outdated = False
@@ -157,7 +180,10 @@ def sync_scores(course, dryrun):
         if waiting:
             warn(f"somebody has to grade the answers to {quiz.title} of {', '.join(sorted(waiting))} in {google.edit_url(assignment.form['id'])}#responses, "
                  "so the gradebook doesn't have all of their points yet. for 0 points, also write feedback, because Google doesn't tell them from no points")
+        if submissions and quiz.quiz_type != "graded_survey" and not has_points(submissions[0].questions):
+            warn_points(quiz)
         warn_by_hand(submissions)
+        warn_gone(quiz, submissions)
         is_outdated = is_outdated or bool(new)
         for submission in submissions if not dryrun else []:
             submission.put()
