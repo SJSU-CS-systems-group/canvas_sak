@@ -5,27 +5,35 @@ import random
 import shutil
 import subprocess
 from types import SimpleNamespace
+from unittest.mock import patch
 from xml.sax.saxutils import quoteattr
 
 import pytest
+from click.testing import CliRunner
 
+from canvas_sak import host
+from canvas_sak.commands.archive_inbox import archive_inbox
 from canvas_sak.commands.collect_reference_info import collect_reference_info
 from canvas_sak.commands.derive_assignment_score import derive_assignment_score
 from canvas_sak.commands.export_letter_grade import export_letter_grade
 from canvas_sak.commands.list_grades import list_grades
 from canvas_sak.commands.list_students import list_students
+from canvas_sak.commands.message_students import message_students
 from canvas_sak.commands.set_letter_grade import set_letter_grade
+from canvas_sak.commands.todo import todo
 from canvas_sak.commands.upload_assignment_grades import upload_assignment_grades
-from canvas_sak import host
 from canvas_sak.uncanvas import google
-from canvas_sak.uncanvas.course import CourseError
+from canvas_sak.uncanvas.course import CourseError, now, read_yaml
 from canvas_sak.uncanvas.gradebook import (COMMENTS, COUNTS, FIRST_STUDENT, GRADES, IDS, POINTS, ROSTER, RUBRIC_SCORES,
                                            column_name, to_grade, to_value, total)
+from canvas_sak.uncanvas.site import build_site
 from canvas_sak.uncanvas.sync import sync
 from canvas_sak.uncanvas_sak import Uncanvas
 from tests import fake_course
 from tests.fake_google import FakeGoogle, canvas_scores
+from tests.fake_github import git
 from tests.local_course import LocalCourse
+from tests.test_uncanvas_repo import CREATE, github, uncanvas, write_content  # noqa: F401, two are fixtures
 
 ROSTER_ROWS = [["Ann Ames", "Ann@school.test", "ann", "012345678", "Section A", ""],
                ["Bob Bell", "bob@school.test", "bob", "012345679", "Section B", "Student"],
@@ -90,7 +98,20 @@ def scores(course):
     return {row[0]: dict(zip(names[3:], row[3:])) for row in rows}
 
 
+def student_sheets(fake):
+    """Return {name of the student: what is in their sheet}"""
+    return {file["name"].partition(" grades of ")[2]: fake.sheets[id][1].table() for id, file in fake.files.items()
+            if " grades of " in file["name"]}
+
+
+def who_sees(fake):
+    """Return {name of the student: who can see their sheet}"""
+    return {file["name"].partition(" grades of ")[2]: [p["emailAddress"] for p in file["permissions"] if p["role"] == "reader"]
+            for file in fake.files.values() if " grades of " in file["name"]}
+
+
 def post(course, name, grades, comment=None):
+    course.__dict__.pop("_gradebook", None)
     assignment = next(a for a in course.get_assignments() if a.name == name)
     for submission in assignment.get_submissions():
         if submission.user_id.split("@")[0] in grades:
@@ -112,6 +133,7 @@ class TestSync:
         assert f"spreadsheets/d/{id}/" in result.output and course.saved
         assert course.reopen().settings["gradebook"] == id
         assert [tab.title for tab in fake.sheets[id].values()] == ["Roster", "Grades", "Comments", "Rubric scores"]
+        assert fake.text_tabs == {(id, ROSTER)}
         assert fake.sheets[id][ROSTER].table() == [["Name", "Email", "Login", "Student ID", "Section", "Role"]]
 
     def test_grades(self, course):
@@ -194,6 +216,254 @@ class TestSync:
         course = LocalCourse(7, tmp_path / "course")
         course.checkout = SimpleNamespace(save=save)
         assert run(sync, course, "--no-dryrun").exit_code == 1 and not fake.files
+
+
+    def test_students_with_a_new_address(self, course):
+        post(course, "Lab 1", {"bob": 7})
+        fill(course, ROSTER, [["Bob Bell", "bell@school.test"]], 2)
+        result = run(sync, course, "--no-dryrun")
+        assert "not students in the Roster: bob@school.test" in result.output
+        assert [(row[1], row[5]) for row in course.tab(GRADES).table()[FIRST_STUDENT:]] == [  # the grade is still there
+            ("Ann@school.test", None), ("bob@school.test", 7), ("cy@school.test", None), ("bell@school.test", None)]
+
+    def test_gradebook_that_is_made_when_the_calendar_fails(self, fake, tmp_path):
+        fake.denied = {"calendars": (403, "not for you")}
+        course = LocalCourse(7, tmp_path / "course")
+        course.checkout = SimpleNamespace(save=lambda course, message: None)
+        assert run(sync, course, "--no-dryrun").exit_code == 1 and course.reopen().settings["gradebook"] in fake.files
+        fake.denied = {}
+        assert run(sync, course, "--no-dryrun").exit_code == 0 and len(fake.files) == len(fake.calendars) == 1
+
+
+class TestStudentSheets:
+    def test_without_share(self, fake, course):
+        assert "3 students can't see their grades yet" in run(sync, course, "--no-dryrun").output
+        assert not student_sheets(fake) and not fake.sent
+
+    def test_dryrun(self, fake, course):
+        output = run(sync, course, "--share").output
+        assert "would share" in output and "Ann Ames, Bob Bell, =Cy(1)" in output and not student_sheets(fake) and not fake.sent
+
+    def test_share(self, fake, course):
+        """everybody sees only their own"""
+        labs, _ = course.get_assignment_groups()
+        course.create_assignment({"name": "secret", "points_possible": 5, "assignment_group_id": labs.id})
+        post(course, "Lab 1", {"ann": 9.5, "bob": 7}, comment={"text_comment": "=well\n  done"})
+        assert run(sync, course, "--share", "--no-dryrun").exit_code == 0
+        assert who_sees(fake) == {"Ann Ames": ["Ann@school.test"], "Bob Bell": ["bob@school.test"], "=Cy(1)": ["cy@school.test"]}
+        assert sorted(address for address, *_ in fake.sent) == ["Ann@school.test", "bob@school.test", "cy@school.test"]
+        sheets = student_sheets(fake)
+        assert sheets["Ann Ames"][0][0] == "Course 7" and sheets["Ann Ames"][1][:2] == ["Score so far", "95%"]
+        assert sheets["Ann Ames"][3:] == [["Assignment", "Group", "Due", "Points", "Grade", "Rubric", "Comments"],
+                                          ["Lab 1", "Labs", None, 10, 9.5, None, "=well\n  done"],
+                                          ["Midterm", "Exams", None, 50, None, None, None]]
+        assert sheets["Bob Bell"][4][4] == 7 and sheets["=Cy(1)"][1][1] is None
+        for name, others in ("Ann Ames", "Bob"), ("Bob Bell", "Ann"), ("=Cy(1)", "Ann"):
+            assert others not in str(sheets[name]) and "secret" not in str(sheets[name])
+
+    def test_run_again(self, fake, course):
+        """Google can have another address for a student, but they must not get a mail each time"""
+        fill(course, ROSTER, [["Di Dell", "di+x@school.test"]], 5)
+        run(sync, course, "--share", "--no-dryrun")
+        sent, before = len(fake.sent), len(fake.calls)
+        run(sync, course, "--share", "--no-dryrun")
+        assert len(fake.sent) == sent == 4 and all(method == "GET" for method, *_ in fake.calls[before:])
+
+    def test_grades_change(self, fake, course):
+        """only the sheet of that student is written"""
+        run(sync, course, "--share", "--no-dryrun")
+        before = student_sheets(fake)
+        client = Uncanvas().get_canvas_object()
+        client._courses, course.checkout.is_changed = [course], lambda: False
+        calls = len(fake.calls)
+        next(s for s in course.get_assignments()[0].get_submissions() if s.user_id == "bob@school.test").edit(
+            submission={"posted_grade": 3})
+        client.save("x")
+        after = student_sheets(fake)
+        assert {name for name in after if after[name] != before[name]} == {"Bob Bell"} and after["Bob Bell"][4][4] == 3
+        assert len([call for call in fake.calls[calls:] if call[1].endswith(":batchUpdate")]) == 2  # and the gradebook
+
+    def test_by_hand(self, fake, course):
+        """also for what somebody typed in the gradebook"""
+        run(sync, course, "--share", "--no-dryrun")
+        course.tab(GRADES).cells[5, 5] = 4
+        assert "would update the sheets of 1 students" in run(sync, course).output and student_sheets(fake)["Ann Ames"][4][4] is None
+        run(sync, course, "--no-dryrun")
+        assert student_sheets(fake)["Ann Ames"][4][4] == 4
+
+    def test_sheets_can_not_be_updated(self, fake, course, capsys):
+        """the grades are saved anyway"""
+        run(sync, course, "--share", "--no-dryrun")
+        client = Uncanvas().get_canvas_object()
+        client._courses, course.checkout.is_changed = [course], lambda: False
+        course.get_assignments()[0].get_submissions()[0].edit(submission={"posted_grade": 3})
+        fake.denied = {"PATCH": (500, "oops")}
+        client.save("x")
+        assert scores(course)["Ann Ames"]["Lab 1"] == 3 and "uncanvas-sak sync" in capsys.readouterr().err
+        fake.denied = {}
+        assert "updated the sheets of 1 students" in run(sync, course, "--no-dryrun").output
+
+    def test_somebody_leaves_the_course(self, fake, course):
+        run(sync, course, "--share", "--no-dryrun")
+        fill(course, ROSTER, [["", "", "", "", "", ""]], 2)
+        assert "would stop sharing the sheet of bob@school.test" in run(sync, course).output and who_sees(fake)["Bob Bell"]
+        run(sync, course, "--no-dryrun")
+        assert who_sees(fake) == {"Ann Ames": ["Ann@school.test"], "Bob Bell": [], "=Cy(1)": ["cy@school.test"]}
+        fill(course, ROSTER, ROSTER_ROWS)
+        run(sync, course, "--share", "--no-dryrun")
+        assert who_sees(fake)["Bob Bell"] == ["bob@school.test"] and len(student_sheets(fake)) == 3
+
+    def test_address_that_does_not_work(self, fake, course):
+        """the others still get theirs"""
+        fill(course, ROSTER, [["Ann Ames", "nobody@school.test"]], 1)
+        output = run(sync, course, "--share", "--no-dryrun").output
+        assert "can't share it with Ann Ames" in output and who_sees(fake)["Bob Bell"]
+
+    def test_interrupted(self, fake, course):
+        fake.lost = ["POST .*permissions"]
+        assert run(sync, course, "--share", "--no-dryrun").exit_code == 1
+        fake.lost = []
+        run(sync, course, "--share", "--no-dryrun")
+        assert len(student_sheets(fake)) == 3 and len(fake.sent) == 3
+
+    def test_what_is_in_it(self, fake, course):
+        rubric = course.create_rubric({"title": "R", "criteria": {
+            "0": {"description": "style", "points": 4, "ratings": {}}, "1": {"description": "tests", "points": 6, "ratings": {}}}})
+        lab, midterm = course.get_assignments()
+        course.create_rubric_association({"association_id": lab.id, "rubric_id": rubric["rubric"].id})
+        style, tests = (criterion["id"] for criterion in lab.rubric)
+        lab.edit({"due_at": "2027-02-01T07:59:59Z"})
+        lab.create_override({"course_section_id": course.get_sections()[1].id, "due_at": "2027-02-03T07:59:59Z"})
+        midterm.edit({"omit_from_final_grade": True, "grading_type": "percent"})
+        for submission in lab.get_submissions()[:2]:
+            submission.edit(rubric_assessment={style: {"points": 3.5, "comments": "ok"}, tests: {"points": 6}})
+        course.gradebook.save()
+        post(course, "Midterm", {"ann": 40})
+        run(sync, course, "--share", "--no-dryrun")
+        ann, bob = (student_sheets(fake)[name][4:] for name in ("Ann Ames", "Bob Bell"))
+        assert ann == [["Lab 1", "Labs", "Jan 31, 2027, 11:59 PM", 10, None, "style: 3.5/4 ok\ntests: 6/6", None],
+                       ["Midterm", "Exams (not in the score)", None, 50, "80%", None, None]]
+        assert bob[0][2] == "Feb 2, 2027, 11:59 PM"
+
+
+class TestCalendar:
+    def events(self, fake, course):
+        return sorted((e["summary"], e["start"]["dateTime"], e["description"]) for e in fake.events.get(course.settings["calendar"], {}).values())
+
+    def test_calendar(self, fake, course):
+        lab, midterm = course.get_assignments()
+        lab.edit({"due_at": "2027-02-01T07:59:59Z"})
+        lab.create_override({"course_section_id": course.get_sections()[1].id, "due_at": "2027-02-03T07:59:59Z"})
+        course.create_assignment({"name": "Quiz", "due_at": "2027-03-01T08:00:00Z", "published": True, "submission_types": ["online_quiz"]})
+        course.create_assignment({"name": "draft", "due_at": "2027-03-01T08:00:00Z"})
+        assert "3 new or changed dates, 0 removed" in run(sync, course).output and not self.events(fake, course)
+        run(sync, course, "--no-dryrun")
+        assert self.events(fake, course) == [
+            ("Lab 1", "2027-02-01T07:59:00Z", lab.html_url), ("Lab 1 [Section B]", "2027-02-03T07:59:00Z", lab.html_url),
+            ("Quiz", "2027-03-01T08:00:00Z", "")]
+        (calendar,) = fake.calendars.values()
+        assert calendar["summary"] == "Course 7" and [a["scope"]["type"] for a in calendar["acl"]] == ["default"]
+        before = len(fake.calls)
+        run(sync, course, "--no-dryrun")
+        assert all(method == "GET" for method, *_ in fake.calls[before:])
+
+    def test_changes(self, fake, course):
+        lab, midterm = course.get_assignments()
+        lab.edit({"due_at": "2027-02-01T08:00:00Z"})
+        midterm.edit({"due_at": "2027-03-01T08:00:00Z"})
+        run(sync, course, "--no-dryrun")
+        events = fake.events[course.settings["calendar"]]
+        by_hand = {"summary": "no class", "start": {"date": "2027-03-29"}, "end": {"date": "2027-03-30"}}
+        events["x"] = by_hand
+        events["twice"] = next(e for e in events.values() if e["summary"] == "Lab 1")  # Google made it, but didn't say so
+        lab.edit({"due_at": "2027-02-02T08:00:00Z", "name": "Lab one"})
+        midterm.edit({"published": False})
+        run(sync, course, "--no-dryrun")
+        assert events.pop("x") == by_hand
+        assert self.events(fake, course) == [("Lab one", "2027-02-02T08:00:00Z", lab.html_url)]
+
+    def test_it_follows_a_command(self, fake, course, capsys):
+        client = Uncanvas().get_canvas_object()
+        client._courses, course.checkout.is_changed = [course], lambda: True
+        course.get_assignments()[0].edit({"due_at": "2027-02-01T08:00:00Z"})
+        client.save("x")
+        assert len(self.events(fake, course)) == 1
+        fake.denied = {"events": (500, "oops")}
+        client.save("x")
+        assert "the calendar could not be updated: Google: oops" in capsys.readouterr().err
+
+    def test_it_can_not_be_public(self, fake, tmp_path):
+        fake.denied = {"acl": (403, "not allowed")}
+        course = LocalCourse(7, tmp_path / "course")
+        course.checkout = SimpleNamespace(save=lambda course, message: None)
+        assert run(sync, course, "--no-dryrun").exit_code == 1
+        assert not fake.calendars and "calendar" not in course.reopen().settings
+
+    def test_it_is_deleted(self, fake, course):
+        fake.calendars.clear()
+        result = run(sync, course, "--no-dryrun")
+        assert result.exit_code == 1 and "calendar of the course is gone" in result.output
+
+    def test_link_on_the_web_site(self, course, tmp_path):
+        build_site(course, str(tmp_path / "site"), now())
+        html = (tmp_path / "site" / "index.html").read_text()
+        assert f"embed?src={course.settings['calendar'].replace('@', '%40')}&amp;ctz=America%2FLos_Angeles" in html
+        assert course.settings["gradebook"] not in html
+
+
+class TestMail:
+    @pytest.fixture
+    def client(self, course):
+        client = Uncanvas().get_canvas_object()
+        client._courses = [course]
+        return client
+
+    def run(self, command, client, *args, input=None):
+        with patch(f"{command.callback.__module__}.get_canvas_object", return_value=client), fake_course.new_process():
+            return CliRunner().invoke(command, args, input=input)
+
+    def test_message_students(self, fake, client):
+        result = self.run(message_students, client, "Course 7", "käse", "--message", "hi\n\n" + "long " * 300, "ann", "bob@school.test")
+        assert result.exit_code == 0 and "sent to ann@school.test" in result.output
+        assert fake.sent == [(address, "[Course 7] käse", "hi\n\n" + "long " * 300 + "\n") for address in ("ann@school.test", "bob@school.test")]
+
+    def test_nobody_gets_it_if_one_is_not_found(self, fake, client):
+        result = self.run(message_students, client, "Course 7", "x", "--message", "hi", "ann", "zoe")
+        assert result.exit_code == 2 and "could not find zoe" in result.output and not fake.sent
+
+    def test_mail_fails(self, fake, client):
+        fake.lost = ["send"]
+        result = self.run(message_students, client, "Course 7", "x", "--message", "hi", "ann", "bob")
+        assert result.exit_code == 1 and "ann@school.test may not have been sent" in result.output and len(fake.sent) == 1
+
+    def test_archive_inbox(self, fake, client):
+        old, recent = 1700000000000, int(now().timestamp() * 1000)
+        for id, subject, dates, labels in [
+                ("a", "Re: [Course 7] lab", [old], ["INBOX"]), ("b", "[Course 7] lab", [old, recent], ["INBOX"]),
+                ("c", "about course 7", [old], ["INBOX"]), ("d", "[Course 7] x", [old], []), ("e", "lunch", [old], ["INBOX"]),
+                ("f", "Fwd: [Course 7] y", [old], ["INBOX", "STARRED"])]:
+            fake.threads[id] = {"subject": subject, "dates": dates, "labels": labels}
+        inbox = lambda: {id for id, thread in fake.threads.items() if "INBOX" in thread["labels"]}
+        assert self.run(archive_inbox, client, "*").exit_code == 0 and len(inbox()) == 5
+        result = self.run(archive_inbox, client, "*", "--no-dryrun")
+        assert "archiving 2 conversations" in result.output and inbox() == {"b", "c", "e"} and fake.threads["f"]["labels"] == ["STARRED"]
+        assert "no conversations" in self.run(archive_inbox, client, "other", "--no-dryrun").output
+
+    def test_todo(self, client, course, tmp_path):
+        lab, midterm = course.get_assignments()
+        lab.edit({"due_at": "2026-02-01T08:00:00Z"})
+        midterm.edit({"due_at": "2099-02-01T08:00:00Z"})
+        post(course, "Lab 1", {"ann": 1})
+        listed = self.run(todo, client).output
+        assert listed == "Course 7\tgrading\tLab 1\t(2 to grade)\tdue: 2026-02-01T08:00:00Z\n"
+        (tmp_path / "done").write_text(listed)
+        assert self.run(todo, client, "--remove", str(tmp_path / "done")).exit_code == 0 and self.run(todo, client).output == listed
+        self.run(todo, client, "--remove", str(tmp_path / "done"), "--no-dryrun")
+        assert self.run(todo, client).output == "no todo items\n" and course.reopen().settings["todo_ignored"] == [lab.id]
+
+    def test_todo_without_gradebook(self, client, course):
+        del course.settings["gradebook"]
+        assert "has no gradebook yet" in self.run(todo, client).output
 
 
 class TestRoster:
@@ -340,8 +610,9 @@ class TestGrades:
 
 
 class TestGoogle:
-    def test_too_many_requests(self, fake, course):
-        refused = [fake.response(429, {"error": {"code": 429, "message": "Quota exceeded"}})] * 2
+    @pytest.mark.parametrize("status, error", [(429, {}), (403, {"errors": [{"reason": "userRateLimitExceeded"}]})])
+    def test_too_many_requests(self, fake, course, status, error):
+        refused = [fake.response(status, {"error": {"code": status, "message": "Quota exceeded", **error}})] * 2
         request = fake.request
         fake.request = lambda *args, **kwargs: refused.pop() if refused else request(*args, **kwargs)
         post(course, "Lab 1", {"ann": 1})
@@ -377,6 +648,37 @@ class TestGoogle:
         assert google.connect(["files"]).session == "session"
         with pytest.raises(google.GoogleError, match="gmail"):
             google.connect(["files", "gmail"])
+
+
+def test_a_semester(github, uncanvas, fake, tmp_path):  # noqa: F811
+    """the program itself, with what it keeps on GitHub and at Google"""
+    def read(name):
+        return read_yaml(github.text("school/cs-1", name), name)
+
+    def run(*args):
+        code, output = uncanvas(*args)
+        assert code == 0, output
+        return output
+    assert "uncanvas-sak sync" in run(*CREATE, "--section", "A", "--no-dryrun")
+    assert "would make a gradebook" in run("sync", "CS 1") and not fake.files and not fake.calendars
+    run("sync", "CS 1", "--no-dryrun")
+    (gradebook,), (calendar,) = fake.files, fake.calendars
+    assert (read("course.yml")["gradebook"], read("course.yml")["calendar"]) == (gradebook, calendar)
+    run(*write_content(tmp_path / "content", {
+        "assignments/a.md": "title: Lab\npoints: 10\npublished: true\ndue: 2026-02-01-23:59\n\nx\n"}))
+    assert [event["summary"] for event in fake.events[calendar].values()] == ["Lab"]  # without a sync
+    roster = fake.sheets[gradebook][ROSTER]
+    for column, value in enumerate(["Ann Ames", "ann@school.test", "ann", "0123", "A"]):
+        roster.cells[1, column] = value
+    run("sync", "CS 1", "--share", "--no-dryrun")
+    (tmp_path / "grades.csv").write_text("id,grade\n0123,9\n")
+    commits = git(github.path("school/cs-1"), "rev-list", "--count", "main")
+    output = run("upload-assignment-grades", "CS 1", "Lab", "--file", str(tmp_path / "grades.csv"), "--id", "0", "--grade", "1", "--no-dryrun")
+    assert "updated the sheets of 1 students" in output
+    assert git(github.path("school/cs-1"), "rev-list", "--count", "main") == commits  # grades are not in the repo
+    assert run("list-grades", "CS 1", "Lab") == "ann\tAnn Ames\t9\n"
+    assert student_sheets(fake)["Ann Ames"][4][4] == 9 and who_sees(fake) == {"Ann Ames": ["ann@school.test"]}
+    assert "ann@school.test" not in git(github.path("school/cs-1"), "log", "-p", "main")
 
 
 def calculate(directory, rows):

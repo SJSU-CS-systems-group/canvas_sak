@@ -3,8 +3,10 @@
 `uncanvas-sak` has the same commands as `canvas-sak`, for a course that isn't in canvas. the
 content is in a private repo on github, and the students see a public web site.
 
-**it is not finished.** pages, assignments, modules, announcements, files, rubrics, and due dates
-work. students, grades, submissions, quizzes, and discussions don't yet: `uncanvas-sak --help`
+the students and their grades are in a google sheet that only you can see, and what is due is in a google
+calendar.
+
+**it is not finished.** submissions, quizzes, and discussions don't work yet: `uncanvas-sak --help`
 says "not yet" for those commands.
 
 ## before you start
@@ -14,6 +16,8 @@ says "not yet" for those commands.
 - you need an organization on github that has the team plan, because the free plan can't have a web
   site for a private repo. teachers get the team plan for free from
   [github education](https://github.com/education)
+- for the grades, the calendar, and mail, run `uncanvas-sak help-me-setup`. it logs in to google, and tells
+  you what your school allows. the web site works without it
 
 ## make the course
 
@@ -48,6 +52,66 @@ uncanvas-sak build-site "CS 146 Spring 2027" preview --inactive
 
 it also lists what is not on the web site, and links that go nowhere.
 
+## students and grades
+
+```bash
+uncanvas-sak sync "CS 146 Spring 2027"               # preview
+uncanvas-sak sync "CS 146 Spring 2027" --no-dryrun
+```
+
+this makes the gradebook and the calendar. then add the students to the `Roster` tab of the gradebook, and
+run it again. a row has:
+
+- `Name` and `Email`. the email is how everything else finds the student, so it has to be the one of their
+  google account
+- `Login` and `Student ID`, which is what `upload-assignment-grades` and `export-letter-grade` use. if you paste
+  them from another sheet, use "paste special" > "values only", so that IDs keep the 0 at the start
+- `Section`: the name of a section of the course. somebody in two sections has two rows
+- `Role`: `Student`, `TA`, `Teacher`, `Designer`, or `Observer`. empty is a student
+
+the grade commands work as with canvas: `list-students`, `list-grades`, `upload-assignment-grades`,
+`derive-assignment-score`, `set-letter-grade`, `export-letter-grade`, and `collect-reference-info`.
+
+you can also type grades in the `Grades` tab. it has a row for each student and a column for each published
+assignment:
+
+- empty is not graded yet. a zero is a 0
+- `Current score` has only what is graded, and `Final score` counts the rest as 0. they are formulas that
+  calculate what canvas does, also with weighted groups
+- you can sort it, move columns, and add your own. don't change the rows at the top, which say what each
+  column is
+- if the email of a student changes, change it in `Roster` and in `Grades`
+
+run `sync` after you changed something by hand, or added an assignment. it is safe to run it at any time.
+
+### what the students see
+
+```bash
+uncanvas-sak sync "CS 146 Spring 2027" --share               # shows who would get one
+uncanvas-sak sync "CS 146 Spring 2027" --share --no-dryrun
+```
+
+this gives each student a sheet with only their own grades, which they can look at but not change. **google mails
+each of them the link.** the grade commands update the sheets, and `sync` does it for what you typed in the
+gradebook. a student sees their score so far, and for each published assignment the grade, the rubric, and **what is
+in the `Comments` tab**.
+
+`sync` stops sharing the sheet of somebody who is not in the roster any more.
+
+### calendar
+
+the calendar has every published assignment that has a due date, and one for each section with its own date. every
+command that changes the course updates it. events that you add yourself stay. **everybody can see it**, and the web
+site has a link to it.
+
+### mail
+
+- `message-students` sends a mail from your gmail to each student
+- `archive-inbox` archives the threads in your inbox that have the name of the course in `[ ]` in the subject, which
+  is how `message-students` writes it. other mail of students stays in your inbox
+- `todo` lists what is due and not graded. it doesn't know who handed something in yet, so it counts every student
+  without a grade
+
 ## what everybody can see
 
 **the web site is public.** it is not only for your students, and search engines are only asked not to
@@ -55,6 +119,9 @@ list it. it has:
 
 - published pages, assignments, and modules, and announcements that are posted
 - files that one of those refers to. other files are not on the web site
+- a link to the calendar, which everybody can see too
+
+the gradebook and the sheets of the students are not public, and there is nothing about students in the repo.
 
 these stay in the private repo:
 
@@ -85,6 +152,8 @@ anymore, which uses about 30 minutes a month of what your organization has for g
 
 - students are not notified of announcements yet
 - there are no peer reviews, and no external tools
+- only the account that made the gradebook can use the commands for grades, also if you share the sheet
+  with somebody
 - modules are open for everybody even if they have prerequisites, because a web site doesn't know who
   is looking. `build-site` lists them
 - a file can't be larger than 100 MB, and the web site not larger than 1 GB

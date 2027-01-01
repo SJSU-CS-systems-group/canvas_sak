@@ -87,6 +87,11 @@ def parse_utc(date):
     return date and datetime.datetime.fromisoformat(date.replace("Z", "+00:00"))
 
 
+def show_date(date, zone):
+    local = parse_utc(date).astimezone(zone)
+    return f"{local:%b} {local.day}, {local.year}, {local.hour % 12 or 12}:{local:%M %p}"
+
+
 def to_bool(value):
     """the commands pass what is in the headers of a file"""
     return value.strip().lower() in ("true", "1", "yes", "on") if isinstance(value, str) else bool(value)

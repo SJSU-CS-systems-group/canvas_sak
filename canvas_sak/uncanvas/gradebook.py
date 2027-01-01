@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 from canvas_sak.commands.list_students import ENROLLMENT_TYPE_NAMES
 from canvas_sak.uncanvas import google
-from canvas_sak.uncanvas.course import CourseError, now, to_utc
+from canvas_sak.uncanvas.course import CourseError, now, parse_utc, to_utc
 from canvas_sak.xml_util import format_points
 
 ROSTER, GRADES, COMMENTS, RUBRIC_SCORES = 1, 2, 3, 4
@@ -190,6 +190,23 @@ class Person(SimpleNamespace):
         return {"name": self.name, "primary_email": self.email, "links": []}
 
 
+def todo_items(course):
+    """Return what is due, and isn't graded yet. it isn't known who handed something in, so it counts everybody"""
+    for assignment in course.get_assignments():
+        dates = [date for date in (assignment.due_at, *(o.get("due_at") for o in assignment.overrides)) if date]
+        if (assignment.published and assignment.grading_type != "not_graded" and dates and parse_utc(min(dates)) <= now()
+                and assignment.id not in course.settings.get("todo_ignored", [])):
+            missing = [submission for submission in assignment.get_submissions() if submission.grade is None]
+            if missing:
+                yield SimpleNamespace(context_name=course.name, type="grading", needs_grading_count=len(missing),
+                                      assignment={"name": assignment.name, "due_at": assignment.due_at}, course=course, id=assignment.id)
+
+
+def ignore_todo_item(item):
+    item.course.settings.setdefault("todo_ignored", []).append(item.id)
+    item.course.save_settings()
+
+
 class Submission:
     def __init__(self, gradebook, assignment, user_id, value):
         self.gradebook, self.assignment = gradebook, assignment
@@ -213,7 +230,7 @@ class Submission:
         if (comment or {}).get("text_comment"):
             self.gradebook.new_comments.append((key, comment["text_comment"]))
         for id, entry in (rubric_assessment or {}).items():
-            self.gradebook.new_rubric_scores[*key, id] = entry
+            self.gradebook.new_rubric_scores[(*key, id)] = entry
         return self
 
 
@@ -245,7 +262,7 @@ class Gradebook:
         except google.GoogleError as e:
             if e.status == 404:
                 raise CourseError("the gradebook of the course is gone. somebody else made it, or it is deleted")
-            raise CourseError(f"Google: {e}")
+            raise
 
     def load(self):
         """Return the tabs, as they are now"""
@@ -270,15 +287,14 @@ class Gradebook:
         self._tables = None
 
     def create(self):
-        """Make the sheet, with the names of the columns. the course has to be saved then"""
-        id = self.call("create_private_sheet", f"{self.course.name} gradebook", {
-            number: (title, FIRST_STUDENT if number == GRADES else 1) for number, (title, _) in TABS.items()})
-        self.course.settings["gradebook"] = id
-        tables = self.load()
-        for number, (_, names) in TABS.items():
-            for column, name in enumerate(names):
-                tables[number].put(0, column, name)
-        self.send(tables)
+        """Return the id of a new sheet, with the names of the columns"""
+        return self.call("create_private_sheet", f"{self.course.name} gradebook", {
+            number: (title, FIRST_STUDENT if number == GRADES else 1) for number, (title, _) in TABS.items()}, [
+            {"updateCells": {"start": {"sheetId": number, "rowIndex": 0, "columnIndex": 0}, "fields": "userEnteredValue",
+                             "rows": [{"values": [to_cell(name) for name in names]}]}} for number, (_, names) in TABS.items()] + [
+            # as text, the ids of students keep a 0 at the start
+            {"repeatCell": {"range": {"sheetId": ROSTER}, "fields": "userEnteredFormat.numberFormat",
+                            "cell": {"userEnteredFormat": {"numberFormat": {"type": "TEXT"}}}}}])
 
     # people
 

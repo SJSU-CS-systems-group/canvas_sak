@@ -1,6 +1,10 @@
 """The parts of Google that uncanvas-sak uses, in memory. It is used in place of a requests session"""
 
+import base64
 import copy
+import datetime
+import email
+import email.policy
 import itertools
 import json
 import json as json_module
@@ -87,6 +91,10 @@ class FakeGoogle:
         self.email = email
         self.files, self.calendars, self.groups = {}, {}, {}
         self.sheets = {}  # id: {number of the tab: FakeTab}
+        self.text_tabs = set()  # (id of the sheet, number of the tab) for what is formatted as text
+        self.events = {}  # id of a calendar: {id: event}
+        self.sent = []  # (address, subject, text). also what Google mails when something is shared
+        self.threads = {}  # id: {"subject", "dates": [milliseconds], "labels"}
         self.denied = {}  # regular expression for "METHOD url": (status, message)
         self.lost = []  # regular expressions for requests that work, but whose response doesn't arrive
         self.garbled = {}  # regular expression for requests that work: the text of the response
@@ -226,7 +234,9 @@ class FakeGoogle:
         assert params == {"ignoreDefaultVisibility": "true"}  # the school can make new files visible for everybody in it
         assert body["mimeType"] == "application/vnd.google-apps.spreadsheet"
         id = f"sheet{next(self.ids)}"
-        self.files[id] = {"name": body["name"], "permissions": [{"type": "user", "role": "owner", "emailAddress": self.email}]}
+        assert all(len((key + value).encode()) <= 124 for key, value in body["appProperties"].items())
+        self.files[id] = {"name": body["name"], "appProperties": body["appProperties"], "permissions": [
+            {"id": "1", "type": "user", "role": "owner", "emailAddress": self.email}]}
         self.sheets[id] = {77: FakeTab("Sheet1")}
         return {"id": id}
 
@@ -234,6 +244,38 @@ class FakeGoogle:
         if id not in self.files:
             return self.response(404, {"error": {"code": 404, "message": f"File not found: {id}."}})
         return {"id": id, **self.files[id]}
+
+    def list_files(self, body, params):
+        assert params["pageSize"] <= 100  # Google has no more on a page that has the permissions
+        prefix, *conditions = params["q"].split(" and appProperties")
+        assert prefix == "trashed = false" and conditions
+        wanted = [re.fullmatch(r" has \{ key='(\w+)' and value='([^']+)' \}", condition).groups() for condition in conditions]
+        return self.page([{"id": id, **file} for id, file in self.files.items()
+                          if all(file.get("appProperties", {}).get(key) == value for key, value in wanted)], "files", params)
+
+    def page(self, things, name, params, size=2):
+        """the pages are small, so that the tests have more than one"""
+        start = int(params.get("pageToken", 0))
+        more = {"nextPageToken": str(start + size)} if start + size < len(things) else {}
+        return {**({name: things[start:start + size]} if things else {}), **more}
+
+    def change_file(self, body, params, id):
+        assert list(body) == ["appProperties"]
+        self.files[id]["appProperties"].update(body["appProperties"])
+        return {"id": id}
+
+    def share_file(self, body, params, id):
+        assert (body["type"], body["role"], params["sendNotificationEmail"]) == ("user", "reader", "true")
+        if "nobody" in body["emailAddress"]:
+            return self.response(400, {"error": {"code": 400, "message": "Bad Request. there is no such address"}})
+        # the address can come back in another form
+        self.files[id]["permissions"].append({**body, "id": f"p{next(self.ids)}", "emailAddress": body["emailAddress"].replace("+", ".")})
+        self.sent.append((body["emailAddress"], "shared with you", params["emailMessage"]))
+        return {}
+
+    def unshare_file(self, body, params, id, permission):
+        permissions = self.files[id]["permissions"]
+        permissions.remove(next(p for p in permissions if p["id"] == permission))
 
     def read_sheet(self, body, params, id):
         if id not in self.sheets:
@@ -252,6 +294,10 @@ class FakeGoogle:
                 del tabs[request["sheetId"]]
             elif kind == "updateCells":
                 assert request["fields"] == "userEnteredValue"
+                if "range" in request:
+                    assert list(request["range"]) == ["sheetId"] and "rows" not in request
+                    tabs[request["range"]["sheetId"]].cells.clear()
+                    continue
                 start = request["start"]
                 tab = tabs[start["sheetId"]]
                 for row, cells in enumerate(request["rows"], start["rowIndex"]):
@@ -265,8 +311,60 @@ class FakeGoogle:
                 tab.columns += request["length"] * (request["dimension"] == "COLUMNS")
             else:
                 assert kind in ("repeatCell", "updateDimensionProperties"), kind  # only how it looks
+                if request.get("fields") == "userEnteredFormat.numberFormat":
+                    self.text_tabs.add((id, request["range"]["sheetId"]))
         self.sheets[id] = tabs
         return {"replies": []}
+
+    # calendar
+
+    def list_events(self, body, params, id):
+        if id not in self.calendars:
+            return self.response(404, {"error": {"code": 404, "message": "Not Found"}})
+        events = []
+        for key, event in self.events.get(id, {}).items():
+            event = {"id": key, **copy.deepcopy(event)}
+            for name in "start", "end":  # Google answers with the time zone of the calendar, and leaves out what is empty
+                if "dateTime" in event[name]:
+                    date = datetime.datetime.fromisoformat(event[name]["dateTime"].replace("Z", "+00:00"))
+                    event[name]["dateTime"] = date.astimezone(datetime.timezone(datetime.timedelta(hours=-8))).isoformat()
+            events.append({name: value for name, value in event.items() if value != ""})
+        return self.page(events, "items", params)
+
+    def save_event(self, body, params, calendar, id=None):
+        assert body["start"]["dateTime"] < body["end"]["dateTime"]
+        if id:
+            assert id in self.events[calendar]
+        self.events.setdefault(calendar, {})[id or f"e{next(self.ids)}"] = body
+        return body
+
+    def delete_event(self, body, params, calendar, id):
+        del self.events[calendar][id]
+
+    # gmail
+
+    def send_mail(self, body, params):
+        message = email.message_from_bytes(base64.urlsafe_b64decode(body["raw"]), policy=email.policy.default)
+        self.sent.append((message["To"], message["Subject"], message.get_content().replace("\r\n", "\n")))
+        return {"id": "m1"}
+
+    def list_threads(self, body, params):
+        words = re.fullmatch(r'in:inbox subject:"([^"]*)"', params["q"])[1]
+
+        def simple(text):  # it ignores brackets and the like
+            return " ".join(re.findall(r"\w+", text.lower()))
+        return self.page([{"id": id} for id, thread in self.threads.items()
+                          if "INBOX" in thread["labels"] and simple(words) in simple(thread["subject"])], "threads", params)
+
+    def get_thread(self, body, params, id):
+        assert params == {"format": "metadata", "metadataHeaders": "Subject"}
+        return {"id": id, "messages": [{"internalDate": str(date), "payload": {"headers": [
+            {"name": "Subject", "value": self.threads[id]["subject"]}]}} for date in self.threads[id]["dates"]]}
+
+    def change_thread(self, body, params, id):
+        assert body == {"removeLabelIds": ["INBOX"]}
+        self.threads[id]["labels"].remove("INBOX")
+        return {"id": id}
 
     def gmail_profile(self, body, params):
         return {"emailAddress": self.email, "messagesTotal": 3}
@@ -282,6 +380,18 @@ class FakeGoogle:
         r"POST https://sheets.googleapis.com/v4/spreadsheets/([^/:]+):batchUpdate": update_sheet,
         r"POST https://www.googleapis.com/drive/v3/files": create_file,
         r"GET https://www.googleapis.com/drive/v3/files/([^/]+)": get_file,
+        r"GET https://www.googleapis.com/drive/v3/files": list_files,
+        r"PATCH https://www.googleapis.com/drive/v3/files/([^/]+)": change_file,
+        r"POST https://www.googleapis.com/drive/v3/files/([^/]+)/permissions": share_file,
+        r"DELETE https://www.googleapis.com/drive/v3/files/([^/]+)/permissions/([^/]+)": unshare_file,
+        r"GET https://www.googleapis.com/calendar/v3/calendars/([^/]+)/events": list_events,
+        r"POST https://www.googleapis.com/calendar/v3/calendars/([^/]+)/events": save_event,
+        r"PUT https://www.googleapis.com/calendar/v3/calendars/([^/]+)/events/([^/]+)": save_event,
+        r"DELETE https://www.googleapis.com/calendar/v3/calendars/([^/]+)/events/([^/]+)": delete_event,
+        r"POST https://gmail.googleapis.com/gmail/v1/users/me/messages/send": send_mail,
+        r"GET https://gmail.googleapis.com/gmail/v1/users/me/threads": list_threads,
+        r"GET https://gmail.googleapis.com/gmail/v1/users/me/threads/([^/]+)": get_thread,
+        r"POST https://gmail.googleapis.com/gmail/v1/users/me/threads/([^/]+)/modify": change_thread,
         r"POST https://www.googleapis.com/calendar/v3/calendars": create_calendar,
         r"POST https://www.googleapis.com/calendar/v3/calendars/([^/]+)/acl": share_calendar,
         r"DELETE https://www.googleapis.com/calendar/v3/calendars/([^/]+)": delete_calendar,

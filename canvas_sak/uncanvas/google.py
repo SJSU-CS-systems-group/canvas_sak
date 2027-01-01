@@ -48,7 +48,7 @@ API_WAIT = 300
 API_POLL = 10
 
 
-class GoogleError(Exception):
+class GoogleError(click.ClickException):
     """uncertain is whether it might have worked anyway, and disabled whether the API is not turned on"""
 
     def __init__(self, message, uncertain=False, status=None, disabled=False):
@@ -56,6 +56,9 @@ class GoogleError(Exception):
         self.uncertain = uncertain
         self.status = status
         self.disabled = disabled
+
+    def format_message(self):
+        return f"Google: {self.message}"
 
 
 def config():
@@ -197,7 +200,8 @@ class Google:
             time.sleep(API_POLL)
             response, disabled = self.request(method, url, body, params)
         for seconds in TOO_MANY:
-            if response.status_code != 429:
+            if response.status_code != 429 and not (response.status_code == 403 and any(
+                    f'"{reason}"' in response.text for reason in ("rateLimitExceeded", "userRateLimitExceeded"))):
                 break
             time.sleep(seconds)
             response, disabled = self.request(method, url, body, params)
@@ -242,17 +246,45 @@ class Google:
     def create_sheet(self, title):
         return self.call("POST", SHEETS, {"properties": {"title": title}}, result="spreadsheetId")
 
-    def create_private_sheet(self, title, tabs):
-        """tabs has {id: (name, how many rows stay at the top)}"""
+    def list(self, url, result, **params):
+        """Return everything that is on the pages of a list"""
+        found = []
+        while True:
+            page = self.call("GET", url, **params)
+            found += page.get(result, [])
+            if not page.get("nextPageToken"):
+                return found
+            params["pageToken"] = page["nextPageToken"]
+
+    def find_files(self, properties):
+        """Return the files that have these private properties"""
+        query = " and ".join(["trashed = false", *(f"appProperties has {{ key='{key}' and value='{value}' }}"
+                                                   for key, value in properties.items())])
+        return self.list(f"{DRIVE}/files", "files", q=query, pageSize=100,
+                         fields="nextPageToken,files(id,appProperties,permissions(id,type,role,emailAddress))")
+
+    def set_properties(self, id, properties):
+        self.call("PATCH", f"{DRIVE}/files/{id}", {"appProperties": properties})
+
+    def share(self, id, address, message):
+        """Let somebody look at a file. Google mails them the link, which those without a Google account need"""
+        self.call("POST", f"{DRIVE}/files/{id}/permissions", {"type": "user", "role": "reader", "emailAddress": address},
+                  sendNotificationEmail="true", emailMessage=message)
+
+    def unshare(self, id, permission):
+        self.call("DELETE", f"{DRIVE}/files/{id}/permissions/{quote(permission, safe='')}")
+
+    def create_private_sheet(self, title, tabs, requests=(), properties=None):
+        """tabs has {id: (name, how many rows stay at the top)}, and requests what to put in them"""
         # without the parameter a school can have a rule that everybody in it can see new files
-        id = self.call("POST", f"{DRIVE}/files", {"name": title, "mimeType": "application/vnd.google-apps.spreadsheet"},
-                       result="id", ignoreDefaultVisibility="true")
+        id = self.call("POST", f"{DRIVE}/files", {"name": title, "mimeType": "application/vnd.google-apps.spreadsheet",
+                                                  "appProperties": properties or {}}, result="id", ignoreDefaultVisibility="true")
         try:
             first = self.call("GET", f"{SHEETS}/{id}", result="sheets", fields="sheets(properties)")
             self.update_sheet(id, [
                 *({"addSheet": {"properties": {"sheetId": number, "title": name, "gridProperties": {
                     "rowCount": 1000, "columnCount": 26, "frozenRowCount": frozen}}}} for number, (name, frozen) in tabs.items()),
-                *({"deleteSheet": {"sheetId": sheet["properties"]["sheetId"]}} for sheet in first)])
+                *({"deleteSheet": {"sheetId": sheet["properties"]["sheetId"]}} for sheet in first), *requests])
         except BaseException:
             self.delete_file(id)
             raise
@@ -284,6 +316,20 @@ class Google:
     def delete_calendar(self, id):
         self.call("DELETE", f"{CALENDARS}/{quote(id, safe='')}")
 
+    def events(self, id):
+        return self.list(f"{CALENDARS}/{quote(id, safe='')}/events", "items", maxResults=2500)
+
+    def save_event(self, calendar, event, id=None):
+        """id is the event that it replaces"""
+        events = f"{CALENDARS}/{quote(calendar, safe='')}/events"
+        if id:
+            self.call("PUT", f"{events}/{quote(id, safe='')}", event)
+        else:
+            self.call("POST", events, event)
+
+    def delete_event(self, calendar, id):
+        self.call("DELETE", f"{CALENDARS}/{quote(calendar, safe='')}/events/{quote(id, safe='')}")
+
     def customer(self):
         """Return the id that Google has for the school. only the groups that the user is in tell it"""
         if google_config().get("customer"):
@@ -295,7 +341,7 @@ class Google:
                               query=f"member_key_id == '{email}'").get("memberships", [])
         except GoogleError as e:
             if not e.disabled:  # that says enough
-                e.args = (f"looking up the id of your school: {e}",)
+                e.message = f"looking up the id of your school: {e}"
             raise
         school = self.email.partition("@")[2].lower()
 
@@ -347,8 +393,8 @@ class Google:
                 initialGroupConfig="WITH_INITIAL_OWNER")
         except GoogleError as e:
             if e.status == 403 and not e.disabled and not google_config().get("customer"):
-                e.args = (f"{e}. your school might not allow it. if a part of it has an id of its own, "
-                          "add customer=C... to [GOOGLE]",)
+                e.message = (f"{e}. your school might not allow it. if a part of it has an id of its own, "
+                          "add customer=C... to [GOOGLE]")
             raise
         return self.finish(operation, f"making the group {address}", is_there).get("name")
 
@@ -364,6 +410,23 @@ class Google:
 
         operation = self.call("DELETE", f"{IDENTITY}/{name or self.find_group(address)}")
         self.finish(operation, f"deleting the group {address}", is_gone)
+
+    def send_mail(self, raw):
+        self.call("POST", f"{GMAIL}/messages/send", {"raw": raw})
+
+    def find_threads(self, query):
+        """Return the ids"""
+        return [thread["id"] for thread in self.list(f"{GMAIL}/threads", "threads", q=query, maxResults=500)]
+
+    def read_thread(self, id):
+        """Return the subject, and when the last message came, in milliseconds"""
+        messages = self.call("GET", f"{GMAIL}/threads/{id}", result="messages", format="metadata", metadataHeaders="Subject")
+        headers = messages[0].get("payload", {}).get("headers", [])
+        return next((header["value"] for header in headers if header["name"].lower() == "subject"), ""), max(
+            int(message["internalDate"]) for message in messages)
+
+    def archive_thread(self, id):
+        self.call("POST", f"{GMAIL}/threads/{id}/modify", {"removeLabelIds": ["INBOX"]})
 
     def check_gmail(self):
         self.call("GET", f"{GMAIL}/profile")
