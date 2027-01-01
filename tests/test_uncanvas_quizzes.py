@@ -259,7 +259,7 @@ class TestUpload:
             ["domain name System", "domain name system", "DOMAIN NAME SYSTEM", "Domain name system", "Domain Name System"], ["TCP", "tcp", "Tcp"], ["80"]]
         assert "questions 1, 2: Google compares upper and lower case" in output
 
-    @pytest.mark.parametrize("condition", ['<varequal respident="response1"/>', equal("about 16"), number(None, "", "3")])
+    @pytest.mark.parametrize("condition", ['<varequal respident="response1"/>', equal("about 16"), number(None, "", "3"), equal("inf"), equal("NaN")])
     def test_number_that_is_none(self, fake, course, package, condition):
         assignment, output = upload(course, package(question("numerical_question", "<p>a</p>", condition=condition), CHOICE))
         assert "correctAnswers" not in questions(fake, assignment)[0][1]["grading"] and "question 1: you have to grade it" in output
@@ -274,6 +274,13 @@ class TestUpload:
     def test_group_that_is_too_small(self, course, package):
         assignment, output = upload(course, package(group(3, "2.0", question("essay_question", "<p>a</p>"))))
         assert assignment.points_possible == 6 and "2 questions of 2 points are missing" in output
+
+    @pytest.mark.parametrize("type", ["survey", "graded_survey"])
+    def test_questions_of_a_survey(self, fake, course, package, type):
+        """they have no points, or students would see that they didn't get them"""
+        assignment, output = upload(course, package(CHOICE, question("essay_question", "<p>a</p>", points="0.5"), quiz_type=type, points_possible="10.0"))
+        assert [asked["grading"]["pointValue"] for _, asked in questions(fake, assignment)] == [0, 0] and assignment.form["scale"] == 1
+        assert ("everybody who answers gets all of the points" in output) == (type == "graded_survey")
 
     def test_points_of_a_survey(self, course, package):
         """canvas gives all of them to everybody who answers, and the questions have none"""

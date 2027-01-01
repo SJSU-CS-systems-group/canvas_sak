@@ -13,13 +13,15 @@ from canvas_sak.uncanvas import google
 from canvas_sak.uncanvas.course import CourseError, now, parse_utc, to_utc
 from canvas_sak.xml_util import format_points
 
-ROSTER, GRADES, COMMENTS, RUBRIC_SCORES = 1, 2, 3, 4
+ROSTER, GRADES, COMMENTS, RUBRIC_SCORES, QUIZ_SCORES = 1, 2, 3, 4, 5
 CURRENT, FINAL = "Current score", "Final score"
 # number of each tab: its name, and its first columns
 TABS = {ROSTER: ("Roster", ["Name", "Email", "Login", "Student ID", "Section", "Role"]),
         GRADES: ("Grades", ["Name", "Email", "Section", CURRENT, FINAL]),
         COMMENTS: ("Comments", ["Email", "Assignment ID", "Assignment", "Author", "Date", "Comment"]),
-        RUBRIC_SCORES: ("Rubric scores", ["Email", "Assignment ID", "Assignment", "Criterion ID", "Criterion", "Points", "Comment"])}
+        RUBRIC_SCORES: ("Rubric scores", ["Email", "Assignment ID", "Assignment", "Criterion ID", "Criterion", "Points", "Comment"]),
+        # Grade is what was put in Grades. if that is different now, somebody changed it
+        QUIZ_SCORES: ("Quiz scores", ["Email", "Assignment ID", "Assignment", "Answers", "Last answer", "Score", "Fudge points", "Grade"])}
 # the rows that Grades has before the students. COUNTS has the id of the group if the assignment is part of the totals
 IDS, GROUPS, COUNTS, POINTS = 1, 2, 3, 4
 LABELS = {IDS: "Assignment ID", GROUPS: "Group", COUNTS: "Counts in group", POINTS: "Points"}
@@ -57,6 +59,7 @@ def column_name(column):
 
 class Table:
     """A tab. what is put in it is only in changes until it is sent"""
+    is_new = False
 
     def __init__(self, sheet):
         self.number = sheet["properties"]["sheetId"]
@@ -77,6 +80,15 @@ class Table:
         used = {*self.entered, *self.cells, *self.errors}  # a formula can have an error, or show nothing
         self.height = max((row for row, _ in used), default=-1) + 1
         self.width = max((column for _, column in used), default=-1) + 1
+
+    @classmethod
+    def missing(cls, number):
+        """Return a tab that the sheet doesn't have yet. it gets there with the first change"""
+        title, names = TABS[number]
+        header = [{"values": [{"effectiveValue": {"stringValue": name}} for name in names]}]
+        table = cls({**google.add_tab(number, title, 1)["addSheet"], "data": [{"rowData": header}]})
+        table.is_new = True
+        return table
 
     def parse(self, value):
         if not value or "errorValue" in value:
@@ -126,6 +138,9 @@ class Table:
     def requests(self):
         """Return what Google needs to make the changes"""
         needed = []
+        if self.is_new and self.changes:
+            needed.append(google.add_tab(self.number, self.title, 1))
+            self.changes.update({(0, column): name for (_, column), name in self.cells.items()})
         # it can't write outside of the grid. there is some space left for the next time
         for axis, dimension, count, space in (0, "ROWS", "rowCount", 200), (1, "COLUMNS", "columnCount", 20):
             missing = max((place[axis] + 1 for place in self.changes), default=0) - self.grid[count]
@@ -270,6 +285,7 @@ class Gradebook:
         self.new_grades = {}  # (email, assignment id): value
         self.new_comments = []  # ((email, assignment id), text)
         self.new_rubric_scores = {}  # (email, assignment id, criterion id): {"points", "comments"}
+        self.new_quiz_scores = {}  # (email, assignment id): {name of the column: value}
         self.deleted_comments = []  # [email, assignment id, author, date, text]
         self._google = self._tables = None
         self._entries = {}  # the rows that entries() found in the tables
@@ -300,6 +316,8 @@ class Gradebook:
             raise CourseError(f"{self.course.name} has no gradebook yet. make it with: uncanvas-sak sync")
         tables = {sheet["properties"]["sheetId"]: Table(sheet) for sheet in self.call("read_sheet", self.id)}
         for number, (title, _) in TABS.items():
+            if number == QUIZ_SCORES and number not in tables:  # an older version made the gradebook
+                tables[number] = Table.missing(number)
             if number not in tables:
                 raise CourseError(f"the gradebook has no {title} any more. get it back with File > Version history")
         return tables
@@ -401,7 +419,7 @@ class Gradebook:
     def addresses(tables):
         """Return the emails that have something in the gradebook"""
         return set(Gradebook.rows(tables)).union(
-            email.lower() for number in (COMMENTS, RUBRIC_SCORES) for _, (email,) in tables[number].rows(["Email"]) if email)
+            email.lower() for number in (COMMENTS, RUBRIC_SCORES, QUIZ_SCORES) for _, (email,) in tables[number].rows(["Email"]) if email)
 
     @staticmethod
     def columns(tables):
@@ -415,6 +433,11 @@ class Gradebook:
         tables = tables or self.tables
         column = self.columns(tables).get(assignment_id)
         return {email: tables[GRADES].get(row, column) for email, row in self.student_rows(tables).items()}
+
+    def formulas(self, assignment_id):
+        """Return the emails of the students whose grade is a formula. the tool itself doesn't write one"""
+        column = self.columns(self.tables).get(assignment_id)
+        return {email for email, row in self.student_rows(self.tables).items() if isinstance(self.tables[GRADES].entered.get((row, column)), Formula)}
 
     def student_rows(self, tables):
         """as rows, without who left the course"""
@@ -542,7 +565,7 @@ class Gradebook:
         return (len(rows) - before[0], len(columns) - before[1]) if table.changes else None
 
     def is_changed(self):
-        return bool(self.new_grades or self.new_comments or self.new_rubric_scores or self.deleted_comments)
+        return bool(self.new_grades or self.new_comments or self.new_rubric_scores or self.new_quiz_scores or self.deleted_comments)
 
     def save(self):
         """Write what the commands changed, at once or not at all"""
@@ -574,8 +597,10 @@ class Gradebook:
                 tables[COMMENTS].append(TABS[COMMENTS][1], [email, id, names[id], author, date, comment])
         if self.new_rubric_scores:
             self.put_rubric_scores(tables[RUBRIC_SCORES], names)
+        if self.new_quiz_scores:
+            self.put_quiz_scores(seen[QUIZ_SCORES], tables[QUIZ_SCORES], names)
         self.send(tables)
-        self.new_grades, self.new_comments, self.new_rubric_scores, self.deleted_comments = {}, [], {}, []
+        self.new_grades, self.new_comments, self.new_rubric_scores, self.new_quiz_scores, self.deleted_comments = {}, [], {}, {}, []
 
     def clear_comments(self, table):
         """somebody can have sorted them since they were read, so the number of the row is not enough"""
@@ -589,6 +614,20 @@ class Gradebook:
                     self.deleted_comments.remove(comment)
                     for name in TABS[COMMENTS][1]:
                         table.put(row, table.column(name), None)
+
+    def put_quiz_scores(self, seen, table, names):
+        """seen is the same tab as it was before"""
+        old, places = ({(email.lower(), id): row for row, (email, id) in which.rows(["Email", "Assignment ID"])} for which in (seen, table))
+        for (email, id), entry in self.new_quiz_scores.items():
+            row = places.get((email, str(id)))
+            before, fudge_points = (which.get(rows.get((email, str(id))), which.column("Fudge points")) for which, rows in ((seen, old), (table, places)))
+            if before != fudge_points:
+                raise CourseError(f"somebody changed the fudge points of {email} for {names[id]} at the same time, so nothing was saved. run it again")
+            if row is None:
+                table.append(TABS[QUIZ_SCORES][1], [email, id, names[id], *entry.values()])
+            else:
+                for name, value in entry.items():
+                    table.put(row, table.column(name), value)
 
     def put_rubric_scores(self, table, names):
         graded = {(email, str(id)) for email, id, _ in self.new_rubric_scores}

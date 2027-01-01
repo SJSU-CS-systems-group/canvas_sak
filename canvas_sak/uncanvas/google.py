@@ -62,6 +62,12 @@ class GoogleError(click.ClickException):
         return f"Google: {self.message}"
 
 
+def add_tab(number, name, frozen):
+    """Return what a sheet needs to get a tab. frozen is how many rows stay at the top"""
+    return {"addSheet": {"properties": {"sheetId": number, "title": name, "gridProperties": {
+        "rowCount": 1000, "columnCount": 26, "frozenRowCount": frozen}}}}
+
+
 def edit_url(form):
     return f"https://docs.google.com/forms/d/{form}/edit"
 
@@ -295,14 +301,18 @@ class Google:
             warn(f"there is a form that is not used, and could not be deleted: {edit_url(id)} {e.format_message()}")
 
     def read_questions(self, form_id):
-        """Return {id: question with title and is_file}"""
+        """Return {id: question with title, is_file, points, and has_key, which is whether Google can grade it}"""
         found = {}
+
+        def add(title, question):
+            grading = question.get("grading", {})
+            found[question["questionId"]] = SimpleNamespace(
+                title=title, is_file="fileUploadQuestion" in question, points=grading.get("pointValue", 0), has_key="correctAnswers" in grading)
         for item in self.call("GET", f"{FORMS}/{form_id}").get("items", []):
             if "questionItem" in item:
-                question = item["questionItem"]["question"]
-                found[question["questionId"]] = SimpleNamespace(title=item.get("title", ""), is_file="fileUploadQuestion" in question)
+                add(item.get("title", ""), item["questionItem"]["question"])
             for question in item.get("questionGroupItem", {}).get("questions", []):  # the rows of a grid
-                found[question["questionId"]] = SimpleNamespace(title=question.get("rowQuestion", {}).get("title", ""), is_file=False)
+                add(question.get("rowQuestion", {}).get("title", ""), question)
         return found
 
     def download(self, id, type):
@@ -408,8 +418,7 @@ class Google:
         try:
             first = self.call("GET", f"{SHEETS}/{id}", result="sheets", fields="sheets(properties)")
             self.update_sheet(id, [
-                *({"addSheet": {"properties": {"sheetId": number, "title": name, "gridProperties": {
-                    "rowCount": 1000, "columnCount": 26, "frozenRowCount": frozen}}}} for number, (name, frozen) in tabs.items()),
+                *(add_tab(number, name, frozen) for number, (name, frozen) in tabs.items()),
                 *({"deleteSheet": {"sheetId": sheet["properties"]["sheetId"]}} for sheet in first), *requests])
         except BaseException:
             self.delete_file(id)

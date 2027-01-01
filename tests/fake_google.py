@@ -179,7 +179,7 @@ class FakeGoogle:
                 if problem:
                     return self.response(400, {"error": {"code": 400, "message": problem}})
                 if "questionItem" in change["item"]:
-                    change["item"]["questionItem"]["question"]["questionId"] = f"q{next(self.ids)}"
+                    change["item"]["questionItem"]["question"]["questionId"] = f"{next(self.ids):08x}"
                 self.files[id]["items"].append(change["item"])
             elif kind == "updateFormInfo":
                 assert set(change["updateMask"].split(",")) == set(change["info"])
@@ -227,18 +227,41 @@ class FakeGoogle:
         form = self.files[id]
         assert form["published"] and form["accepting"] and any(p.get("view") == "published" and (
             p["type"] == "anyone" or email.endswith("@" + p["domain"])) for p in form["permissions"])
-        ids = [question["questionId"] for item in self.files[id]["items"] for question in (
-            [item["questionItem"]["question"]] if "questionItem" in item else item.get("questionGroupItem", {}).get("questions", []))]
         answers = {}
-        for question, text in zip(ids, texts):
+        for asked, text in zip(self.asked(id), texts):
+            question = asked["questionId"]
             several = text if isinstance(text, list) else [text]
             if text is not None and isinstance(several[0], dict):
                 answers[question] = {"questionId": question, "fileUploadAnswers": {"answers": several}}
             elif text is not None:
                 answers[question] = {"questionId": question, "textAnswers": {"answers": [{"value": value} for value in several]}}
-        form["responses"].append({
+            if text is not None and "grading" in asked:
+                # it compares upper and lower case, and says nothing about 0 points, or if somebody has to grade it
+                right = [key["value"] for key in asked["grading"].get("correctAnswers", {}).get("answers", [])]
+                is_right = set(several) == set(right) if asked.get("choiceQuestion", {}).get("type") == "CHECKBOX" else text in right
+                answers[question]["grade"] = {"score": asked["grading"]["pointValue"], "correct": True} if is_right else {}
+        form["responses"].append(self.add_total({
             "responseId": f"r{next(self.ids)}", "respondentEmail": email, "createTime": time, "lastSubmittedTime": time,
-            **({"answers": answers} if answers else {})})
+            **({"answers": answers} if answers else {})}))
+
+    def asked(self, id):
+        return [question for item in self.files[id]["items"] for question in (
+            [item["questionItem"]["question"]] if "questionItem" in item else item.get("questionGroupItem", {}).get("questions", []))]
+
+    @staticmethod
+    def add_total(response):
+        """there is none for 0 points"""
+        total = sum(answer.get("grade", {}).get("score", 0) for answer in response.get("answers", {}).values())
+        response.pop("totalScore", None)
+        return {**response, **({"totalScore": total} if total else {})}
+
+    def grade(self, id, email, number, score, feedback=None):
+        """as the instructor does it in the form, for the last answer of a student"""
+        responses = self.files[id]["responses"]
+        place = max(i for i, response in enumerate(responses) if response["respondentEmail"] == email)
+        grade = {**({"score": score} if score else {}), **({"feedback": {"text": feedback}} if feedback else {})}
+        responses[place]["answers"][self.asked(id)[number]["questionId"]]["grade"] = grade
+        responses[place] = self.add_total(responses[place])
 
     def copy_file(self, body, params, id):
         """only for forms. nobody can answer the copy before it is published"""
@@ -253,7 +276,7 @@ class FakeGoogle:
     def add_file_question(self, id):
         """as the user does it by hand, because programs can't"""
         self.files[id]["items"].append({"title": "Your files", "questionItem": {"question": {
-            "questionId": f"q{next(self.ids)}", "fileUploadQuestion": {"types": ["ANY"], "maxFiles": 10}}}})
+            "questionId": f"{next(self.ids):08x}", "fileUploadQuestion": {"types": ["ANY"], "maxFiles": 10}}}})
 
     def upload(self, name, content, type="text/plain"):
         """Return what a student answers with a file. only a login that can see all of the files can read it"""

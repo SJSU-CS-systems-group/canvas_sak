@@ -14,13 +14,15 @@ from canvas_sak.quiz_to_text2qti import (Unsupported, correct_choices, metadata,
                                          short_answers, show_number)
 from canvas_sak.uncanvas import google
 from canvas_sak.uncanvas.course import CourseError, Quiz, now, parse_utc, same_title
+from canvas_sak.uncanvas.quiz_scores import has_points, warn_points
 from canvas_sak.uncanvas.site import Site
 from canvas_sak.xml_util import child_text, format_points, parse_xml
 
 DESCRIPTION = "sign in with the email address that your instructor has for you, or nobody can see that it is from you."
 BLOCKS = {"p", "div", "ul", "ol", "li", "table", "tr", "pre", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6"}
 # the settings that update-quiz shows
-SETTINGS = ("quiz_type", "allowed_attempts", "shuffle_answers", "show_correct_answers", "hide_results", "one_time_results")
+SETTINGS = ("quiz_type", "allowed_attempts", "shuffle_answers", "show_correct_answers", "hide_results", "one_time_results",
+            "scoring_policy")
 MAX_SCALE = 100
 MEDIA = ("iframe", "video", "audio", "object", "embed", "svg")
 
@@ -96,15 +98,11 @@ class FormQuiz:
         self.problems = {}  # what is wrong: the numbers of the questions
         self.missing = []  # the (number, points) of questions of banks that are not in the file
         questions = list(self.questions(qti, banks))
-        is_survey = self.settings.get("quiz_type") == "survey"
-        if is_survey:  # a file can have points, but nobody gets them
-            questions, self.missing = [(item, 0) for item, _ in questions], [(pick, 0) for pick, _ in self.missing]
         self.count = sum(not self.is_text(item) for item, _ in questions)
         self.points = sum(points for _, points in questions) + sum(pick * points for pick, points in self.missing)
-        if self.settings.get("quiz_type") == "graded_survey":  # everybody who answers gets all of them
-            self.points = float(child_text(meta, "points_possible") or self.points)
-        elif is_survey:
-            self.points = None
+        if self.settings.get("quiz_type") in ("survey", "graded_survey"):  # a file can have points for the questions, but nobody gets them
+            self.points = float(child_text(meta, "points_possible") or self.points) if self.settings["quiz_type"] == "graded_survey" else None
+            questions, self.missing = [(item, 0) for item, _ in questions], [(pick, 0) for pick, _ in self.missing]
         # Google only has whole points
         self.scale = next((scale for scale in range(1, MAX_SCALE) if all(
             abs(points * scale - round(points * scale)) < 1e-6 for points in [*(p for _, p in questions), *(p for _, p in self.missing)])), MAX_SCALE)
@@ -289,17 +287,48 @@ class FormQuiz:
                                             ("an access code", child_text(meta, "access_code"))) if is_set]
         if limits:
             warn(f"a form can't have {', or '.join(limits)}")
-        attempts = self.settings.get("allowed_attempts", 1)  # as in canvas
-        if attempts > 0:
-            warn(f"the quiz allows {attempts} attempt{'' if attempts == 1 else 's'}, but students can answer a form as often as they want"
-                 + (f". to change that, turn on Limit to 1 response in the settings of {url}" if attempts == 1 else ""))
+        warn_attempts(self.settings.get("allowed_attempts", 1), url)  # as in canvas
+        if self.settings.get("quiz_type") == "graded_survey":
+            info("the questions of a survey have no points. everybody who answers gets all of the points of the quiz")
         if (child_text(meta, "show_correct_answers") == "false"
                 or any(child_text(meta, name) == "true" for name in ("show_correct_answers_last_attempt", "one_time_results"))
                 or any(child_text(meta, name) for name in ("hide_results", "show_correct_answers_at", "hide_correct_answers_at"))):
-            warn("students must not see the right answers, or not always, but a program can't tell Google that. before the quiz opens, go to Settings "
-                 f"in {url}, and set Release grades to later, or turn off what they can see")
+            warn_answers(url)
         if self.scale > 1:
             warn(f"Google only has whole points, so the points in the form are {self.scale} times what they are in the course")
+
+
+# what a program can't tell Google
+
+def warn_attempts(attempts, url):
+    if attempts > 0:
+        warn(f"the quiz allows {attempts} attempt{'' if attempts == 1 else 's'}, but students can answer a form as often as they want. only the first "
+             + (f"one counts. to change that, turn on Limit to 1 response in the settings of {url}" if attempts == 1 else f"{attempts} count"))
+
+
+def warn_answers(url):
+    warn("students must not see the right answers, or not always, but a program can't tell Google that. before the quiz opens, go to Settings "
+         f"in {url}, and set Release grades to later, or turn off what they can see")
+
+
+def explain(quiz, changes):
+    """Do what else belongs to changes of a quiz, and say what the user has to do in the form"""
+    assignment = quiz.assignment
+    if not assignment or not assignment.form:
+        return
+    url = google.edit_url(assignment.form["id"])
+    if "quiz_type" in changes:
+        if quiz.is_graded != (assignment.grading_type != "not_graded"):
+            assignment.edit({"grading_type": "points" if quiz.is_graded else "not_graded"})
+        if quiz.quiz_type == "assignment" and not has_points(google.connect(["files"]).read_questions(assignment.form["id"])):
+            warn_points(quiz)
+        elif quiz.is_graded and not assignment.points_possible:
+            warn(f"{quiz.title} has no points yet. give it some with update-assignment --points")
+    if "allowed_attempts" in changes:
+        warn_attempts(quiz.allowed_attempts, url)
+    if {"hide_results", "one_time_results", "show_correct_answers"}.intersection(changes) and (
+            quiz.hide_results or quiz.one_time_results or not quiz.show_correct_answers):
+        warn_answers(url)
 
 
 # files of canvas and text2qti
@@ -352,11 +381,12 @@ def import_quizzes(course, path, remember):
                 quiz.title = empty.title  # somebody typed it, and it is the same in the other files of the course
             # an empty one can be there from a quiz that was replaced, with other settings
             params = {**Quiz.settings, "title": quiz.title, "question_count": quiz.count, **quiz.settings}
-            document = empty.edit(params) if empty else course.create_quiz(params)
+            document = empty or course.create_quiz(params)
+            if empty:
+                empty.update(params)
             assignment = course.create_assignment({
                 "name": quiz.title, "description": quiz.html, "submission_types": ["online_quiz"], "points_possible": quiz.points,
-                # canvas has no grades for the others
-                "grading_type": "points" if document.quiz_type in ("assignment", "graded_survey") else "not_graded",
+                "grading_type": "points" if document.is_graded else "not_graded",
                 "quiz_id": document.id, **quiz.dates})
             forms[assignment.id] = {"id": id, "url": url, "scale": quiz.scale}
     except BaseException:

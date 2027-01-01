@@ -90,7 +90,7 @@ def test_they_are_found():
     ("cd x && canvas-sak list-courses --bad", True), ("canvas-sak list-courses | canvas-sak list-courses --bad", True),
     ("canvas-sak list-courses \\\n  --bad", True), ("canvas-sak", False), ("canvas-sak # nothing", False),
     ("uncanvas-sak announcement post CS --subject a --message b", False), ("uncanvas-sak announcement create CS", True),
-    ("uncanvas-sak quiz CS", True), ("canvas-sak list-students CS --emails", False),
+    ("uncanvas-sak grade-discussion CS", True), ("canvas-sak list-students CS --emails", False),
     ("pip install canvas-sak --bad", False), ("canvas-sak settings-navigation update CS < nav.txt --bad", True),
     ("canvas-sak list-courses > a.txt --bad", True), ("< a.txt canvas-sak list-courses --bad", True),
     ("TZ=UTC canvas-sak list-courses --bad", True), ("TZ=UTC canvas-sak list-courses", False),

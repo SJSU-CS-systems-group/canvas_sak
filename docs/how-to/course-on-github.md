@@ -6,8 +6,7 @@ content is in a private repo on github, and the students see a public web site.
 the students and their grades are in a google sheet that only you can see, and what is due is in a google
 calendar.
 
-**it is not finished.** discussions don't work yet, and the scores of quizzes don't get into the gradebook yet: `uncanvas-sak --help` says "not yet" for those
-commands.
+**it is not finished.** discussions don't work yet: `uncanvas-sak --help` says "not yet" for what doesn't.
 
 ## before you start
 
@@ -177,7 +176,8 @@ need. then upload the new one. the next `sync` closes the old form.
 `upload-qti-quiz` lists what a form can't have, with the number of the question:
 
 - a time limit, one question at a time, and an access code
-- a number of attempts. for one attempt, turn on `Limit to 1 response` in the settings of the form
+- a number of attempts. only the first ones count, but students can answer as often as they want. for one attempt, turn on
+  `Limit to 1 response` in the settings of the form
 - **a question group that picks different questions for each student.** the upload picks them at random, and everybody gets
   the same ones
 - short answers that are right in any mix of upper and lower case. google compares them exactly, so the form has the usual ways
@@ -189,6 +189,19 @@ need. then upload the new one. the next `sync` closes the old form.
   right answers, google gives all of the points or none
 - **whether students see the right answers.** google shows them after a student answered, if you don't change `Release
   grades` in the settings of the form
+
+**`sync` also puts the scores in the gradebook.** it takes the best attempt, or what the quiz had in canvas: the last one, or the
+average. what was sent after the deadline of the student doesn't count, and `sync` says whose it was. the details are in the
+`Quiz scores` tab of the gradebook.
+
+- google can't grade an essay. give it points in the form, in `Responses`. until then `sync` says who is waiting, and that
+  attempt has no score. **for 0 points, also write feedback**, because google doesn't tell `sync` the difference between 0 points and not
+  graded
+- a grade that you change by hand in `Grades` stays. to get the one of the form back, delete it
+- `set-fudge-points` adds points to the scores. google can't change those, so they are in the `Quiz scores` tab
+- `update-quiz` changes the attempts and the type of a quiz. what students see after the quiz is a setting of the form, so it
+  tells you what to change there
+- `quiz` shows the answers. google only has what was handed in, and not when each question was answered, so all times are 00:00
 
 ### calendar
 
