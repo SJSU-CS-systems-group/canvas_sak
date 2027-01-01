@@ -232,7 +232,9 @@ class TestUpload:
         assert assignment.points_possible == 11
 
     @pytest.mark.parametrize("settings, is_hidden", [({}, False), ({"show_correct_answers": "false"}, True), ({"hide_results": "always"}, True),
-                                                     ({"show_correct_answers_at": "2026-02-05T18:00:00"}, True), ({"show_correct_answers_last_attempt": "true"}, True)])
+                                                     ({"show_correct_answers_at": "2026-02-05T18:00:00"}, True), ({"show_correct_answers_last_attempt": "true"}, True),
+                                                     ({"hide_correct_answers_at": "2026-02-05T18:00:00"}, True), ({"one_time_results": "true"}, True),
+                                                     ({"one_time_results": "false", "show_correct_answers_last_attempt": "false", "hide_results": ""}, False)])
     def test_answers_that_students_must_not_see(self, course, package, settings, is_hidden):
         assert ("Release grades" in upload(course, package(CHOICE, **settings))[1]) == is_hidden
 

@@ -228,9 +228,10 @@ class FormQuiz:
         if attempts > 0:
             warn(f"the quiz allows {attempts} attempt{'' if attempts == 1 else 's'}, but students can answer a form as often as they want"
                  + (f". to change that, turn on Limit to 1 response in the settings of {url}" if attempts == 1 else ""))
-        if (child_text(meta, "show_correct_answers") == "false" or child_text(meta, "show_correct_answers_last_attempt") == "true"
-                or child_text(meta, "hide_results") or child_text(meta, "show_correct_answers_at")):
-            warn("students must not see the right answers, but a program can't tell Google that. before the quiz opens, go to Settings "
+        if (child_text(meta, "show_correct_answers") == "false"
+                or any(child_text(meta, name) == "true" for name in ("show_correct_answers_last_attempt", "one_time_results"))
+                or any(child_text(meta, name) for name in ("hide_results", "show_correct_answers_at", "hide_correct_answers_at"))):
+            warn("students must not see the right answers, or not always, but a program can't tell Google that. before the quiz opens, go to Settings "
                  f"in {url}, and set Release grades to later, or turn off what they can see")
         if self.scale > 1:
             warn(f"Google only has whole points, so the points in the form are {self.scale} times what they are in the course")
