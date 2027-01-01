@@ -33,9 +33,6 @@ def grade_discussion(course_name, assignment_name, dryrun, min_words, points_com
         info(f"grading {assignment_data['title']}")
         assignment = course.get_assignment(assignment_data['assignment_id'])
         due_at_date = getattr(assignment, "due_at_date", None)  # canvas doesn't have it without a due date
-        if due_at_date and due_at_date > now:
-            warn(f"{assignment_data['title']} not due: skipping")
-            continue
         submissions = assignment.get_submissions()
         grades = {}
         not_due = []
@@ -48,14 +45,14 @@ def grade_discussion(course_name, assignment_name, dryrun, min_words, points_com
         # without going through the submissions
         for s in submissions:
             processed += 1
-            if not hasattr(s, "discussion_entries"):
-                skipped += 1
-                continue
-
             # sections can have their own dates. there is no cached_due_date_date without a due date
             student_due = getattr(s, "cached_due_date_date", None) if hasattr(s, "cached_due_date") else due_at_date
             if student_due and student_due > now:
                 not_due.append(str(s.user_id))
+                continue
+
+            if not hasattr(s, "discussion_entries"):
+                skipped += 1
                 continue
 
             grade = 0
@@ -70,7 +67,11 @@ def grade_discussion(course_name, assignment_name, dryrun, min_words, points_com
 
             grades[s] = grade
 
-        if skipped == processed:
+        if not_due and len(not_due) == processed:
+            warn(f"{assignment_data['title']} not due: skipping")
+            continue
+
+        if skipped == processed - len(not_due):
             error(f"'{assignment.name}' doesn't appear to be a discussion assignment")
             sys.exit(2)
 

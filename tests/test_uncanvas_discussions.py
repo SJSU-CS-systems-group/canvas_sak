@@ -153,6 +153,14 @@ class TestGroup:
             update(course)
             assert members(fake) == {"it@school.edu", "Prof@school.edu", ANN, BOB, CY, TESS}
 
+    def test_group_of_another_teacher(self, fake, course):
+        """who has no students in it yet"""
+        course.create_discussion_topic(title="Week 1", message="x")
+        group = google.connect(["groups"]).create_group(GROUP, "x", "customers/C01")
+        fake.members[group] = {"1": ("other@school.edu", ["OWNER", "MEMBER"])}
+        result = run(sync, course, "--no-dryrun")
+        assert result.exit_code == 1 and f"there is a group {GROUP} already" in result.output and "--group" in result.output
+
     def test_group_that_was_made_by_hand(self, fake, course):
         """for a school where only some people can make one, or if the answer of Google got lost"""
         course.create_discussion_topic(title="Week 1", message="x")
@@ -289,6 +297,14 @@ class TestPosts:
         update(course)
         assert len(fake.mails) == 2
 
+    def test_available_earlier_than_planned(self, fake, course, discuss):
+        """the date of the assignment counts, as the one when it closes. without one, the one of the discussion does"""
+        discuss("Other")
+        for title, dates in ("One", {"unlock_at": at(-1)}), ("Two", {"unlock_at": at(5)}), ("Three", {}):
+            course.create_discussion_topic(title=title, message="x", delayed_post_at=at(50), assignment={"due_at": at(9), **dates})
+        update(course)
+        assert [mail["subject"] for mail in fake.mails] == ["Other", "One"]
+
     def test_published_with_its_assignment(self, fake, course, discuss):
         """there is no command to change a discussion"""
         discuss("Other")
@@ -380,6 +396,11 @@ class TestGrades:
         output = command(course, grade_discussion, "Week", "--no-dryrun").output
         # a grade for somebody who still has time would look final
         assert grades(course) == {"Ann": 1, "Bob": None, "=Cy(1)": 0} and "is not due for bob@school.test yet" in output
+        due = assignment.due_at
+        assignment.edit({"due_at": at(5)})  # which is only the one of who is in no section
+        output = command(course, grade_discussion, "Week", "--no-dryrun").output
+        assert grades(course) == {"Ann": 1, "Bob": None, "=Cy(1)": 0} and "bob@school.test, cy@school.test yet" in output
+        assignment.edit({"due_at": due})
         assignment.get_override(override["id"]).edit({"due_at": None})
         command(course, grade_discussion, "Week", "--no-dryrun")
         assert grades(course) == {"Ann": 1, "Bob": 1, "=Cy(1)": 0}
@@ -481,7 +502,7 @@ class TestOwnText:
         "mine\n\nOn Fri, Jan 1, 2027 at 3:04 PM 'Ann Ames' via cs-1-discussions <\ncs-1@school.edu> wrote:\n\n> QUOTED\n",
         "mine\n\nAm Fr., 1. Jan. 2027 um 15:04 Uhr schrieb Ann <ann@school.test>:\n\n> QUOTED\n",
         "mine\n{QUOTE}\n> QUOTED\n", "mine\nOn Friday Ann wrote:\n> QUOTED\n",
-        "mine\nOn Fri, Jan 1, 2027 at 3:04 PM Ann Ames\n<ann7@school.test> wrote:\n> QUOTED\n",
+        "mine\nOn Fri, Jan 1, 2027 at 3:04 PM Ann Ames Of Section B\n<ann7@school.test> wrote:\n> QUOTED\n",
         "mine\nOn Fri, Jan 1, 2027 at 3:04 PM 'Ann Ames' via cs-1-discussions <\ncs-1@school.edu> wrote:\n> QUOTED\n",
         "mine\n\n-- \nBob Bell\nQUOTED\n", "mine\n\n-----Original Message-----\nFrom: QUOTED\nQUOTED\n",
         "mine\n________________________________\nFrom: Ann\nSent: Friday\nQUOTED\n", "mine\r\n\r\nFrom: Ann\r\nSent: Friday\r\nQUOTED\r\n"])
@@ -490,7 +511,9 @@ class TestOwnText:
 
     @pytest.mark.parametrize("text", [
         "cable 42\nOn Friday Ann wrote:\n> QUOTED\n", "cable 42\nAnn <ann@school.test> writes:\n> QUOTED\n",
-        "From: here to there\ncable 42\n\nFrom: Ann\nSent: Friday\nQUOTED\n"])
+        "From: here to there\ncable 42\n\nFrom: Ann\nSent: Friday\nQUOTED\n",
+        "in 2024 it was cable 42\n\nOn Friday Ann wrote:\n> QUOTED\n", "in 2024 it was cable 42\nOn Friday Ann wrote:\n> QUOTED\n",
+        "at 10:30 it was cable 42\nand\nAnn <ann@school.test> wrote:\n> QUOTED\n"])
     def test_text_that_looks_like_an_introduction(self, text):
         own = self.read(text)
         assert "cable 42" in own and "QUOTED" not in own and "Ann" not in own
@@ -524,6 +547,7 @@ class TestOwnText:
         '<div dir="ltr">mine</div><div dir="ltr"><br>On Jan 1, 2027, at 3:04 PM, Ann Ames &lt;<a href="mailto:a@school.test">a@school.test</a>&gt;\n'
         'wrote:<br><br></div><blockquote type="cite">QUOTED</blockquote>',
         '<div>mine<br>On Fri, Jan 1, 2027 Ann wrote:<br><blockquote class="gmail_quote">QUOTED</blockquote></div>',
+        '<div>mine</div>\n<div>\n-----Original Message-----\n</div>\n<div>QUOTED</div>', '<div>mine</div><div>____________________ </div>QUOTED',
         '<style>QUOTED</style><div>mine</div><p></p>\n\n-- <br />\nYou received this message because QUOTED<br />\nTo unsubscribe <a href="mailto:cs-1+unsubscribe@school.edu">cs-1+unsubscribe@school.edu</a>.<br />\n'])
     def test_html(self, html):
         assert self.read("QUOTED", html) == "mine"

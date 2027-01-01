@@ -96,8 +96,10 @@ class Site:
             return not thing.is_stub()
         if kind == "Page":
             return self.is_past(thing.publish_at) if thing.publish_at else thing.published
-        if kind in ("Announcement", "Discussion"):
+        if kind == "Announcement":
             return thing.published and self.is_past(thing.delayed_post_at)
+        if kind == "Discussion":
+            return thing.published and self.is_past(self.posts(thing))
         return kind == "Assignment" and thing.published and has_page(thing)
 
     def dates(self, assignment):
@@ -110,6 +112,10 @@ class Site:
         """Return the date when the first section can see it, or None. everybody can see what is on the site"""
         dates = [dates.get("unlock_at", assignment.unlock_at) for dates in self.dates(assignment)]
         return min(dates) if all(dates) else None
+
+    def posts(self, topic):
+        """Return the own date of a discussion, or None. the one of its assignment is the one that set-due-dates changes, so it counts"""
+        return None if topic.assignment and self.opens(topic.assignment) else topic.delayed_post_at
 
     def closes(self, assignment):
         """Return the date when the last section can't hand it in any more, or None"""
@@ -133,8 +139,8 @@ class Site:
         dates = []
         if type(thing).__name__ == "Assignment" and self.opens(thing):
             dates.append(self.opens(thing))
-        if type(thing).__name__ == "Assignment" and thing.discussion and thing.discussion.delayed_post_at:
-            dates.append(thing.discussion.delayed_post_at)
+        if type(thing).__name__ == "Assignment" and thing.discussion and self.posts(thing.discussion):
+            dates.append(self.posts(thing.discussion))
         modules = self.in_modules.get((type(thing), thing.id))
         if modules is not None:
             opening = [m.unlock_at for m in modules if m.published]

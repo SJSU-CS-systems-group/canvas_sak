@@ -70,9 +70,9 @@ def find_unused_group(course, client, address):
         if e.status != 403:
             raise
         raise taken(address)
-    if any(roles == {"MEMBER"} for email, roles in there.items() if email != me):
+    if me not in there or any(roles == {"MEMBER"} for email, roles in there.items() if email != me):
         raise taken(address)
-    if not there.get(me, set()).intersection(MANAGERS):
+    if not there[me].intersection(MANAGERS):
         raise CourseError(f"you have to be an owner or manager of the group {address}")
     other = re.search(re.escape(MARK) + r"(\d+)", client.describe_group(id))
     if other and int(other[1]) != course.id:
@@ -267,7 +267,10 @@ BLOCKS = ["blockquote", "div", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "li", "
 # what Google puts at the end, in any language: it has the address to leave the group
 FOOTER = re.compile(r"^-- ?\n(?:(?!^-- ?\n).)*\+unsubscribe@.*", re.DOTALL | re.MULTILINE)
 # everything after one of these is not theirs: a signature, and what Outlook answers
-REST = re.compile(r"^(?:-- |-{2,} ?Original Message ?-{2,}|_{10,}|From: [^\n]+\n(?:Sent|Date): [^\n]+)$.*", re.DOTALL | re.MULTILINE)
+REST = re.compile(r"^(?:-- |-{2,} ?Original Message ?-{2,} *|_{10,} *|From: [^\n]+\n(?:Sent|Date): [^\n]+)$.*", re.DOTALL | re.MULTILINE)
+
+# programs only break lines that would be longer than this, or than a bit more
+WIDTH = 65
 
 
 def to_lines(html):
@@ -297,8 +300,12 @@ def without_quotes(text):
         while own and not own[-1].strip():
             own.pop()
         if own and re.search(r"(?:@\S*|\b(?:wrote|writes)) ?:$", own[-1].rstrip()):
-            # it can have up to 3 lines, and there doesn't have to be an empty one before it. it starts in the line with the time or year
-            starts = [start for start in range(1, 4) if re.search(r"\b(?:\d\d?[:.]\d\d|20\d\d)\b", " ".join(own[-start:]))]
+            # a program breaks it into up to 3 lines if it is long, and there doesn't have to be an empty one before it. it starts in
+            # the line with the time or year
+            count = 1
+            while count < min(3, len(own)) and own[-count - 1].strip() and len(own[-count - 1]) + len(own[-count].split()[0]) >= WIDTH:
+                count += 1
+            starts = [start for start in range(1, count + 1) if re.search(r"\b(?:\d\d?[:.]\d\d|20\d\d)\b", " ".join(own[-start:]))]
             del own[-min(starts, default=1):]
     return "\n".join(own)
 

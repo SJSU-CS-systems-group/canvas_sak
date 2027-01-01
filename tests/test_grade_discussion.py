@@ -10,6 +10,8 @@ from tests.fake_course import run
 
 TEXT = "<p>the network drops messages because somebody forgot the cable</p>"
 
+TOMORROW = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(1)
+
 
 class Student(SimpleNamespace):
     __hash__ = object.__hash__
@@ -22,7 +24,8 @@ def day(number):
 @pytest.mark.parametrize("due, own, grade", [
     (day(5), {}, 1), (None, {}, 2), (day(5), {"cached_due_date": "x", "cached_due_date_date": day(7)}, 2),
     (day(7), {"cached_due_date": "x", "cached_due_date_date": day(5)}, 1), (day(5), {"cached_due_date": None}, 2),
-    (day(5), {"cached_due_date": "x", "cached_due_date_date": datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(1)}, None)])
+    (day(5), {"cached_due_date": "x", "cached_due_date_date": TOMORROW}, None), (TOMORROW, {}, None),
+    (TOMORROW, {"cached_due_date": "x", "cached_due_date_date": day(5)}, 1)])
 def test_due_date(due, own, grade):
     """canvas has no due_at_date for an assignment without a due date. cached_due_date is the one of the student, who can have another"""
     student = Student(user_id=5, grade=None, discussion_entries=[
