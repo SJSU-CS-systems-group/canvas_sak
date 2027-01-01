@@ -7,6 +7,7 @@ import base64
 import datetime
 import itertools
 import re
+from email.message import Message
 from email.utils import parseaddr
 from html import escape
 from urllib.parse import urljoin
@@ -245,8 +246,19 @@ def date_of(message):
 
 
 def decode(part):
+    """Return the text of a part of a message. it can be UTF-8 even if the headers say something else, as they are the ones of the sender"""
     data = part.get("body", {}).get("data", "")
-    return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", "replace")
+    data = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
+    header = Message()
+    header["Content-Type"] = headers_of({"payload": part}).get("content-type", "text/plain")
+    charsets = [(header.get_content_charset("utf-8"), "replace"), ("utf-8", "replace")]
+    if b"\0" not in data and b"\x1b" not in data:  # with these it can look like UTF-8, but no text has them
+        charsets.insert(0, ("utf-8", "strict"))
+    for charset, errors in charsets:
+        try:
+            return data.decode(charset, errors)
+        except (LookupError, UnicodeDecodeError):
+            pass
 
 
 def texts(payload, kind):
@@ -322,12 +334,18 @@ def simple_subject(subject):
     return " ".join(re.sub(r"^(?:\s*(?:(?:re|aw|sv|antw|fwd?|wg)(?:\[\d+\])?\s*:|\[[^\]]*\]))+", "", subject, flags=re.IGNORECASE).split()).lower()
 
 
-def find_topics(course, headers, threads):
-    """Return the ids of the discussions that a message can be part of: the one that it answers, or else what has the same subject"""
-    answers = set(re.findall(r"<[^<>\s]+>", f"{headers.get('references', '')} {headers.get('in-reply-to', '')}"))
-    subject = simple_subject(headers.get("subject", ""))
-    return {id for id, thread in threads.items() if thread["message"] in answers} or {
-        topic.id for topic in course.get_discussion_topics() if topic.id in threads and simple_subject(topic.title) == subject}
+def find_topics(course, messages, threads):
+    """Yield each message with its headers, and the ids of the discussions that it can be part of: the one of what it answers, or else
+    what has the same subject"""
+    titles = {topic.id: simple_subject(topic.title) for topic in course.get_discussion_topics() if topic.id in threads}
+    known = {thread["message"]: {id} for id, thread in threads.items()}
+    for message in sorted(messages, key=date_of):  # some only say which message they answer, and not where that one belongs
+        headers = headers_of(message)
+        subject = simple_subject(headers.get("subject", ""))
+        answers = re.findall(r"<[^<>\s]+>", f"{headers.get('references', '')} {headers.get('in-reply-to', '')}")
+        topics = set().union(*(known.get(answer, ()) for answer in answers)) or {id for id, title in titles.items() if title == subject}
+        known.setdefault(headers.get("message-id"), topics)
+        yield message, headers, topics
 
 
 def read_entries(topic):
@@ -341,27 +359,27 @@ def read_entries(topic):
     people = course.gradebook.people()
     entries, unknown, direct, unclear = [], set(), set(), set()
     start = int(parse_utc(threads[topic.id]["posted"]).timestamp()) - 60
+    messages = []
     for id in client.find_threads(f"list:{group['address']} after:{start}", everywhere=True):
         if id not in course.mails:
             course.mails[id] = client.read_messages(id)
-        for message in course.mails[id]:
-            headers = headers_of(message)
-            topics = find_topics(course, headers, threads)
-            if "SENT" in message.get("labelIds", []) or topic.id not in topics:
-                continue
-            if f"{name}.{domain}" not in headers.get("list-id", "").lower():
-                direct.add(parseaddr(headers.get("from", ""))[1].lower())
-                continue
-            # From can have the address of the group
-            email = parseaddr(headers.get("x-original-sender") or headers.get("from", ""))[1].lower()
-            if email not in people:
-                unknown.add(email)
-                continue
-            if len(topics) > 1:
-                unclear.add(email)
-                continue
-            entries.append({"id": message["id"], "user_id": email, "user_name": people[email].name, "created_at": date_of(message),
-                            "message": own_text(message["payload"])})
+        messages += course.mails[id]
+    for message, headers, topics in find_topics(course, messages, threads):
+        if "SENT" in message.get("labelIds", []) or topic.id not in topics:
+            continue
+        if f"{name}.{domain}" not in headers.get("list-id", "").lower():
+            direct.add(parseaddr(headers.get("from", ""))[1].lower())
+            continue
+        # From can have the address of the group
+        email = parseaddr(headers.get("x-original-sender") or headers.get("from", ""))[1].lower()
+        if email not in people:
+            unknown.add(email)
+            continue
+        if len(topics) > 1:
+            unclear.add(email)
+            continue
+        entries.append({"id": message["id"], "user_id": email, "user_name": people[email].name, "created_at": date_of(message),
+                        "message": own_text(message["payload"])})
     if direct:
         warn(f"these answered {topic.title} only to you, which doesn't count, because the others can't see it: {', '.join(sorted(direct))}")
     if unknown:

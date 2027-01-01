@@ -446,6 +446,17 @@ class TestGrades:
         command(course, grade_discussion, "Week", "--no-dryrun")
         assert grades(course) == {"Ann": 1, "Bob": 1, "=Cy(1)": 0}
 
+    def test_answer_to_an_answer(self, fake, course, discuss):
+        """some programs only say which message they answer, and not where that one belongs"""
+        discuss()
+        fake.reply(CY, at(-3), TEXT, subject="my question")
+        fake.reply(BOB, at(-2.5), TEXT, number=1, subject="another one")
+        fake.reply(ANN, at(-2), TEXT, number=2, subject="and mine")
+        fake.reply(TESS, at(-2), TEXT, subject="lunch", is_linked=False)
+        command(course, grade_discussion, "Week", "--no-dryrun")
+        assert grades(course) == {"Ann": 1, "Bob": 1, "=Cy(1)": 1}
+        assert len(course.get_discussion_topics()[0].entries) == 3
+
     def test_long_text(self, fake, course, discuss):
         """Gmail only says where it is"""
         discuss()
@@ -517,6 +528,17 @@ class TestOwnText:
     def test_text_that_looks_like_an_introduction(self, text):
         own = self.read(text)
         assert "cable 42" in own and "QUOTED" not in own and "Ann" not in own
+
+    @pytest.mark.parametrize("charset", ["utf-8", "iso-8859-1", "utf-16", "iso-2022-jp", "x-unknown"])
+    @pytest.mark.parametrize("is_converted", [True, False])
+    def test_charset(self, charset, is_converted):
+        """in case that Gmail says another one than the text has"""
+        import base64
+        text = {"iso-2022-jp": "\u65e5\u672c", "x-unknown": "mine"}.get(charset, "caf\u00e9 mine")
+        data = text.encode("utf-8" if is_converted or charset == "x-unknown" else charset)
+        part = {"mimeType": "text/plain", "headers": [{"name": "Content-Type", "value": f'text/plain; charset="{charset}"'}],
+                "body": {"data": base64.urlsafe_b64encode(data).decode().rstrip("=")}}
+        assert own_text(part) == text
 
     @pytest.mark.parametrize("name", ["old.eml", None])
     def test_attached_mail(self, name):
