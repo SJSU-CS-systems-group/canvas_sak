@@ -6,8 +6,8 @@ content is in a private repo on github, and the students see a public web site.
 the students and their grades are in a google sheet that only you can see, and what is due is in a google
 calendar.
 
-**it is not finished.** submissions, quizzes, and discussions don't work yet: `uncanvas-sak --help`
-says "not yet" for those commands.
+**it is not finished.** quizzes and discussions don't work yet: `uncanvas-sak --help` says "not yet" for those
+commands.
 
 ## before you start
 
@@ -102,6 +102,32 @@ in the `Comments` tab**.
 
 `sync` stops sharing the sheet of somebody who is not in the roster any more.
 
+### what the students hand in
+
+students hand in their work in repos on github, which [gh-class-sak](https://github.com/breed/gh-class-sak) makes. it is
+for the published assignments with the submission type `online_upload`, `online_url`, or `online_text_entry`.
+
+```bash
+gh-class-sak course init "CS 146 Spring 2027" --org my-org --apply       # once
+uncanvas-sak sync "CS 146 Spring 2027" --no-dryrun                       # adds the students to the assignments
+gh-class-sak sync cs_146_spring_2027 --org my-org --apply                 # makes the repos, and invites the students
+```
+
+- a student needs their account in the `GitHub` column of the `Roster`. `sync` lists who has none
+- `sync` finds a student who already has a repo by their email or their github account, whatever the row is called. it
+  never removes anybody. teams are made with `gh-class-sak`, and `sync` lists who is in none
+- `Lab 1`, `lab-1`, and `lab1` are the same assignment. if `gh-class-sak` has the course in another org or under another
+  name, put `classroom: ORG/NAME` in `course.yml`
+
+what counts is what was in the repo at the `until` date, or at the `due` date if there is none, or at the one of their
+section. it is the time when github got it. a student can change the date of a commit, but not that one.
+
+- `download-submissions` downloads each repo as a zip file, and the comments
+- `code-similarity` compares the files in them
+- `grade-submission` puts the grade and the comment in the gradebook, and the comment in an issue in the repo of the
+  student too, so that github tells them. the grade is never in the issue. a team doesn't get one, because all of them
+  could read it. use `--sisid` to say who it is. `--attachment` doesn't work: put a link in the message
+
 ### calendar
 
 the calendar has every published assignment that has a due date, and one for each section with its own date. every
@@ -114,8 +140,8 @@ says so, and you have to share the calendar with the students yourself.
 - `message-students` sends a mail from your gmail to each student
 - `archive-inbox` archives the threads in your inbox that have the name of the course in `[ ]` in the subject, which
   is how `message-students` writes it. other mail of students stays in your inbox
-- `todo` lists what is due and not graded. it doesn't know who handed something in yet, so it counts every student
-  without a grade
+- `todo` lists what is due and not graded. it counts every student without a grade, also those who didn't hand in
+  anything
 
 ## what everybody can see
 
@@ -157,6 +183,7 @@ anymore, which uses about 30 minutes a month of what your organization has for g
 
 - students are not notified of announcements yet
 - there are no peer reviews, and no external tools
+- students hand in work only with github, and a comment can't have a file attached
 - an assignment with letter grades or a GPA scale is not part of the totals
 - only the account that made the gradebook can use the commands for grades, also if you share the sheet
   with somebody

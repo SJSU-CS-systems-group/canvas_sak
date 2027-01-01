@@ -65,6 +65,11 @@ class Uncanvas:
         return fetch_attachment(url)
 
     @staticmethod
+    def upload_comment_file(submission, path):
+        canvas_sak.core.error("uncanvas-sak can't attach files to a comment, so nothing was changed. put a link to it in --message")
+        sys.exit(2)
+
+    @staticmethod
     def delete_comment(submission, comment_id):
         submission.gradebook.delete_comment(submission.user_id, submission.assignment_id, comment_id)
 

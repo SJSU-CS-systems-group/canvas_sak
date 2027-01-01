@@ -144,15 +144,39 @@ def zipped(**files):
     return data.getvalue()
 
 
+class FakeIssue:
+    def __init__(self, title, body, login="prof"):
+        self.title, self.body, self.user, self.comments = title, body, SimpleNamespace(login=login), []
+
+    def create_comment(self, body, login="prof"):
+        self.comments.append(SimpleNamespace(body=body, user=SimpleNamespace(login=login)))
+        comment = self.comments[-1]
+        comment.delete = lambda: self.comments.remove(comment)
+        return comment
+
+    def get_comments(self):
+        return list(self.comments)
+
+
+def fake_repo(id, name):
+    issues = []
+
+    def create_issue(title, body):
+        issues.append(FakeIssue(title, body))
+        return issues[-1]
+    return SimpleNamespace(id=id, name=name, full_name=f"school/{name}", private=True, default_branch="main", issues=issues,
+                           url=f"https://api.github.com/repos/school/{name}", get_commits=lambda until: [],
+                           get_issues=lambda **kwargs: list(issues), create_issue=create_issue)
+
+
 @pytest.fixture
 def repos(records, monkeypatch):
     """Ann and Bob have a repo for Lab 1, and a team has one for the midterm. there is a push each day"""
     records.write({"course_7/lab-1.tsv": "ann ann@school.test/a https://github.com/school/c7-lab-1-ann 1\n"
                                          "bob bob@school.test/b https://github.com/school/c7-lab-1-bob 2\ncy cy@school.test/ - -\n",
                    "course_7/midterm.tsv": "team ann@school.test/a,bob@school.test/b https://github.com/school/c7-midterm-team 3\n"})
-    repos = {id: SimpleNamespace(id=id, name=name, full_name=f"school/{name}", private=True, default_branch="main",
-                                 url=f"https://api.github.com/repos/school/{name}", get_commits=lambda until: [])
-             for id, name in ((1, "c7-lab-1-ann"), (2, "c7-lab-1-bob"), (3, "c7-midterm-team"))}
+    repos = {id: fake_repo(id, name) for id, name in ((1, "c7-lab-1-ann"), (2, "c7-lab-1-bob"), (3, "c7-midterm-team"))}
+    monkeypatch.setattr(submissions, "login", lambda: "prof")
     for r in repos.values():
         r.pushes = [SimpleNamespace(timestamp=datetime.datetime(2026, 2, day, 12, tzinfo=datetime.timezone.utc), after=f"{r.id}day{day}")
                     for day in range(9, 0, -1)]
@@ -274,6 +298,57 @@ class TestGrade:
         assert result.exit_code == 0, result.output
         assert sorted(self.comments(course)) == [("ann@school.test", "midterm"), ("ann@school.test", "new"), ("ann@school.test", "of the ta"),
                                                  ("bob@school.test", "bob")]
+
+    def grade(self, course, assignment, message, *args):  # noqa: F811
+        """as the program does it. returns the output of both parts"""
+        course.checkout.is_changed = lambda: False
+        result = run(grade_submission, course, assignment, *self.ANN, "--grade", "8", "--message", message, "--no-dryrun", *args)
+        assert result.exit_code == 0, result.output
+        client = repo.Client()
+        client._courses = [course]
+        client.save("uncanvas-sak grade-submission")
+
+    def test_feedback_in_the_repo(self, course, repos):  # noqa: F811
+        self.grade(course, "Lab 1", "first")
+        self.grade(course, "Lab 1", "second")
+        issue, = repos[1].issues
+        assert issue.title == "Feedback for Lab 1" and [c.body for c in issue.comments] == ["first", "second"]
+        assert "8" not in issue.title + issue.body and not repos[2].issues
+        somebody = issue.create_comment("first", login="student")
+        self.grade(course, "Lab 1", "third", "--delete-previous")
+        assert [c.body for c in issue.comments] == ["first", "third"] and issue.comments[0] is somebody
+
+    @pytest.mark.parametrize("problem", ["team", "public", "gone"])
+    def test_no_feedback_where_others_see_it(self, course, repos, problem):  # noqa: F811
+        """it is in the gradebook anyway"""
+        ann = repos[1]
+        if problem == "public":
+            ann.private = False
+        elif problem == "gone":
+            del repos[1]
+        self.grade(course, "Midterm" if problem == "team" else "Lab 1", "hi")
+        assert self.comments(course) == [("ann@school.test", "hi")] and not ann.issues and not repos[3].issues
+
+    def test_feedback_for_somebody_who_just_left(self, course, repos):  # noqa: F811
+        lab = course.get_assignments()[0]
+        submissions.post_feedback(course, [(("gone@school.test", lab.id), "hi"), (("bob@school.test", lab.id), "hi")], [])
+        assert repos[2].issues[0].comments[0].body == "hi"
+
+    def test_attachment(self, course, tmp_path):  # noqa: F811
+        """nothing is done without it"""
+        (tmp_path / "a.pdf").write_text("x")
+        result = command(course, grade_submission, "Lab 1", *self.ANN, "--grade", "8", "--message", "m",
+                         "--attachment", str(tmp_path / "a.pdf"), "--no-dryrun")
+        assert result.exit_code == 2 and "link" in result.output and self.comments(course) == []
+
+    def test_feedback_when_github_is_down(self, course, repos, capsys):  # noqa: F811
+        def fail(**kwargs):
+            raise submissions.GithubException(500, {"message": "it is raining"}, {})
+        repos[1].get_issues = fail
+        self.grade(course, "Lab 1", "hi")
+        assert self.comments(course) == [("ann@school.test", "hi")]
+        captured = capsys.readouterr()
+        assert "raining" in captured.out + captured.err and "in the gradebook" in captured.out + captured.err
 
     def test_delete_while_somebody_sorts_the_comments(self, course):  # noqa: F811
         lab = course.get_assignments()[0]

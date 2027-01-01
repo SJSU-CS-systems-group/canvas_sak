@@ -10,6 +10,11 @@ from types import SimpleNamespace
 
 import requests
 
+try:
+    from github import GithubException
+except ImportError:  # without canvas-sak[uncanvas]. Records says so
+    GithubException = None
+
 from canvas_sak.core import error, info, warn
 from canvas_sak.uncanvas import repo
 from canvas_sak.uncanvas.course import CourseError, now, parse_utc, write_file
@@ -57,7 +62,7 @@ class Records:
     def advice(self):
         """what to do if there are none"""
         return ("gh-class-sak doesn't know the course yet. tell it with: "
-                f'gh-class-sak course init "{self.course.name}" --org {self.org}')
+                f'gh-class-sak course init "{self.course.name}" --org {self.org} --apply')
 
     def find(self, assignment):
         """Return the name that an assignment has there, or None"""
@@ -146,7 +151,6 @@ def find_repo(id):
 def commit_at(student_repo, when):
     """Return the commit that a repo had at a time, or None"""
     from gh_class_sak.github_api import pushed_before
-    from github import GithubException
     try:
         pushed = pushed_before(student_repo, when)
         if pushed:
@@ -215,3 +219,52 @@ def fetch_attachment(url):
         error(f"error {response.status_code} fetching {url}")
         return None
     return response.content
+
+
+def login():
+    """Return the name of the user on GitHub"""
+    from gh_class_sak.core import get_github
+    return get_github().get_user().login
+
+
+def post_feedback(course, comments, deleted):
+    """Put comments that are saved in the gradebook into an issue in the repo of the student too, so that GitHub tells them.
+    comments are [((email, assignment id), text)], and deleted are the deleted_comments of the gradebook"""
+    changes = {}
+    for email, id, _, _, comment in deleted:
+        changes.setdefault((email, int(id)), ([], []))[0].append(comment)
+    for key, comment in comments:
+        changes.setdefault(key, ([], []))[1].append(comment)
+    assignments = {a.id: a for a in course.get_assignments() if HANDED_IN.intersection(a.submission_types)}
+    changes = {key: change for key, change in changes.items() if key[1] in assignments}
+    records = Records(course) if changes else None
+    if not records or not records.open():
+        return
+    students = course.gradebook.students()
+    for (email, id), (old, new) in changes.items():
+        name = records.find(assignments[id])
+        there = name and email in students and records.place(records.data["assignments"][name], students[email])
+        # a team would read what is for one of them
+        if not there or not there[0]["repo_id"] or len(there[0]["students"]) > 1:
+            continue
+        try:
+            student_repo = find_repo(there[0]["repo_id"])
+            if student_repo and student_repo.private:
+                write_feedback(student_repo, assignments[id].name, old, new)
+            else:
+                warn(f"the repo of {there[0]['name']} is {'public' if student_repo else 'gone'}, so the comment is only in the gradebook")
+        except GithubException as e:
+            raise CourseError(f"{student_repo.full_name}: {e}")
+
+
+def write_feedback(student_repo, name, old, new):
+    me, title = login(), f"Feedback for {name}"
+    issue = next((issue for issue in student_repo.get_issues(state="all", creator=me) if issue.title == title), None)
+    for comment in issue.get_comments() if issue and old else []:
+        if comment.user.login == me and comment.body in old:
+            old.remove(comment.body)
+            comment.delete()
+    if new:
+        issue = issue or student_repo.create_issue(title=title, body=f"the comments on {name}. your grade is in your own sheet.")
+        for comment in new:
+            issue.create_comment(comment)
