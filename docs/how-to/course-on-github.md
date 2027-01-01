@@ -6,7 +6,7 @@ content is in a private repo on github, and the students see a public web site.
 the students and their grades are in a google sheet that only you can see, and what is due is in a google
 calendar.
 
-**it is not finished.** quizzes and discussions don't work yet: `uncanvas-sak --help` says "not yet" for those
+**it is not finished.** discussions don't work yet, and the scores of quizzes don't get into the gradebook yet: `uncanvas-sak --help` says "not yet" for those
 commands.
 
 ## before you start
@@ -143,6 +143,53 @@ you can add questions to a form by hand. if you change the submission type of an
 says which question is missing. a form stays open after the deadline, and when you unpublish or delete the assignment:
 close it in google if you need to
 
+### quizzes
+
+a quiz is a google form that grades itself. write it in [text2qti](https://github.com/gpoore/text2qti) format, or use a
+QTI file from canvas:
+
+```bash
+text2qti quizzes/week-1-quiz.md
+uncanvas-sak upload-qti-quiz "CS 146 Spring 2027" quizzes/week-1-quiz.zip
+```
+
+this makes the form, which nobody can answer yet, and an assignment that is not published. set its dates with
+`set-due-dates`, and publish it with `update-assignment --published`. the questions and the answers are only in the form,
+not in the repo.
+
+**`sync` opens and closes the quizzes.** google can't open a form at a certain time, so a quiz opens when `sync
+--no-dryrun` runs for the first time after its `available` date, and closes when it runs after the `until` date. there is one
+form for all sections: it opens with the first one, and closes with the last one. if you open or close a form by hand,
+`sync` changes it back.
+
+to open a quiz on time without you, let your computer run `sync`. on linux and macOS, `crontab -e` opens the list of what runs by
+itself. this line runs it every 10 minutes:
+
+```
+*/10 * * * * PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin uncanvas-sak sync "CS 146 Spring 2027" --no-dryrun
+```
+
+the computer has to be on, and not asleep. otherwise the quiz opens late.
+
+to replace a quiz, delete its file in the directory `assignments` of the repo, but not the one in `quizzes`, which the modules
+need. then upload the new one. the next `sync` closes the old form.
+
+`upload-qti-quiz` lists what a form can't have, with the number of the question:
+
+- a time limit, one question at a time, and an access code
+- a number of attempts. for one attempt, turn on `Limit to 1 response` in the settings of the form
+- **a question group that picks different questions for each student.** the upload picks them at random, and everybody gets
+  the same ones
+- short answers that are right in any mix of upper and lower case. google compares them exactly, so the form has the usual ways
+  to write them
+- images, and questions for files: add those by hand. formulas are shown as LaTeX, and text has no formatting
+- points like 0.5. the points in the form are then a multiple of the ones in the course
+- a range of numbers as the answer. you have to grade that in the form, as you do for an essay. google compares a number as
+  text, so `16` and `1.6e1` are not the same. for a question with several
+  right answers, google gives all of the points or none
+- **whether students see the right answers.** google shows them after a student answered, if you don't change `Release
+  grades` in the settings of the form
+
 ### calendar
 
 the calendar has every published assignment that has a due date, and one for each section with its own date. every
@@ -166,6 +213,8 @@ list it. it has:
 - published pages, assignments, and modules, and announcements that are posted
 - files that one of those refers to. other files are not on the web site
 - a link to the calendar, which everybody can see too
+- a link to the form of each quiz that is available. **while a quiz is open, everybody can read its questions**, but not the
+  right answers. only who signs in can answer it
 
 the gradebook and the sheets of the students are not public, and there is nothing about students in the repo.
 

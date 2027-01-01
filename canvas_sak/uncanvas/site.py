@@ -14,7 +14,7 @@ from bs4 import BeautifulSoup, Comment
 
 from canvas_sak.commands.rubrics import html_to_text
 from canvas_sak.commands.upload_canvas_course import is_plain_assignment
-from canvas_sak.uncanvas.course import TABS, AssignmentGroup, CourseError, online_types, parse_utc, show_date
+from canvas_sak.uncanvas.course import TABS, AssignmentGroup, CourseError, latest, online_types, parse_utc, show_date, until
 from canvas_sak.xml_util import format_points
 
 STYLE = os.path.join(os.path.dirname(__file__), "site.css")
@@ -39,6 +39,16 @@ def dates_that_show_something(course):
             yield override.get("unlock_at")
 
 
+def has_page(assignment):
+    """Whether it is on the site. discussions, and quizzes without a form, are not there yet"""
+    return is_plain_assignment(assignment) or bool(assignment.quiz_id and assignment.form)
+
+
+def page_owner(thing):
+    """Return what has the page for something: a quiz has the one of its assignment"""
+    return type(thing).__name__ == "Quiz" and thing.assignment or thing
+
+
 def parse_url(url, base=""):
     """Return the parts of a url, or None if it isn't one"""
     try:
@@ -60,7 +70,7 @@ class Site:
         self.in_modules = {}
         for module in course.get_modules():
             for item in module.items:
-                target = item.target()
+                target = page_owner(item.target())
                 if target:
                     self.in_modules.setdefault((type(target), target.id), []).extend([module] if item.published else [])
 
@@ -81,17 +91,22 @@ class Site:
             return self.is_past(thing.publish_at) if thing.publish_at else thing.published
         if kind == "Announcement":
             return thing.published and self.is_past(thing.delayed_post_at)
-        # quizzes and discussions are not on the site yet
-        return kind == "Assignment" and thing.published and is_plain_assignment(thing)
+        return kind == "Assignment" and thing.published and has_page(thing)
+
+    def dates(self, assignment):
+        """Return the own dates of each section, which are empty for those that have the ones of the assignment"""
+        sections = {section.id for section in self.course.get_sections()}
+        is_for_others = not sections or sections.difference(override.get("course_section_id") for override in assignment.overrides)
+        return [*assignment.overrides, *([{}] if is_for_others else [])]
 
     def opens(self, assignment):
         """Return the date when the first section can see it, or None. everybody can see what is on the site"""
-        # a section has the date of the assignment, unless it has its own. that can be None, for always
-        dates = [override.get("unlock_at", assignment.unlock_at) for override in assignment.overrides]
-        sections = {section.id for section in self.course.get_sections()}
-        if not sections or sections.difference(override.get("course_section_id") for override in assignment.overrides):
-            dates.append(assignment.unlock_at)
+        dates = [dates.get("unlock_at", assignment.unlock_at) for dates in self.dates(assignment)]
         return min(dates) if all(dates) else None
+
+    def closes(self, assignment):
+        """Return the date when the last section can't hand it in any more, or None"""
+        return latest([until(assignment, dates) for dates in self.dates(assignment)])
 
     def is_available(self, thing):
         """Whether the students can see what is in it"""
@@ -157,7 +172,7 @@ class Site:
                   "discussion_topics": lambda: [t for announcements in (True, False) for t in
                                                 self.course.get_discussion_topics(only_announcements=announcements)
                                                 if str(t.id) == name]}.get(kind, list)()
-        return bool(things), self.path(things[0]) if things else None, ""
+        return bool(things), self.path(page_owner(things[0])) if things else None, ""
 
     def find_address(self, full):
         """Return what has this address on the web site, or None. somebody can copy it from the browser"""
@@ -294,8 +309,9 @@ class Site:
             content += self.body(assignment.description, source, f"/courses/{course.id}/assignments/{assignment.id}")
             rubric = assignment.find_rubric()
             content += self.rubric(rubric) if rubric else ""
-            form = (course.settings.get("forms") or {}).get(assignment.id)
-            content += f'<p><a href="{escape(form["url"])}">hand in {escape(assignment.name)}</a></p>' if form and online_types(assignment) else ""
+            action = "take the quiz" if assignment.quiz_id else "hand in" if online_types(assignment) else ""
+            if assignment.form and action:
+                content += f'<p><a href="{escape(assignment.form["url"])}">{action} {escape(assignment.name)}</a></p>'
         else:
             content += f"<p>the description is {self.availability(assignment)}</p>"
         self.add(assignment.path, assignment.name, content, "assignments")
@@ -327,7 +343,7 @@ class Site:
     def module_item(self, item, source, module, closed):
         if not item.published:
             return ""
-        target = item.target()
+        target = page_owner(item.target())
         note, available, link = "", "", None
         if item.type == "SubHeader":
             text = f"<h3>{escape(item.title)}</h3>"
@@ -343,7 +359,7 @@ class Site:
             else:
                 path = self.path(target)
                 link = path and self.link(path, item.title, source)
-                if item.type == "Assignment":
+                if type(target).__name__ == "Assignment":
                     note = " · ".join(html if name == "Points" else f"{name.lower()} {html}" for name, html in
                                       self.facts(target) if name in ("Points", "Due"))
                 available = self.availability(target, module)
@@ -432,8 +448,8 @@ class Site:
                 thing.title if hasattr(thing, "title") else thing.name for things in (
                     course.get_pages(), course.get_assignments(), course.get_discussion_topics(only_announcements=True))
                 for thing in things if not self.is_available(thing)],
-            "not shown, because quizzes and discussions are not on the site yet": [
-                thing.title for things in (course.get_quizzes(), course.get_discussion_topics()) for thing in things],
+            "not shown, because discussions, and quizzes without questions, are not on the site yet": [
+                thing.title for things in ([q for q in course.get_quizzes() if not q.assignment], course.get_discussion_topics()) for thing in things],
             "open for everybody, because the site can't check prerequisites": [
                 module.name for module in course.get_modules()
                 if self.is_open(module) and (module.prerequisite_module_ids or module.require_sequential_progress)],

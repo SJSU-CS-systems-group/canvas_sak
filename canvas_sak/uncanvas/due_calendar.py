@@ -2,10 +2,10 @@
 
 import datetime
 
-from canvas_sak.commands.upload_canvas_course import is_plain_assignment
 from canvas_sak.core import info, warn
 from canvas_sak.uncanvas import google
 from canvas_sak.uncanvas.course import CourseError, parse_utc, to_utc
+from canvas_sak.uncanvas.site import has_page
 
 KEY = "uncanvas"  # the private property of an event that says what it is for
 
@@ -23,8 +23,7 @@ def wanted(course):
             if date:
                 # Google doesn't say whether an event can have no length
                 start = parse_utc(date).replace(second=0)
-                # quizzes and discussions are not on the web site yet
-                events[key] = {"summary": name, "description": assignment.html_url if is_plain_assignment(assignment) else "",
+                events[key] = {"summary": name, "description": assignment.html_url if has_page(assignment) else "",
                                "transparency": "transparent",
                                "start": {"dateTime": to_utc(start)},
                                "end": {"dateTime": to_utc(start + datetime.timedelta(minutes=1))},

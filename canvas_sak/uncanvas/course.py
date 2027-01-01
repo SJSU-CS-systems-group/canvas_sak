@@ -90,6 +90,18 @@ def parse_utc(date):
     return date and datetime.datetime.fromisoformat(date.replace("Z", "+00:00"))
 
 
+def latest(dates):
+    """None is never"""
+    return max(dates) if all(dates) else None
+
+
+def until(assignment, dates):
+    """Return the until date for who has these dates instead of the ones of the assignment, or None"""
+    due, until = (dates.get(name, getattr(assignment, name)) for name in ("due_at", "lock_at"))
+    # the until of the others must not cut off a section that only has a later due date, or none
+    return latest([due, until]) if until and "due_at" in dates and "lock_at" not in dates else until
+
+
 def show_date(date, zone):
     local = parse_utc(date).astimezone(zone)
     return f"{local:%b} {local.day}, {local.year}, {local.hour % 12 or 12}:{local:%M %p}"
@@ -113,7 +125,7 @@ SETTINGS_START = re.compile(r"\ufeff?---[ \t]*\r?\n")
 SETTINGS = re.compile(SETTINGS_START.pattern + r"(.*?)^---[ \t]*(?:\r?\n|\Z)", re.DOTALL | re.MULTILINE)
 
 BOOLEANS = ("published", "front_page", "omit_from_final_grade", "peer_reviews", "use_rubric_for_grading",
-            "allow_rating", "only_graders_can_rate", "require_sequential_progress", "new_tab")
+            "allow_rating", "shuffle_answers", "show_correct_answers", "one_time_results", "only_graders_can_rate", "require_sequential_progress", "new_tab")
 DATES = ("unlock_at", "due_at", "lock_at", "publish_at", "delayed_post_at", "posted_at")
 LISTS = ("submission_types", "allowed_extensions", "overrides", "prerequisite_module_ids", "data")
 
@@ -141,6 +153,17 @@ def find_ids(value):
     if not isinstance(value, (str, bytes)) and hasattr(value, "__iter__"):
         for part in value:
             yield from find_ids(part)
+
+
+# what text2qti changes in a title
+TYPOGRAPHY = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2013": "-", "\u2014": "-", "\u2026": "..."})
+
+
+def same_title(title, other):
+    """Whether two titles are the same, except for how they are written"""
+    def simple(text):
+        return re.sub("-+", "-", " ".join(text.translate(TYPOGRAPHY).split())).casefold()
+    return simple(title) == simple(other)
 
 
 class Thing:
@@ -296,7 +319,13 @@ class Assignment(Document):
     settings = {"name": "", "published": False, "points_possible": None, "grading_type": "points",
                 "submission_types": ["none"], "assignment_group_id": None, "unlock_at": None, "due_at": None,
                 "lock_at": None, "overrides": [], "allowed_attempts": -1, "allowed_extensions": [],
-                "omit_from_final_grade": False, "peer_reviews": False, "rubric_id": None, "use_rubric_for_grading": True}
+                "omit_from_final_grade": False, "peer_reviews": False, "rubric_id": None, "use_rubric_for_grading": True,
+                "quiz_id": None}
+
+    @property
+    def form(self):
+        """what is known about its Google form, or None"""
+        return (self.course.settings.get("forms") or {}).get(self.id)
 
     @property
     def rubric_settings(self):
@@ -329,6 +358,9 @@ class Assignment(Document):
         if to_bool(params.get("peer_reviews")):
             warn(f"{self.name}: there are no peer reviews without canvas")
         super().update(params)
+        for quiz in self.course.get_quizzes() if self.quiz_id else []:
+            if quiz.id == self.quiz_id and (quiz.title, quiz.published) != (self.name, self.published):
+                quiz.update({"title": self.name, "published": self.published})
 
     def create_override(self, assignment_override):
         section = next(s for s in self.course.get_sections() if s.id == assignment_override["course_section_id"])
@@ -390,7 +422,17 @@ class Announcement(Discussion):
 
 class Quiz(Document):
     directory, body_name = "quizzes", "description"
-    settings = {"title": "", "published": False}
+    settings = {"title": "", "published": False, "quiz_type": "assignment", "question_count": 0, "allowed_attempts": 1,
+                "shuffle_answers": False, "show_correct_answers": True, "hide_results": None, "one_time_results": False}
+
+    @property
+    def assignment(self):
+        """the one that has its dates, its points, and its form, or None if it has no form"""
+        return next((a for a in self.course.get_assignments() if a.quiz_id == self.id), None)
+
+    def edit(self, quiz):
+        self.update(quiz)
+        return self
 
 
 class AssignmentGroup(Thing):
@@ -641,6 +683,9 @@ class Course:
             self.get_sections(), self.get_assignment_groups()
             for kind in kinds:
                 self.documents(kind)
+            for quiz in self.get_quizzes():  # somebody can change only one of the two files. the one of the assignment counts
+                quiz.title = quiz.assignment.name if quiz.assignment else quiz.title
+                quiz.published = bool(quiz.assignment and quiz.assignment.published)
             self.get_modules(), self.get_rubrics(), self.get_files()
 
     def _path(self, path):
@@ -833,7 +878,13 @@ class Course:
         return self.documents(Quiz)
 
     def create_quiz(self, quiz):
-        self.warn_once("quizzes are kept, but they are not on the web site yet")
+        if "question_count" not in quiz:
+            # a module wants it. with a second one, the one that is there could open before the module does
+            there = next((q for q in self.get_quizzes() if q.assignment and same_title(q.title, quiz["title"])), None)
+            if there:
+                there.assignment.edit({"name": quiz["title"]})  # somebody typed it, and it is the same in the other files of the course
+                return there
+            self.warn_once("a quiz is only on the web site if it has questions. upload-qti-quiz makes one that has them")
         return self._create(Quiz, quiz)
 
     # modules

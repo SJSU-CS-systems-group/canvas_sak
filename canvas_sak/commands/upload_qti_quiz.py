@@ -56,7 +56,7 @@ def import_qti(course, qti_file, wait, poll_interval):
 
 @canvas_sak.command()
 @click.argument('course_name', metavar='course')
-@click.argument('qti_file', type=click.Path(exists=True))
+@click.argument('qti_file', type=click.Path(exists=True, dir_okay=False))
 @click.option('--active/--inactive', default=True, help="Search active or inactive courses")
 @click.option('--wait/--no-wait', default=True, show_default=True,
               help="wait for the import to complete")

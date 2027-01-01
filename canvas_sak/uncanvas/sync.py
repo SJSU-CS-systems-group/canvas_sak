@@ -4,6 +4,7 @@ from canvas_sak.core import *
 from canvas_sak.uncanvas.create_course import this_version
 from canvas_sak.uncanvas.due_calendar import create_calendar, update_calendar
 from canvas_sak.uncanvas import google, repo
+from canvas_sak.uncanvas.quizzes import sync_quizzes
 from canvas_sak.uncanvas.student_sheets import StudentSheets
 from canvas_sak.uncanvas.submissions import sync_forms
 
@@ -113,10 +114,11 @@ def sync(course, share, dryrun):
     """update what is at Google from the course and the roster, and make what isn't there yet.
 
     the gradebook is a sheet that only you can see. the students are in its Roster tab: add them there, and run this again.
-    the calendar has what is due, and everybody can see it. the web site is built with your version of uncanvas-sak.
+    the calendar has what is due, and everybody can see it. quizzes open and close when you run this. the web site is built with your version of uncanvas-sak.
     it is safe to run this as often as you want."""
     course = get_course(get_canvas_object(), course, is_active=False)
     update_site(course, dryrun)  # comes first, because it works without Google
+    sync_quizzes(course, dryrun)  # a mistake in the gradebook must not keep a quiz open
     gradebook = course.gradebook
     if not gradebook.id and dryrun:
         info(f"would make a gradebook for {course.name}")
