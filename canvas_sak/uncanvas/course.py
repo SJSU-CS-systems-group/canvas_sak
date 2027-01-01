@@ -487,7 +487,8 @@ class Rubric(Thing):
                                               for criterion in entries(params["criteria"])])
             for criterion in self.data:  # the scores of the students are found by the id
                 known = ids.get(criterion.get("description"))
-                criterion["id"] = known and known.pop(0) or f"_{self.course.new_id()}"
+                # older ones are _1, _2, and so on in each rubric
+                criterion["id"] = known and known.pop(0) or f"c{self.course.new_id()}"
         self.points_possible = sum(criterion["points"] for criterion in self.data)
 
     @property

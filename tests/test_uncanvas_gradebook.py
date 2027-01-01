@@ -877,6 +877,14 @@ class TestGrades:
         rubric = course.get_rubrics()[0]
         assert save("style", "speed")[0] == style and save("style", "speed")[1] not in (style, tests, more_tests, docs)
 
+    def test_new_criterion_in_an_old_rubric(self, course):
+        """they were _1, _2, and so on, which has nothing to do with the other ids of the course"""
+        rubric = course.create_rubric({"title": "R"})["rubric"]
+        rubric.data = [{"id": f"_{course.settings['next_id'] + n}", "description": str(n), "points": 1, "ratings": []} for n in range(3)]
+        course.save_rubric(rubric, {"title": "R", "criteria": {
+            str(n): {"description": str(n), "points": 1, "ratings": {}} for n in range(6)}})
+        assert len({criterion["id"] for criterion in rubric.data}) == 6
+
     def test_rubric_scores_next_to_an_error(self, course):
         """in the row of somebody else"""
         rubric = course.create_rubric({"title": "R", "criteria": {"0": {"description": "style", "points": 4, "ratings": {}}}})

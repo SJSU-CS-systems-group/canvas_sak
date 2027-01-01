@@ -25,7 +25,12 @@ HANDED_IN = {"online_upload", "online_url", "online_text_entry"}
 
 def simple(name):
     """Lab 1, lab-1, and lab1 are the same assignment"""
-    return re.sub(r"[\W_]", "", name.lower())
+    from gh_class_sak.github_api import github_safe_name
+    return re.sub(r"[\W_]", "", github_safe_name(name).lower())
+
+
+def is_handed_in(assignment):
+    return bool(HANDED_IN.intersection(assignment.submission_types))
 
 
 class Records:
@@ -46,13 +51,16 @@ class Records:
     def open(self):
         """Read them, and return whether there are any"""
         try:
-            url = repo.call("GET", f"/repos/{self.org}/{self.store.META_REPO_NAME}")["clone_url"]
+            there = repo.call("GET", f"/repos/{self.org}/{self.store.META_REPO_NAME}")
         except repo.GitHubError as e:
             if e.status == 404:
                 return False
             raise
+        if not there["private"]:
+            raise CourseError(f"{self.org}/{self.store.META_REPO_NAME} is public, so everybody could see who is in the course. "
+                              "make it private first")
         try:
-            self.directory = self.store.checkout_meta(url, self.org, repo.token())
+            self.directory = self.store.checkout_meta(there["clone_url"], self.org, repo.token())
             self.data = self.store.load_classroom(self.directory, self.name)
         except (RuntimeError, ValueError, self.store.ConfigParserError) as e:
             raise CourseError(f"the records of gh-class-sak for {self.name} in {self.org} can't be read: {e}")
@@ -66,6 +74,10 @@ class Records:
 
     def find(self, assignment):
         """Return the name that an assignment has there, or None"""
+        for other in self.course.get_assignments():
+            if other.id != assignment.id and is_handed_in(other) and simple(other.name) == simple(assignment.name):
+                raise CourseError(f"{' and '.join(sorted((assignment.name, other.name)))} would have the same repos, because their names "
+                                  "are too similar for GitHub. change one of them")
         names = [name for name in self.data["assignments"] if simple(name) == simple(assignment.name)]
         if len(names) > 1:
             raise CourseError(f"gh-class-sak has more than one assignment for {assignment.name}: {', '.join(names)}")
@@ -105,17 +117,22 @@ class Records:
 
     def save(self, changed):
         """changed is {name of the assignment: rows}"""
+        # gh-class-sak uses the same copy, and somebody can be working on something else in it. only what is staged would
+        # be pushed too
+        staged = repo.git(self.directory, "diff", "--cached", "--name-only").split("\n")
+        if any(staged):
+            raise CourseError(f"somebody is about to commit {', '.join(filter(None, staged))} in {self.directory}. do that first, "
+                              "or take it back with: git reset")
         paths = [f"{self.name}/{name}.tsv" for name in changed]
         for path, rows in zip(paths, changed.values()):
             write_file(os.path.join(self.directory, path), self.store.serialize_students_tsv(rows))
-        # only these. gh-class-sak uses the same copy, and somebody can be working on something else in it
         self.store.commit_paths_and_push(self.directory, paths, "uncanvas-sak sync", repo.token())
 
 
 def sync_records(course, dryrun):
     """Add the students to the assignments that are handed in"""
     from gh_class_sak.github_api import github_safe_name
-    assignments = [a for a in course.get_assignments() if a.published and HANDED_IN.intersection(a.submission_types)]
+    assignments = [a for a in course.get_assignments() if a.published and is_handed_in(a)]
     if not assignments:
         return
     records = Records(course)
@@ -144,8 +161,12 @@ def sync_records(course, dryrun):
 def find_repo(id):
     """Return the repo with an id, whatever its name is now, or None"""
     from gh_class_sak.core import get_github
-    from gh_class_sak.github_api import get_repo_by_id
-    return get_repo_by_id(get_github(), id)
+    try:
+        return get_github().get_repo(id)
+    except GithubException as e:
+        if e.status == 404:
+            return None
+        raise CourseError(f"GitHub: {e}")
 
 
 def commit_at(student_repo, when):
@@ -235,7 +256,7 @@ def post_feedback(course, comments, deleted):
         changes.setdefault((email, int(id)), ([], []))[0].append(comment)
     for key, comment in comments:
         changes.setdefault(key, ([], []))[1].append(comment)
-    assignments = {a.id: a for a in course.get_assignments() if HANDED_IN.intersection(a.submission_types)}
+    assignments = {a.id: a for a in course.get_assignments() if is_handed_in(a)}
     changes = {key: change for key, change in changes.items() if key[1] in assignments}
     records = Records(course) if changes else None
     if not records or not records.open():

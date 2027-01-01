@@ -6,6 +6,7 @@ import zipfile
 from types import SimpleNamespace
 
 import pytest
+from click.testing import CliRunner
 
 pytest.importorskip("gh_class_sak")
 
@@ -14,7 +15,9 @@ from gh_class_sak import github_api, meta_store  # noqa: E402
 from canvas_sak.commands.code_similarity import code_similarity  # noqa: E402
 from canvas_sak.commands.download_submissions import download_submissions  # noqa: E402
 from canvas_sak.commands.grade_submission import grade_submission  # noqa: E402
+from canvas_sak import uncanvas_sak  # noqa: E402
 from canvas_sak.uncanvas import repo, submissions  # noqa: E402
+from canvas_sak.uncanvas.course import CourseError  # noqa: E402
 from canvas_sak.uncanvas.gradebook import COMMENTS, ROSTER  # noqa: E402
 from canvas_sak.uncanvas.sync import sync  # noqa: E402
 from tests.fake_github import FakeGitHub, git  # noqa: E402
@@ -127,6 +130,33 @@ class TestSync:
         write_files(tmp_path / "classroom-meta" / "school", {"course_7/draft.tsv": "x\n"})
         run(sync, course, "--no-dryrun")
         assert records.read("lab-1") and records.read("draft") is None
+
+    def test_what_somebody_is_about_to_commit(self, course, records, tmp_path):  # noqa: F811
+        run(sync, course)
+        write_files(tmp_path / "classroom-meta" / "school", {"course_7/draft.tsv": "x\n"})
+        git(tmp_path / "classroom-meta" / "school", "add", "course_7/draft.tsv")
+        output = run(sync, course, "--no-dryrun").output
+        assert records.commits() == 1 and "course_7/draft.tsv" in output
+
+    def test_public_records(self, course, records):  # noqa: F811
+        """they would show everybody who is in the course"""
+        records.github.repos["school/classroom-meta"]["private"] = False
+        output = run(sync, course, "--no-dryrun").output
+        assert records.commits() == 1 and "classroom-meta is public" in output
+
+    @pytest.mark.parametrize("name", ["R\u00e9sum\u00e9", "\u4f5c\u4e1a 1", "Lab #1: C++"])
+    def test_names_that_a_repo_can_not_have(self, course, records, name):  # noqa: F811
+        lab, midterm = course.get_assignments()
+        lab.edit({"name": name})
+        run(sync, course, "--no-dryrun")
+        seen = submissions.Records(course)
+        assert seen.open() and seen.find(lab) and seen.find(lab) != seen.find(midterm)
+
+    def test_assignments_with_the_same_name(self, course, records):  # noqa: F811
+        lab, midterm = course.get_assignments()
+        midterm.edit({"name": "lab-1"})
+        output = run(sync, course, "--no-dryrun").output
+        assert records.commits() == 1 and "Lab 1 and lab-1" in output
 
     def test_broken_records(self, course, records):  # noqa: F811
         """the rest is done anyway"""
@@ -334,12 +364,34 @@ class TestGrade:
         submissions.post_feedback(course, [(("gone@school.test", lab.id), "hi"), (("bob@school.test", lab.id), "hi")], [])
         assert repos[2].issues[0].comments[0].body == "hi"
 
-    def test_attachment(self, course, tmp_path):  # noqa: F811
-        """nothing is done without it"""
+    def test_attachment(self, course, tmp_path, monkeypatch):  # noqa: F811
+        """nothing is done without it, and the old comments stay"""
         (tmp_path / "a.pdf").write_text("x")
-        result = command(course, grade_submission, "Lab 1", *self.ANN, "--grade", "8", "--message", "m",
-                         "--attachment", str(tmp_path / "a.pdf"), "--no-dryrun")
-        assert result.exit_code == 2 and "link" in result.output and self.comments(course) == []
+        fill(course, COMMENTS, [["ann@school.test", course.get_assignments()[0].id, "", "prof@school.edu", "2026-02-01T08:00:00Z", "old"]])
+        course.checkout.is_changed = lambda: False
+        course.__dict__.pop("_gradebook", None)
+        host = uncanvas_sak.Uncanvas()
+        host.client = repo.Client()
+        host.client._courses = [course]
+        monkeypatch.setitem(grade_submission.callback.__globals__, "get_canvas_object", lambda: host.client)
+        monkeypatch.setitem(grade_submission.callback.__globals__, "get_course", lambda *args: course)
+        result = CliRunner().invoke(uncanvas_sak.make_program(host), [
+            "grade-submission", "C", "Lab 1", *self.ANN, "--grade", "8", "--message", "m", "--delete-previous",
+            "--attachment", str(tmp_path / "a.pdf"), "--no-dryrun"])
+        assert self.comments(course) == [("ann@school.test", "old")]
+        assert result.exit_code == 1 and "link" in result.output and "nothing was saved" in result.output
+
+    @pytest.mark.parametrize("status", [404, 500])
+    def test_a_repo_that_github_does_not_give(self, monkeypatch, status):
+        """gh-class-sak ends the program, but then the sheets of the students would not be updated"""
+        def get_repo(id):
+            raise submissions.GithubException(status, {"message": "it is raining"}, {})
+        monkeypatch.setattr("gh_class_sak.core.get_github", lambda: SimpleNamespace(get_repo=get_repo))
+        if status == 404:
+            assert submissions.find_repo(1) is None
+        else:
+            with pytest.raises(CourseError, match="raining"):
+                submissions.find_repo(1)
 
     def test_feedback_when_github_is_down(self, course, repos, capsys):  # noqa: F811
         def fail(**kwargs):

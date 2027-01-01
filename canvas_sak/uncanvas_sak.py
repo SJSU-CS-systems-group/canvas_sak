@@ -66,8 +66,9 @@ class Uncanvas:
 
     @staticmethod
     def upload_comment_file(submission, path):
-        canvas_sak.core.error("uncanvas-sak can't attach files to a comment, so nothing was changed. put a link to it in --message")
-        sys.exit(2)
+        # not sys.exit, because then what the command did before is saved
+        from canvas_sak.uncanvas.course import CourseError
+        raise CourseError("uncanvas-sak can't attach files to a comment. put a link to it in --message")
 
     @staticmethod
     def delete_comment(submission, comment_id):
