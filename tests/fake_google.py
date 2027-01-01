@@ -201,7 +201,7 @@ class FakeGoogle:
             return "ChoiceQuestion.options cannot contain duplicate values"
         if not isinstance(grading.get("pointValue", 0), int):
             return "Invalid value at point_value (TYPE_INT32)"
-        if has_key and "generalFeedback" in grading:
+        if (has_key or choices) and "generalFeedback" in grading:  # also for choices without a key
             return "General feedback may only be set for non-autograded questions."
         if not choices and ("whenRight" in grading or "whenWrong" in grading):
             return "Correct/incorrect answer feedback can only be set for multiple choice questions."

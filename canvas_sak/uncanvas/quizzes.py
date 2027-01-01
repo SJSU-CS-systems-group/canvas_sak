@@ -157,8 +157,10 @@ class FormQuiz:
         general, used, grading = feedback.get("general_fb"), {"general_fb"}, {"pointValue": points}
         if kind in ("multiple_choice_question", "true_false_question", "multiple_answers_question"):
             is_several = kind == "multiple_answers_question"
-            correct = correct_choices(item, is_several)
             choices = self.choices(item)
+            if not choices:
+                raise Unsupported("a question with nothing to choose from")
+            correct = self.key(correct_choices, item, is_several) or ()
             question = {"choiceQuestion": {"type": "CHECKBOX" if is_several else "RADIO", "options": [{"value": text} for text in choices.values()],
                                            "shuffle": self.shuffle and kind != "true_false_question"}}
             answers = [text for id, text in choices.items() if id in correct]
@@ -170,22 +172,19 @@ class FormQuiz:
         elif kind in ("short_answer_question", "numerical_question"):
             question, answers = {"textQuestion": {}}, []
             if kind == "short_answer_question":
-                answers = short_answers(item)
+                answers = self.key(short_answers, item) or []
             else:
-                try:
-                    _, low, high = numerical_answer(item)
-                except Unsupported:
-                    low = high = None
+                _, low, high = self.key(numerical_answer, item) or (None, None, None)
                 if low is None:
-                    self.problem("you have to grade it in the form")  # it has more than one answer
+                    pass
                 elif low == high:
                     answers = [show_number(low), *([f"{low:.1f}"] if low.is_integer() else [])]
                     self.problem(f"Google compares numbers as text, so only this is right: {' or '.join(answers)}. add others in the form")
                 else:
-                    self.problem(f"Google can't grade a range of numbers, so you have to grade it in the form: {show_number(low)} to {show_number(high)}")
+                    self.to_grade(f"Google can't grade a range of numbers: {show_number(low)} to {show_number(high)}")
         elif kind == "essay_question":
             question, answers = {"textQuestion": {"paragraph": True}}, []
-            self.problem("you have to grade it in the form")
+            self.to_grade()
         else:
             raise Unsupported(f"a {kind}")
         if answers:
@@ -198,6 +197,18 @@ class FormQuiz:
         if any(text and name not in used for name, text in feedback.items()):
             self.problem("the feedback for an answer, or a part of it, is not in the form, because Google has no place for it")
         return {**question, "grading": grading}
+
+    def key(self, read, *args):
+        """Return what the function read says about the right answer, or None if there is none that Google can use"""
+        try:
+            return read(*args)
+        except Unsupported as e:
+            self.to_grade(f"it is {e}")
+            return None
+
+    def to_grade(self, reason=""):
+        if self.settings.get("quiz_type") not in ("survey", "graded_survey"):
+            self.problem(f"you have to grade it in the form{reason and ', because '}{reason}")
 
     def choices(self, item):
         """Return {identifier: text}. Google doesn't accept the same text twice"""

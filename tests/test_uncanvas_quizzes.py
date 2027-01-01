@@ -132,7 +132,7 @@ class TestUpload:
         assert essay["questionItem"]["question"] == {"textQuestion": {"paragraph": True}, "questionId": essay["questionItem"]["question"]["questionId"],
                                                      "grading": {"pointValue": 5, "generalFeedback": {"text": "thanks"}}}
         assert text == {"title": "read this", "description": "and that", "textItem": {}}
-        assert "question 3: Google can't grade a range of numbers" in output and "3.13 to 3.15" in output
+        assert "question 3: you have to grade it in the form, because Google can't grade a range of numbers: 3.13 to 3.15" in output
         assert "question 4: you have to grade" in output and assignment.points_possible == 8
 
     @pytest.mark.parametrize("points, shown, scale", [(("0.5", "2.0"), [1, 4], 2), (("0.25", "1"), [1, 4], 4), (("1.0", "3.0"), [1, 3], 1), (("0.3", "0"), [3, 0], 10),
@@ -237,8 +237,8 @@ class TestUpload:
             question("multiple_choice_question", "<p>c</p>", ["x", "y"], equal(0), feedback={"1_fb": "<p>not y</p>"}),
             time_limit="30", one_question_at_a_time="true"))
         titles = [title for title, _ in questions(fake, assignment)]
-        assert titles == ["Which call makes a socket?", "what is [image: a map]", "b", "c"]
-        for text in ("question 2: a program can't make a question for files", "question 3", "matching_question", "question 4", "of which 0 are correct",
+        assert titles == ["Which call makes a socket?", "a", "what is [image: a map]", "b", "c"]
+        for text in ("question 2: a program can't make a question for files", "question 3", "matching_question", "question 4: you have to grade it in the form, because it is a question with 2 choices of which 0 are correct",
                      "question 5: has an image", "the same answer more than once", "questions 6, 7: the feedback", "30 minutes", "one question at a time"):
             assert text in output
         # the ones that the user adds by hand count too
@@ -250,6 +250,21 @@ class TestUpload:
                                                      ({"one_time_results": "false", "show_correct_answers_last_attempt": "false", "hide_results": ""}, False)])
     def test_answers_that_students_must_not_see(self, course, package, settings, is_hidden):
         assert ("Release grades" in upload(course, package(CHOICE, **settings))[1]) == is_hidden
+
+    @pytest.mark.parametrize("type, is_survey", [("survey", True), ("graded_survey", True), ("assignment", False)])
+    def test_questions_without_a_right_answer(self, fake, course, package, type, is_survey):
+        assignment, output = upload(course, package(
+            question("multiple_choice_question", "<p>a</p>", ["x", "y"]), question("multiple_answers_question", "<p>b</p>", ["x", "y"]),
+            question("true_false_question", "<p>c</p>", ["True", "False"], feedback={"general_fb": "<p>thanks</p>"}), question("short_answer_question", "<p>d</p>"),
+            question("numerical_question", "<p>e</p>"), question("essay_question", "<p>f</p>"),
+            question("multiple_choice_question", "<p>g</p>"), quiz_type=type))
+        assert [(title, len(q.get("choiceQuestion", {}).get("options", []))) for title, q in questions(fake, assignment)] == [
+            ("a", 2), ("b", 2), ("c", 2), ("d", 0), ("e", 0), ("f", 0)]
+        assert not any("correctAnswers" in q["grading"] for _, q in questions(fake, assignment))
+        assert "question 7: a form can't have" in output  # it has nothing to choose from
+        grading = questions(fake, assignment)[2][1]["grading"]
+        assert (grading["whenRight"], grading["whenWrong"]) == ({"text": "thanks"}, {"text": "thanks"})
+        assert ("you have to grade" in output) != is_survey and ("questions 1, 2, 3: you have to grade it" in output) != is_survey
 
     @pytest.mark.parametrize("type, counts", [("assignment", True), ("graded_survey", True), ("practice_quiz", False), ("survey", False)])
     def test_types(self, course, package, type, counts):
