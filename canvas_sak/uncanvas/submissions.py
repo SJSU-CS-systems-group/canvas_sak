@@ -127,8 +127,17 @@ def handed_in(assignment):
         if e.status == 404:
             raise CourseError(f"the form to hand in {assignment.name} is gone. if it is in the trash of your Google Drive, restore it")
         raise
+    last = {}
+    for email, given in counting_responses(assignment, responses).items():
+        for response in given:  # one that is empty must not replace another
+            last[email] = attachments(client, form, questions, response) or last.get(email, [])
+    return last
+
+
+def counting_responses(assignment, responses):
+    """Return {email: [responses]} with what the students answered before their deadline, and the last one at the end"""
     students = assignment.course.gradebook.students()
-    last, late, unknown = {}, set(), set()
+    found, late, unknown = {}, set(), set()
     for response in sorted(responses, key=lambda response: parse_time(response["lastSubmittedTime"])):
         email = response.get("respondentEmail", "").lower()
         if email not in students:
@@ -137,13 +146,13 @@ def handed_in(assignment):
         end = deadline(assignment, students[email])
         if end and parse_time(response["lastSubmittedTime"]) > (parse_utc(end), 0):
             late.add(email)
-        else:  # one that is empty must not replace another
-            last[email] = attachments(client, form, questions, response) or last.get(email, [])
+        else:
+            found.setdefault(email, []).append(response)
     if late:
         warn(f"{assignment.name} was handed in after the deadline, which doesn't count: {', '.join(sorted(late))}")
     if unknown:
         warn(f"{assignment.name} was handed in by who is not in the Roster as students: {', '.join(sorted(unknown))}")
-    return last
+    return found
 
 
 def attachments(client, form, questions, response):

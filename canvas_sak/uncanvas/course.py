@@ -423,16 +423,37 @@ class Announcement(Discussion):
 class Quiz(Document):
     directory, body_name = "quizzes", "description"
     settings = {"title": "", "published": False, "quiz_type": "assignment", "question_count": 0, "allowed_attempts": 1,
-                "shuffle_answers": False, "show_correct_answers": True, "hide_results": None, "one_time_results": False}
+                "shuffle_answers": False, "show_correct_answers": True, "hide_results": None, "one_time_results": False,
+                "scoring_policy": "keep_highest"}
 
     @property
     def assignment(self):
         """the one that has its dates, its points, and its form, or None if it has no form"""
         return next((a for a in self.course.get_assignments() if a.quiz_id == self.id), None)
 
+    @property
+    def points_possible(self):
+        return self.assignment and self.assignment.points_possible
+
+    @property
+    def is_graded(self):
+        """canvas has no grades for the other types"""
+        return self.quiz_type in ("assignment", "graded_survey")
+
     def edit(self, quiz):
+        """for update-quiz"""
+        from canvas_sak.uncanvas.quizzes import explain
         self.update(quiz)
+        explain(self, quiz)
         return self
+
+    def get_questions(self):
+        from canvas_sak.uncanvas.quiz_scores import read_questions
+        return read_questions(self)
+
+    def get_submissions(self):
+        from canvas_sak.uncanvas.quiz_scores import read_submissions
+        return read_submissions(self)
 
 
 class AssignmentGroup(Thing):

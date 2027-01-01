@@ -142,7 +142,7 @@ class TestSync:
         assert file["name"] == "Course 7 gradebook" and [p["role"] for p in file["permissions"]] == ["owner"]
         assert f"spreadsheets/d/{id}/" in result.output and course.saved
         assert course.reopen().settings["gradebook"] == id
-        assert [tab.title for tab in fake.sheets[id].values()] == ["Roster", "Grades", "Comments", "Rubric scores"]
+        assert [tab.title for tab in fake.sheets[id].values()] == ["Roster", "Grades", "Comments", "Rubric scores", "Quiz scores"]
         assert fake.text_tabs == {(id, ROSTER)}
         assert fake.locales == {id: "en_US"}  # in others the formulas need ; instead of ,
         assert fake.sheets[id][ROSTER].table() == [["Name", "Email", "Login", "Student ID", "Section", "Role"]]

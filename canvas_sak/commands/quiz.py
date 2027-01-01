@@ -120,20 +120,18 @@ def quiz(course_name, quiz_name, show_question, for_student, summarize, final_an
                     data = (users[s.user_id], position, f"{elapsed//60:02}:{elapsed%60:02}", dehtml(e['answer']), question.question_text)
                     answers.append(data)
 
-    if summarize or final_answer:
+    if summarize or not final_answer:
         answers.sort(reverse=True)
         prev=None
         new_answers = []
-        final_answers = {}
+        final_answers = set()
         for a in answers:
             skip_answer = False
             if summarize and prev != None and prev[0] == a[0] and prev[1] == a[1] and not evolves(prev[3], a[3]):
                 skip_answer = True
-            if final_answer and not skip_answer:
-                final_key = (a[0], a[1])
-                if final_key not in final_answers:
-                    final_answers[final_key] = a
-                    skip_answer = True
+            if not final_answer and (a[0], a[1]) not in final_answers:  # they are sorted, so the last one comes first
+                final_answers.add((a[0], a[1]))
+                skip_answer = True
             if not skip_answer:
                 new_answers.append(a)
             prev = a

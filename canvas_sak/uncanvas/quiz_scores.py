@@ -1,0 +1,154 @@
+"""The scores of quizzes: Google has them in the form of the quiz, and sync puts them in the gradebook"""
+
+import html
+from types import SimpleNamespace
+
+from canvas_sak.core import info, warn
+from canvas_sak.uncanvas import google
+from canvas_sak.uncanvas.course import CourseError
+from canvas_sak.uncanvas.gradebook import QUIZ_SCORES, TABS
+from canvas_sak.uncanvas.submissions import counting_responses
+
+COLUMNS = TABS[QUIZ_SCORES][1][3:]  # the ones after what says whose score it is
+POLICIES = {"keep_highest": max, "keep_latest": lambda scores: scores[-1], "keep_average": lambda scores: sum(scores) / len(scores)}
+
+
+class QuizSubmission:
+    """What a student got for a quiz. responses are the ones that count, with the last one at the end"""
+
+    def __init__(self, quiz, user_id, responses, questions):
+        self.quiz, self.assignment, self.user_id = quiz, quiz.assignment, user_id
+        self.responses, self.attempt = responses, len(responses)
+        self.gradebook = quiz.course.gradebook
+        entries = self.gradebook.entries(QUIZ_SCORES, COLUMNS, user_id, self.assignment.id)
+        self.entry = {name: entries[0][name] for name in COLUMNS} if entries else dict.fromkeys(COLUMNS)
+        self.fudge_points = self.entry["Fudge points"] or 0
+        self.score = self.read_score(questions)
+
+    def read_score(self, questions):
+        """Return the score, or None if somebody has to grade it first"""
+        if self.quiz.quiz_type == "graded_survey":  # everybody who answers gets all of the points
+            return self.assignment.points_possible
+        responses = self.responses[-1:] if self.quiz.scoring_policy == "keep_latest" else self.responses
+        if any(needs_grading(questions.get(id), answer) for response in responses for id, answer in response.get("answers", {}).items()):
+            return None
+        # Google leaves out a score of 0
+        scores = [response.get("totalScore", 0) / self.assignment.form.get("scale", 1) for response in responses]
+        return round(POLICIES.get(self.quiz.scoring_policy, max)(scores), 2)
+
+    @property
+    def in_gradebook(self):
+        return self.gradebook.grades(self.assignment.id).get(self.user_id)
+
+    @property
+    def grade(self):
+        return None if self.score is None else round(self.score + self.fudge_points, 2)
+
+    @property
+    def is_by_hand(self):
+        """Whether somebody changed the grade in the gradebook, so that it must not be replaced"""
+        return self.grade is not None and self.in_gradebook not in (None, self.grade, self.entry["Grade"])
+
+    @property
+    def is_new(self):
+        """Whether the gradebook needs the grade"""
+        return self.grade not in (None, self.in_gradebook) and not self.is_by_hand
+
+    def put(self):
+        """Put it in what the gradebook saves"""
+        key = self.user_id, self.assignment.id
+        written = self.entry["Grade"] if self.grade is None or self.is_by_hand else self.grade
+        entry = dict(zip(COLUMNS, (self.attempt, self.responses[-1]["lastSubmittedTime"], self.score, self.fudge_points, written)))
+        if self.is_new:
+            self.gradebook.new_grades[key] = self.grade
+        if entry != self.entry:
+            self.gradebook.new_quiz_scores[key] = entry
+
+    def update_score_and_comments(self, quiz_submissions):
+        """for set-fudge-points. there is only one element, because the points are for the quiz, and not for one attempt"""
+        self.fudge_points = quiz_submissions[0]["fudge_points"]
+        self.put()
+        warn_by_hand([self])
+
+    def get_submission_events(self):
+        """for the command quiz. Google only has what was handed in, and not when each question was answered"""
+        # the answers of canvas are html
+        return [SimpleNamespace(event_type="question_answered", event_data=[
+            {"quiz_question_id": int(id, 16), "answer": html.escape(text_of(answer))} for id, answer in self.responses[-1].get("answers", {}).items()])]
+
+
+def text_of(answer):
+    return ", ".join([text.get("value", "") for text in answer.get("textAnswers", {}).get("answers", [])]
+                     + [file["fileName"] for file in answer.get("fileUploadAnswers", {}).get("answers", [])])
+
+
+def needs_grading(question, answer):
+    """Whether nobody gave points for an answer that Google can't grade. it says the same about 0 points, but not if there is feedback"""
+    return bool(question and question.points and not question.has_key and not {"score", "feedback"}.intersection(answer.get("grade", {})))
+
+
+def form_id(quiz):
+    if not quiz.assignment or not quiz.assignment.form:
+        raise CourseError(f"the quiz {quiz.title} has no form. make it with upload-qti-quiz")
+    return quiz.assignment.form["id"]
+
+
+def read_questions(quiz):
+    """Return what the command quiz needs"""
+    questions = google.connect(["files"]).read_questions(form_id(quiz))
+    return [SimpleNamespace(id=int(id, 16), position=position, quiz_group_id=None, question_text=question.title)
+            for position, (id, question) in enumerate(questions.items(), 1)]
+
+
+def read_submissions(quiz):
+    """Return a QuizSubmission for everybody who answered in time"""
+    client, id = google.connect(["files"]), form_id(quiz)
+    responses = client.read_responses(id)
+    if not responses:
+        return []
+    questions, found, too_many = client.read_questions(id), [], []
+    for email, answers in counting_responses(quiz.assignment, responses).items():
+        if 0 < quiz.allowed_attempts < len(answers):
+            too_many.append(email)
+            answers = answers[:quiz.allowed_attempts]
+        found.append(QuizSubmission(quiz, email, answers, questions))
+    if too_many:
+        warn(f"{', '.join(sorted(too_many))} answered {quiz.title} more often than the {quiz.allowed_attempts} times that are allowed. only the "
+             "first ones count")
+    return found
+
+
+def warn_by_hand(submissions):
+    changed = [submission.user_id for submission in submissions if submission.is_by_hand]
+    if changed:
+        warn(f"these grades of {submissions[0].quiz.title} were changed by hand in the gradebook, so they stay. to get the ones of the form, delete "
+             f"them there: {', '.join(sorted(changed))}")
+
+
+def sync_scores(course, dryrun):
+    """Put the scores that are new in the gradebook. returns whether it would have to change, in a dryrun"""
+    is_outdated = False
+    for quiz in course.get_quizzes():
+        assignment = quiz.assignment
+        if not (assignment and assignment.form and assignment.published and quiz.is_graded):
+            continue
+        try:
+            submissions = read_submissions(quiz)
+        except google.GoogleError as e:
+            if e.status != 404:
+                raise
+            continue  # sync_quizzes said it already
+        new = [submission for submission in submissions if submission.is_new]
+        if new:
+            info(f"{'would put' if dryrun else 'put'} {len(new)} scores of {quiz.title} in the gradebook")
+        waiting = [submission.user_id for submission in submissions if submission.score is None]
+        if waiting:
+            warn(f"somebody has to grade the answers to {quiz.title} of {', '.join(sorted(waiting))} in {google.edit_url(assignment.form['id'])}#responses, "
+                 "so their scores are not in the gradebook yet. for 0 points, also write feedback, because Google doesn't tell them from no points")
+        warn_by_hand(submissions)
+        is_outdated = is_outdated or bool(new)
+        for submission in submissions if not dryrun else []:
+            submission.put()
+    if course.gradebook.is_changed():
+        course.gradebook.save()
+    return is_outdated and dryrun
