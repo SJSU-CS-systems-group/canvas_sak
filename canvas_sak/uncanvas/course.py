@@ -684,8 +684,8 @@ class Course:
             for kind in kinds:
                 self.documents(kind)
             for quiz in self.get_quizzes():  # somebody can change only one of the two files. the one of the assignment counts
-                if quiz.assignment:
-                    quiz.title, quiz.published = quiz.assignment.name, quiz.assignment.published
+                quiz.title = quiz.assignment.name if quiz.assignment else quiz.title
+                quiz.published = bool(quiz.assignment and quiz.assignment.published)
             self.get_modules(), self.get_rubrics(), self.get_files()
 
     def _path(self, path):

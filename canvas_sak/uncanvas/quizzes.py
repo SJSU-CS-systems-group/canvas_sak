@@ -13,7 +13,7 @@ from canvas_sak.core import info, warn
 from canvas_sak.quiz_to_text2qti import (Unsupported, correct_choices, metadata, numerical_answer, read_group,
                                          short_answers, show_number)
 from canvas_sak.uncanvas import google
-from canvas_sak.uncanvas.course import CourseError, now, parse_utc, same_title
+from canvas_sak.uncanvas.course import CourseError, Quiz, now, parse_utc, same_title
 from canvas_sak.uncanvas.site import Site
 from canvas_sak.xml_util import child_text, format_points, parse_xml
 
@@ -27,9 +27,9 @@ MEDIA = ("iframe", "video", "audio", "object", "embed", "svg")
 
 # what the questions of a form can have: text with lines, and nothing else
 
-def is_link(tag):
-    """Whether it goes to something outside of canvas"""
-    return bool(re.match("(https?|mailto):", (tag.get("href") or "").strip()))
+def is_outside(url):
+    """Whether it is the address of something that is not in canvas"""
+    return bool(re.match(r"\s*(https?|mailto):", url or "", re.IGNORECASE))
 
 
 def _text(node, is_pre=False):
@@ -46,7 +46,7 @@ def _text(node, is_pre=False):
     text = "".join(_text(child, is_pre) for child in node.children)
     if node.name in ("sup", "sub") and text.strip():  # 2 to the 16th must not become 216
         return ("^" if node.name == "sup" else "_") + (text if text.isalnum() else f"({text})")
-    if node.name == "a" and is_link(node) and node["href"] != text:
+    if node.name == "a" and is_outside(node.get("href")) and node["href"] != text:
         return f"{text} ({node['href']})"
     if node.name in ("td", "th"):
         return f"{text.strip()} | " if node.find_next_sibling(["td", "th"]) else text.strip()
@@ -73,7 +73,7 @@ def lost_parts(soup):
     """Return [(tag, what it is)] for what plain_text can't show. formulas are LaTeX there"""
     return [(tag, "an image" if tag.name == "img" else "embedded media") for tag in soup.find_all(["img", *MEDIA])
             if not tag.get("data-equation-content")] + [
-        (tag, "a link to something in canvas") for tag in soup.find_all("a", href=True) if not is_link(tag)]
+        (tag, "a link to something in canvas") for tag in soup.find_all("a", href=True) if not is_outside(tag["href"])]
 
 
 def in_all_cases(answer):
@@ -120,7 +120,7 @@ class FormQuiz:
         soup, lost = BeautifulSoup(html, "html.parser"), {}
         for tag, what in lost_parts(soup):
             sources = [part["src"] for part in [tag, *tag.find_all("source")] if part.get("src")]
-            is_online = bool(sources) and all(re.match("https?:", source) for source in sources)
+            is_online = bool(sources) and all(map(is_outside, sources))
             lost[what] = lost.get(what, True) and is_online
             if tag.name == "a":
                 tag.unwrap()  # what is in it can be online
@@ -191,7 +191,8 @@ class FormQuiz:
         self.items.append({**new, "questionItem": {"question": question}})
 
     def add_lost(self, item, text, number):
-        parts = [what for mattext in item.iter("mattext") for _, what in lost_parts(BeautifulSoup(mattext.text or "", "html.parser"))]
+        parts = [what for mattext in item.iter("mattext") if mattext.get("texttype") != "text/plain"
+                 for _, what in lost_parts(BeautifulSoup(mattext.text or "", "html.parser"))]
         for what in dict.fromkeys(parts):
             self.problem(f"{text} {what}, which is not in the form. add it by hand", number)
 
@@ -275,7 +276,7 @@ class FormQuiz:
     def warn(self, meta, url):
         """Say what the user has to do in the form, or can't have"""
         for pick, points in self.missing:
-            warn(f"{pick} questions of {format_points(points * self.scale)} points are missing, because they are not in the file, as the ones of "
+            warn(f"{pick} questions of {format_points(round(points * self.scale))} points are missing, because they are not in the file, as the ones of "
                  "a question bank. add them to the form by hand")
         for what, is_online in self.lost.items():
             warn(f"the description has {what}, which is not in the form{'' if is_online else ', and not on the web site'}. add it by hand")
@@ -347,7 +348,8 @@ def import_quizzes(course, path, remember):
             empty = next((q for q in course.get_quizzes() if same_title(q.title, quiz.title) and not q.assignment), None)
             if empty:
                 quiz.title = empty.title  # somebody typed it, and it is the same in the other files of the course
-            params = {"title": quiz.title, "question_count": quiz.count, **quiz.settings}
+            # an empty one can be there from a quiz that was replaced, with other settings
+            params = {**Quiz.settings, "title": quiz.title, "question_count": quiz.count, **quiz.settings}
             document = empty.edit(params) if empty else course.create_quiz(params)
             assignment = course.create_assignment({
                 "name": quiz.title, "description": quiz.html, "submission_types": ["online_quiz"], "points_possible": quiz.points,

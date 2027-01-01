@@ -223,6 +223,33 @@ class TestUpload:
         assignment, _ = upload(course, package(question("numerical_question", "<p>a</p>", condition=number(answer, answer, answer))))
         assert [key["value"] for key in questions(fake, assignment)[0][1]["grading"]["correctAnswers"]["answers"]] == keys
 
+    def test_replace(self, course, package):
+        """nothing of the old one may stay, only what the modules know"""
+        old, _ = upload(course, package(CHOICE, quiz_type="practice_quiz", hide_results="always", allowed_attempts="3"))
+        old.edit({"published": True})
+        os.remove(os.path.join(course.directory, old.path))
+        assert [(quiz.id, quiz.published) for quiz in course.reopen().get_quizzes()] == [(old.quiz_id, False)]
+        course.get_assignments().remove(old)
+        new, _ = upload(course, package(CHOICE, quiz_type=""))
+        assert (new.quiz_id, new.grading_type, new.published) == (old.quiz_id, "points", False)
+        (quiz,) = course.reopen().get_quizzes()
+        assert (quiz.quiz_type, quiz.hide_results, quiz.allowed_attempts, quiz.published) == ("assignment", None, 1, False)
+
+    def test_points_of_a_bank_that_is_not_there(self, course, package):
+        """Google only has whole points"""
+        assert "3 questions of 33 points are missing" in upload(course, package(group(3, "0.3333")))[1]
+
+    def test_address_in_capital_letters(self, fake, course, package):
+        content = '<p><a href="HTTPS://x.test/a">a</a> <img src=" HTTPS://x.test/b.png"/></p>'
+        assignment, output = upload(course, package(question("essay_question", content), description=content))
+        assert assignment.description == content and "a link to something" not in output and "web site" not in output
+        assert questions(fake, assignment)[0][0].startswith("a (HTTPS://x.test/a)")
+
+    def test_tag_as_an_answer(self, fake, course, package):
+        item = question("multiple_choice_question", "<p>a</p>", ["<img src='a.png'>", "b"], equal(0))
+        assignment, output = upload(course, package(item.replace('"0"><material><mattext texttype="text/html"', '"0"><material><mattext texttype="text/plain"')))
+        assert questions(fake, assignment)[0][1]["choiceQuestion"]["options"][0]["value"] == "<img src='a.png'>" and "an image" not in output
+
     def test_upper_and_lower_case(self, fake, course, package):
         """canvas doesn't look at it, and Google does"""
         items = [question("short_answer_question", "<p>a</p>", condition=f'<varequal respident="response1" case="No">{text}</varequal>')
