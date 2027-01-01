@@ -364,10 +364,14 @@ class Client:
                 if not topic.posted_at or start <= parse_utc(topic.posted_at) <= end]
 
     def changed(self):
-        return [course for course in self._courses or [] if course.checkout.is_changed()]
+        return [course for course in self._courses or [] if course.checkout.is_changed() or course.gradebook.is_changed()]
 
     def save(self, message):
         for course in self.changed():
-            course.checkout.save(course, message)
-            info(f"saved. {course.site} shows it in a few minutes" if course.settings.get("site") else
-                 "saved, but there is no web site yet. run create-course again to finish it")
+            if course.checkout.is_changed():
+                course.checkout.save(course, message)
+                info(f"saved. {course.site} shows it in a few minutes" if course.settings.get("site") else
+                     "saved, but there is no web site yet. run create-course again to finish it")
+            if course.gradebook.is_changed():
+                course.gradebook.save()
+                info("saved the gradebook")

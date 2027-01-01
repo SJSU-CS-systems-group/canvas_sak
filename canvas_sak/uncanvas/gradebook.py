@@ -1,0 +1,487 @@
+"""The gradebook of a course: a sheet that only the user can see, which has the students and their grades.
+
+It can also be changed by hand. The tool finds students by their email and assignments by their id, so rows and columns
+can be moved, and it only writes the cells that it changes. The totals are formulas."""
+
+import re
+from collections import defaultdict
+from functools import cached_property
+from types import SimpleNamespace
+
+from canvas_sak.commands.list_students import ENROLLMENT_TYPE_NAMES
+from canvas_sak.uncanvas import google
+from canvas_sak.uncanvas.course import CourseError, now, to_utc
+from canvas_sak.xml_util import format_points
+
+ROSTER, GRADES, COMMENTS, RUBRIC_SCORES = 1, 2, 3, 4
+CURRENT, FINAL = "Current score", "Final score"
+# number of each tab: its name, and its first columns
+TABS = {ROSTER: ("Roster", ["Name", "Email", "Login", "Student ID", "Section", "Role"]),
+        GRADES: ("Grades", ["Name", "Email", "Section", CURRENT, FINAL]),
+        COMMENTS: ("Comments", ["Email", "Assignment ID", "Assignment", "Author", "Date", "Comment"]),
+        RUBRIC_SCORES: ("Rubric scores", ["Email", "Assignment ID", "Assignment", "Criterion ID", "Criterion", "Points", "Comment"])}
+# the rows that Grades has before the students. COUNTS has the id of the group if the assignment is part of the totals
+IDS, GROUPS, COUNTS, POINTS = 1, 2, 3, 4
+LABELS = {IDS: "Assignment ID", GROUPS: "Group", COUNTS: "Counts in group", POINTS: "Points"}
+FIRST_STUDENT = 5
+
+EMAIL = re.compile(r"[^@\s,;:<>\"()]+@[^@\s,;:<>\"()]+")
+ROLES = {name.lower(): type for type, name in ENROLLMENT_TYPE_NAMES.items()}
+
+
+class Formula(str):
+    pass
+
+
+def text(value):
+    return "" if value is None else str(value).strip()
+
+
+def to_cell(value):
+    """Return what Google has for None, a number, a text, or a Formula"""
+    if value is None:
+        return {}
+    kind = "formulaValue" if isinstance(value, Formula) else "stringValue" if isinstance(value, str) else "numberValue"
+    return {"userEnteredValue": {kind: str(value) if isinstance(value, str) else value}}
+
+
+def column_name(column):
+    """Return the name that a sheet has for a column: A is 0"""
+    name = ""
+    while column >= 0:
+        column, letter = divmod(column, 26)
+        name = chr(ord("A") + letter) + name
+        column -= 1
+    return name
+
+
+class Table:
+    """A tab. what is put in it is only in changes until it is sent"""
+
+    def __init__(self, sheet):
+        self.number = sheet["properties"]["sheetId"]
+        self.title = sheet["properties"]["title"]
+        self.grid = sheet["properties"]["gridProperties"]
+        self.entered, self.cells, self.changes = {}, {}, {}
+        for block in sheet.get("data", []):
+            for row, line in enumerate(block.get("rowData", []), block.get("startRow", 0)):
+                for column, cell in enumerate(line.get("values", []), block.get("startColumn", 0)):
+                    for values, kind in (self.entered, "userEnteredValue"), (self.cells, "effectiveValue"):
+                        value = self.parse(cell.get(kind))
+                        if value is not None:
+                            values[row, column] = value
+        self.height = max((row for row, _ in self.cells), default=-1) + 1
+        self.width = max((column for _, column in self.cells), default=-1) + 1
+
+    def parse(self, value):
+        if not value:
+            return None
+        (kind, content), = value.items()
+        if kind == "formulaValue":
+            return Formula(content)
+        if kind == "errorValue":
+            raise CourseError(f"{self.title} in the gradebook has an error: {content.get('message') or content.get('type')}")
+        if isinstance(content, float) and content.is_integer():
+            return int(content)
+        return None if content == "" else content
+
+    def column(self, name):
+        for column in range(self.width):
+            if text(self.cells.get((0, column))).lower() == name.lower():
+                return column
+        raise CourseError(f"{self.title} in the gradebook has no column {name}")
+
+    def rows(self, names):
+        """Yield (row, [the texts in the columns with these names]) for what is below the names"""
+        columns = [self.column(name) for name in names]
+        for row in range(1, self.height):
+            texts = [text(self.cells.get((row, column))) for column in columns]
+            if any(texts):
+                yield row, texts
+
+    def put(self, row, column, value):
+        """value is None, a number, a text, or a Formula"""
+        value = None if value == "" else value
+        entered = self.entered.get((row, column))
+        if entered != value or isinstance(entered, Formula) != isinstance(value, Formula):
+            self.changes[row, column] = value
+
+    def append(self, names, values):
+        row = max([self.height, *(row + 1 for row, _ in self.changes)])
+        for name, value in zip(names, values):
+            self.put(row, self.column(name), value)
+
+    def requests(self):
+        """Return what Google needs to make the changes"""
+        needed = []
+        # it can't write outside of the grid. there is some space left for the next time
+        for axis, dimension, count, space in (0, "ROWS", "rowCount", 200), (1, "COLUMNS", "columnCount", 20):
+            missing = max((place[axis] + 1 for place in self.changes), default=0) - self.grid[count]
+            if missing > 0:
+                needed.append({"appendDimension": {"sheetId": self.number, "dimension": dimension, "length": missing + space}})
+        last = None
+        for (row, column), value in sorted(self.changes.items(), key=lambda change: change[0]):
+            if last != (row, column - 1):
+                values = []
+                needed.append({"updateCells": {
+                    "start": {"sheetId": self.number, "rowIndex": row, "columnIndex": column},
+                    "rows": [{"values": values}], "fields": "userEnteredValue"}})
+            values.append(to_cell(value))
+            last = row, column
+        return needed
+
+
+def total(row, first, last, weights, is_final):
+    """Return the formula for the total of a student, as canvas calculates it. weights has the groups: {id: weight}.
+    first and last are the columns of the assignments"""
+    def cells(row, dollar="$"):
+        return f"${column_name(first)}{dollar}{row + 1}:${column_name(last)}{dollar}{row + 1}"
+
+    scores = cells(row, "")
+    graded = "*1" if is_final else f"*ISNUMBER({scores})"
+
+    def sums(which):
+        """SUMPRODUCT takes a text, such as a letter grade, for 0"""
+        return f"SUMPRODUCT({which}*1,{scores})", f"SUMPRODUCT({which}{graded},{cells(POINTS)})"
+
+    if any(weights.values()):
+        parts = [(format_points(weight), *sums(f"({cells(COUNTS)}={id})")) for id, weight in weights.items() if weight]
+        score = "+".join(f"IF({points}>0,{weight}*{earned}/{points},0)" for weight, earned, points in parts)
+        # a group without grades doesn't count, and then the others count more
+        whole = "+".join(f"IF({points}>0,{weight},0)" for weight, _, points in parts)
+        value = f"({score})*100/MIN(100,{whole})"
+    else:
+        earned, points = sums(f"ISNUMBER({cells(COUNTS)})")
+        value = f"100*{earned}/{points}"
+    return Formula(f'=IFERROR(ROUND({value},2),"")')
+
+
+def to_value(assignment, posted):
+    """Return what the gradebook has for a grade that a command posts, as canvas reads it: a score, or a text"""
+    if posted is None or isinstance(posted, (int, float)):
+        return posted
+    posted = str(posted).strip()
+    points = assignment.points_possible or 0
+    if re.fullmatch(r"[-+]?(\d+\.?\d*|\.\d+)%?", posted):
+        return float(posted[:-1]) * points / 100 if posted.endswith("%") else float(posted)
+    if posted.lower() in ("complete", "pass"):
+        return points
+    return 0 if posted.lower() in ("incomplete", "fail") else posted or None
+
+
+def to_grade(assignment, value):
+    """Return the score and the grade that canvas would show for what is in the gradebook"""
+    if value is None or isinstance(value, str):
+        return None, value
+    if assignment.grading_type == "percent" and assignment.points_possible:
+        return float(value), f"{format_points(value * 100 / assignment.points_possible)}%"
+    if assignment.grading_type == "pass_fail":
+        return float(value), "complete" if value else "incomplete"
+    return float(value), format_points(value)
+
+
+class Person(SimpleNamespace):
+    """id is the email"""
+
+    def __str__(self):
+        return f"{self.name} ({self.id})"
+
+    def get_profile(self, include=()):
+        return {"name": self.name, "primary_email": self.email, "links": []}
+
+
+class Submission:
+    def __init__(self, gradebook, assignment, user_id, value):
+        self.gradebook, self.assignment = gradebook, assignment
+        self.user_id, self.assignment_id = user_id, assignment.id
+        self.score, self.grade = to_grade(assignment, value)
+
+    @cached_property
+    def submission_comments(self):
+        return self.gradebook.comments(self.user_id, self.assignment_id)
+
+    @cached_property
+    def rubric_assessment(self):
+        return self.gradebook.rubric_scores(self.user_id, self.assignment_id)
+
+    def edit(self, submission=None, comment=None, rubric_assessment=None):
+        key = self.user_id, self.assignment_id
+        if "posted_grade" in (submission or {}):
+            value = to_value(self.assignment, submission["posted_grade"])
+            self.gradebook.new_grades[key] = value
+            self.score, self.grade = to_grade(self.assignment, value)
+        if (comment or {}).get("text_comment"):
+            self.gradebook.new_comments.append((key, comment["text_comment"]))
+        for id, entry in (rubric_assessment or {}).items():
+            self.gradebook.new_rubric_scores[*key, id] = entry
+        return self
+
+
+class Gradebook:
+    """The commands change it with Submission.edit. nothing is written before save()"""
+
+    def __init__(self, course):
+        self.course = course
+        self.new_grades = {}  # (email, assignment id): value
+        self.new_comments = []  # ((email, assignment id), text)
+        self.new_rubric_scores = {}  # (email, assignment id, criterion id): {"points", "comments"}
+        self._google = self._tables = None
+        self._entries = {}  # what entries() found in the tables
+
+    # Google
+
+    @property
+    def id(self):
+        return self.course.settings.get("gradebook")
+
+    @property
+    def url(self):
+        return f"https://docs.google.com/spreadsheets/d/{self.id}/edit"
+
+    def call(self, method, *args):
+        try:
+            self._google = self._google or google.connect(["files"])
+            return getattr(self._google, method)(*args)
+        except google.GoogleError as e:
+            if e.status == 404:
+                raise CourseError("the gradebook of the course is gone. somebody else made it, or it is deleted")
+            raise CourseError(f"Google: {e}")
+
+    def load(self):
+        """Return the tabs, as they are now"""
+        if not self.id:
+            raise CourseError(f"{self.course.name} has no gradebook yet. make it with: uncanvas-sak sync")
+        tables = {sheet["properties"]["sheetId"]: Table(sheet) for sheet in self.call("read_sheet", self.id)}
+        for number, (title, _) in TABS.items():
+            if number not in tables:
+                raise CourseError(f"the gradebook has no {title} any more. get it back with File > Version history")
+        return tables
+
+    @property
+    def tables(self):
+        if not self._tables:
+            self._tables, self._entries = self.load(), {}
+        return self._tables
+
+    def send(self, tables):
+        needed = [request for table in tables.values() for request in table.requests()]
+        if needed:
+            self.call("update_sheet", self.id, needed)
+        self._tables = None
+
+    def create(self):
+        """Make the sheet, with the names of the columns. the course has to be saved then"""
+        id = self.call("create_private_sheet", f"{self.course.name} gradebook", {
+            number: (title, FIRST_STUDENT if number == GRADES else 1) for number, (title, _) in TABS.items()})
+        self.course.settings["gradebook"] = id
+        tables = self.load()
+        for number, (_, names) in TABS.items():
+            for column, name in enumerate(names):
+                tables[number].put(0, column, name)
+        self.send(tables)
+
+    # people
+
+    def people(self, tables=None):
+        """Return {email: Person} of the roster. somebody who is in two sections is there twice"""
+        people = {}
+        sections = {section.name: section.id for section in self.course.get_sections()}
+        for row, (name, email, login, sis, section, role) in (tables or self.tables)[ROSTER].rows(TABS[ROSTER][1]):
+            if not EMAIL.fullmatch(email):  # two in one cell would send the mail for one student to both
+                raise CourseError(f"row {row + 1} of the Roster in the gradebook has no email that works: {email or 'it is empty'}")
+            if role and role.lower() not in ROLES:
+                raise CourseError(f"row {row + 1} of the Roster in the gradebook has the role {role}. "
+                                  f"it has to be {', '.join(ENROLLMENT_TYPE_NAMES.values())}, or empty for a student")
+            id = email.lower()
+            person = people.setdefault(id, Person(id=id, name=name or email, email=email, login_id=login or email,
+                                                  sis_user_id=sis or None, enrollments=[]))
+            person.enrollments.append({"type": ROLES[role.lower() or "student"], "section": section,
+                                       "course_section_id": sections.get(section, section) or None})
+        return people
+
+    def students(self, tables=None):
+        return {id: person for id, person in self.people(tables).items()
+                if any(enrollment["type"] == "StudentEnrollment" for enrollment in person.enrollments)}
+
+    def get_users(self, search_term=""):
+        term = search_term.lower()
+        return [person for person in self.people().values() if any(
+            term in (value or "").lower() for value in (person.name, person.email, person.login_id, person.sis_user_id))]
+
+    def get_enrollments(self, has_grades):
+        """has_grades is whether the totals are needed"""
+        scores = {}
+        if has_grades:
+            if self.lay_out(self.load()):
+                raise CourseError("the gradebook doesn't have the last changes of the course or the roster, so the totals could "
+                                  "be wrong. run this first: uncanvas-sak sync")
+            scores = self.totals()
+        return [SimpleNamespace(type=enrollment["type"], user_id=person.id, user={"id": person.id, "name": person.name},
+                                sis_user_id=person.sis_user_id, course_section_id=enrollment["course_section_id"],
+                                **({"grades": scores[person.id]} if enrollment["type"] == "StudentEnrollment" and has_grades else {}))
+                for person in self.people().values() for enrollment in person.enrollments]
+
+    # grades
+
+    @staticmethod
+    def rows(tables):
+        """Return {email: row in Grades}"""
+        rows = {}
+        for row, (email,) in tables[GRADES].rows(["Email"]):
+            if row >= FIRST_STUDENT and email:
+                if email.lower() in rows:
+                    raise CourseError(f"{email} is in Grades in the gradebook twice, in rows {rows[email.lower()] + 1} and {row + 1}")
+                rows[email.lower()] = row
+        return rows
+
+    @staticmethod
+    def columns(tables):
+        """Return {assignment id: column in Grades}"""
+        table = tables[GRADES]
+        ids = {column: table.cells.get((IDS, column)) for column in range(table.width)}
+        return {id: column for column, id in ids.items() if isinstance(id, int)}
+
+    def grades(self, assignment_id, tables=None):
+        """Return {email: value}"""
+        tables = tables or self.tables
+        column = self.columns(tables).get(assignment_id)
+        return {email: tables[GRADES].cells.get((row, column)) for email, row in self.rows(tables).items()}
+
+    def entries(self, number, email, assignment_id):
+        """Return the rows that Comments or Rubric scores have for a submission, each as {name of the column: value}"""
+        table = self.tables[number]
+        if number not in self._entries:
+            self._entries[number] = defaultdict(list)
+            columns = {name: table.column(name) for name in TABS[number][1]}
+            for row, (whose, id) in table.rows(["Email", "Assignment ID"]):
+                self._entries[number][whose.lower(), id].append(
+                    {name: table.cells.get((row, column)) for name, column in columns.items()})
+        return self._entries[number].get((email, str(assignment_id)), [])
+
+    def comments(self, email, assignment_id):
+        return [{"author_name": str(entry["Author"] or ""), "created_at": entry["Date"], "comment": str(entry["Comment"] or "")}
+                for entry in self.entries(COMMENTS, email, assignment_id)]
+
+    def rubric_scores(self, email, assignment_id):
+        return {text(entry["Criterion ID"]): {"points": entry["Points"], "comments": str(entry["Comment"] or "")}
+                for entry in self.entries(RUBRIC_SCORES, email, assignment_id)}
+
+    def totals(self):
+        """Return {email: {"current_score", "final_score"}}"""
+        table = self.tables[GRADES]
+        return {id: {f"{kind}_score": table.cells.get((row, table.column(name)))
+                     for kind, name in (("current", CURRENT), ("final", FINAL))} for id, row in self.rows(self.tables).items()}
+
+    def submissions(self, assignment):
+        grades = self.grades(assignment.id)
+        return [Submission(self, assignment, id, grades.get(id)) for id in self.students()]
+
+    def group_scores(self):
+        """Return (name of the group, [(name of the student, current score in that group)])"""
+        result = []
+        for group in self.course.get_assignment_groups():
+            assignments = [(a.points_possible, self.grades(a.id)) for a in self.course.get_assignments()
+                           if self.counts(a) and a.assignment_group_id == group.id]
+            scores = []
+            for id, person in self.students().items():
+                graded = [(points, grades[id]) for points, grades in assignments if isinstance(grades.get(id), (int, float))]
+                possible = sum(points for points, _ in graded)
+                scores.append((person.name, 100 * sum(score for _, score in graded) / possible if possible else None))
+            result.append((group.name, scores))
+        return result
+
+    # changes
+
+    @staticmethod
+    def counts(assignment):
+        """Whether it is part of the totals"""
+        return (assignment.published and not assignment.omit_from_final_grade and assignment.points_possible is not None
+                and assignment.grading_type not in ("not_graded", "letter_grade"))
+
+    def lay_out(self, tables):
+        """Put the assignments and the students that are missing in Grades, and the formulas. returns what is new: how many
+        students and assignments, or None if nothing has to be changed"""
+        table = tables[GRADES]
+        columns, rows = self.columns(tables), self.rows(tables)
+        before = len(rows), len(columns)
+        for row, label in LABELS.items():
+            table.put(row, 0, label)
+        assignments = {a.id: a for a in self.course.get_assignments()}
+        place = max(table.width, len(TABS[GRADES][1]))
+        for a in sorted(assignments.values(), key=lambda a: (a.due_at or "9", a.id)):
+            if a.id not in columns and a.published and a.grading_type != "not_graded":
+                columns[a.id] = place
+                place += 1
+        groups = {group.id: group for group in self.course.get_assignment_groups()}
+        weights = {}
+        for id, column in columns.items():
+            assignment = assignments.get(id)
+            counts = assignment and self.counts(assignment)
+            if assignment:
+                group = groups.get(assignment.assignment_group_id)
+                for row, value in ((0, assignment.name), (IDS, id), (GROUPS, group and group.name),
+                                   (POINTS, assignment.points_possible)):
+                    table.put(row, column, value)
+                if counts:
+                    weights[group.id if group else 0] = group and group.group_weight or 0
+            table.put(COUNTS, column, (group.id if group else 0) if counts else None)
+        place = max(table.height, FIRST_STUDENT)
+        for id, person in self.students(tables).items():
+            if id not in rows:
+                rows[id] = place
+                place += 1
+            sections = ", ".join(dict.fromkeys(e["section"] for e in person.enrollments if e["section"]))
+            for name, value in ("Name", person.name), ("Email", person.email), ("Section", sections):
+                table.put(rows[id], table.column(name), value)
+        for row in rows.values():
+            for name in CURRENT, FINAL:
+                table.put(row, table.column(name), total(
+                    row, min(columns.values()), max(columns.values()), dict(sorted(weights.items())), name == FINAL) if columns else None)
+        return (len(rows) - before[0], len(columns) - before[1]) if table.changes else None
+
+    def is_changed(self):
+        return bool(self.new_grades or self.new_comments or self.new_rubric_scores)
+
+    def save(self):
+        """Write what the commands changed, at once or not at all"""
+        seen, tables = self.tables, self.load()  # somebody can have changed something since
+        self.lay_out(tables)
+        rows, columns = self.rows(tables), self.columns(tables)
+        # the new ones are only in the changes yet
+        email_column = tables[GRADES].column("Email")
+        for (row, column), value in tables[GRADES].changes.items():
+            if row == IDS and isinstance(value, int):
+                columns[value] = column
+            elif column == email_column and row >= FIRST_STUDENT and value:
+                rows[value.lower()] = row
+        names = {a.id: a.name for a in self.course.get_assignments()}
+        old, current = ({id: self.grades(id, which) for _, id in self.new_grades} for which in (seen, tables))
+        for (email, id), value in self.new_grades.items():
+            if current[id].get(email) not in (old[id].get(email), value):
+                raise CourseError(f"somebody changed the grade of {email} for {names[id]} at the same time, so nothing was saved. "
+                                  "run it again")
+            if email not in rows or id not in columns:
+                raise CourseError(f"the gradebook has no place for the grade of {email} for {names[id]}, so nothing was saved")
+            tables[GRADES].put(rows[email], columns[id], value)
+        if self.new_comments:
+            author, date = self.call("whoami"), to_utc(now())
+            for (email, id), comment in self.new_comments:
+                tables[COMMENTS].append(TABS[COMMENTS][1], [email, id, names[id], author, date, comment])
+        self.put_rubric_scores(tables[RUBRIC_SCORES], names)
+        self.send(tables)
+        self.new_grades, self.new_comments, self.new_rubric_scores = {}, [], {}
+
+    def put_rubric_scores(self, table, names):
+        places = {(email.lower(), id, criterion): row for row, (email, id, criterion) in
+                  table.rows(["Email", "Assignment ID", "Criterion ID"])}
+        for (email, id, criterion), entry in self.new_rubric_scores.items():
+            row = places.get((email, str(id), str(criterion)))
+            if row is None:
+                description = next((c.get("description") for c in self.course.get_assignment(id).rubric or []
+                                    if c.get("id") == criterion), None)
+                table.append(TABS[RUBRIC_SCORES][1], [email, id, names[id], criterion, description, entry.get("points"),
+                                                      entry.get("comments")])
+            else:
+                for name, key in ("Points", "points"), ("Comment", "comments"):
+                    if key in entry:
+                        table.put(row, table.column(name), entry[key])

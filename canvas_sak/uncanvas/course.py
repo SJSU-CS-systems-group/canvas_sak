@@ -280,6 +280,20 @@ class Assignment(Document):
     def rubric_settings(self):
         return {"id": self.rubric_id} if self.rubric_id else None
 
+    @property
+    def rubric(self):
+        """the criteria"""
+        return next((rubric.data for rubric in self.course.get_rubrics() if rubric.id == self.rubric_id), None)
+
+    def get_submissions(self, include=()):
+        return self.course.gradebook.submissions(self)
+
+    def get_submission(self, user_id, include=()):
+        for submission in self.get_submissions():
+            if submission.user_id == user_id:
+                return submission
+        raise CourseError(f"{user_id} is not a student in {self.course.name}")
+
     def edit(self, assignment):
         self.update(assignment)
         return self
@@ -695,6 +709,22 @@ class Course:
         self.get_assignment_groups().append(group)
         self.save_settings()
         return group
+
+    # people and grades. they are not in the repo
+
+    @property
+    def gradebook(self):
+        # building the web site doesn't need it, nor what it imports
+        from canvas_sak.uncanvas.gradebook import Gradebook
+        if "_gradebook" not in self.__dict__:
+            self._gradebook = Gradebook(self)
+        return self._gradebook
+
+    def get_users(self, search_term="", include=()):
+        return self.gradebook.get_users(search_term)
+
+    def get_enrollments(self, include=()):
+        return self.gradebook.get_enrollments("grades" in include)
 
     # documents
 

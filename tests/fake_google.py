@@ -1,5 +1,6 @@
 """The parts of Google that uncanvas-sak uses, in memory. It is used in place of a requests session"""
 
+import copy
 import itertools
 import json
 import json as json_module
@@ -8,10 +9,84 @@ from types import SimpleNamespace
 from urllib.parse import unquote
 
 
+def canvas_scores(assignments, scores):
+    """Return the current and the final score as canvas calculates them. assignments has (group, weight of the group,
+    points) or None for one that doesn't count, and scores has None for what isn't graded"""
+    result = []
+    for entries in ([(a, s) for a, s in zip(assignments, scores) if a and isinstance(s, (int, float))],
+                    [(a, s if isinstance(s, (int, float)) else 0) for a, s in zip(assignments, scores) if a]):
+        weights = {group: weight or 0 for (group, weight, _), _ in entries}
+        sums = {group: (sum(s for a, s in entries if a[0] == group), sum(a[2] for a, _ in entries if a[0] == group))
+                for group in weights}
+        if any(a and a[1] for a in assignments):
+            sums = {group: sum_ for group, sum_ in sums.items() if sum_[1]}
+            whole = sum(weights[group] for group in sums)
+            total = sum(weights[group] * score / points for group, (score, points) in sums.items())
+            result.append(round(total * 100 / min(whole, 100), 2) if whole else None)
+        else:
+            score, points = (sum(column) for column in zip(*sums.values())) if sums else (0, 0)
+            result.append(round(score * 100 / points, 2) if points else None)
+    return result
+
+
+class FakeTab:
+    """What is in the cells. it doesn't calculate formulas, but has the scores that canvas would have"""
+    weights = {}  # id of an assignment group: weight
+
+    def __init__(self, title, rowCount=1000, columnCount=26, **_):
+        self.title, self.rows, self.columns = title, rowCount, columnCount
+        self.cells = {}  # (row, column): a number, a text, a bool, or {"formulaValue": text}
+
+    def set(self, row, column, value):
+        self.cells.pop((row, column), None)
+        if value:
+            (kind, content), = value.items()
+            assert (kind, type(content)) in [("numberValue", int), ("numberValue", float), ("stringValue", str), ("formulaValue", str)]
+            self.cells[row, column] = value if kind == "formulaValue" else content
+
+    def table(self):
+        """as a list of lists, without the formulas"""
+        rows = max((row for row, _ in self.cells), default=-1) + 1
+        columns = max((column for _, column in self.cells), default=-1) + 1
+        return [[self.value(row, column) for column in range(columns)] for row in range(rows)]
+
+    def value(self, row, column):
+        value = self.cells.get((row, column))
+        if not isinstance(value, dict):
+            return value
+        columns = [c for c in range(self.columns) if isinstance(self.cells.get((1, c)), int)]
+        scores = canvas_scores([(self.cells[3, c], self.weights.get(self.cells[3, c]), self.cells[4, c]) if (3, c) in self.cells
+                                else None for c in columns], [self.cells.get((row, c)) for c in columns])
+        return scores[["Current score", "Final score"].index(self.cells[0, column])]
+
+    def read(self, number, has_data):
+        properties = {"properties": {"sheetId": number, "title": self.title,
+                                     "gridProperties": {"rowCount": self.rows, "columnCount": self.columns}}}
+        if not has_data:
+            return properties
+
+        def extended(value):
+            kind = "boolValue" if isinstance(value, bool) else "stringValue" if isinstance(value, str) else "numberValue"
+            return {kind: value}
+
+        def cell(row, column):
+            entered = self.cells.get((row, column))
+            if entered is None:
+                return {}
+            value = self.value(row, column)
+            return {"userEnteredValue": entered if isinstance(entered, dict) else extended(entered),
+                    "effectiveValue": extended("" if value is None else value)}
+        table = self.table()
+        return {**properties, "data": [{"rowData": [
+            {"values": [cell(row, column) for column in range(len(line))]} if any(v is not None for v in line) else {}
+            for row, line in enumerate(table)]}] if table else [{}]}
+
+
 class FakeGoogle:
     def __init__(self, email="prof@school.edu", groups=("staff@school.edu",)):
         self.email = email
         self.files, self.calendars, self.groups = {}, {}, {}
+        self.sheets = {}  # id: {number of the tab: FakeTab}
         self.denied = {}  # regular expression for "METHOD url": (status, message)
         self.lost = []  # regular expressions for requests that work, but whose response doesn't arrive
         self.garbled = {}  # regular expression for requests that work: the text of the response
@@ -145,6 +220,54 @@ class FakeGoogle:
         # Google doesn't say which of the two it is
         return self.response(403, {"error": {"code": 403, "message": f"Permission denied for resource {address} (or it may not exist)."}})
 
+    # sheets
+
+    def create_file(self, body, params):
+        assert params == {"ignoreDefaultVisibility": "true"}  # the school can make new files visible for everybody in it
+        assert body["mimeType"] == "application/vnd.google-apps.spreadsheet"
+        id = f"sheet{next(self.ids)}"
+        self.files[id] = {"name": body["name"], "permissions": [{"type": "user", "role": "owner", "emailAddress": self.email}]}
+        self.sheets[id] = {77: FakeTab("Sheet1")}
+        return {"id": id}
+
+    def get_file(self, body, params, id):
+        if id not in self.files:
+            return self.response(404, {"error": {"code": 404, "message": f"File not found: {id}."}})
+        return {"id": id, **self.files[id]}
+
+    def read_sheet(self, body, params, id):
+        if id not in self.sheets:
+            return self.response(404, {"error": {"code": 404, "message": "Requested entity was not found."}})
+        return {"sheets": [tab.read(number, "data" in params["fields"]) for number, tab in self.sheets[id].items()]}
+
+    def update_sheet(self, body, params, id):
+        tabs = copy.deepcopy(self.sheets[id])
+        for request in body["requests"]:
+            (kind, request), = request.items()
+            if kind == "addSheet":
+                properties = request["properties"]
+                assert properties["sheetId"] not in tabs and properties["title"] not in [tab.title for tab in tabs.values()]
+                tabs[properties["sheetId"]] = FakeTab(properties["title"], **properties.get("gridProperties", {}))
+            elif kind == "deleteSheet":
+                del tabs[request["sheetId"]]
+            elif kind == "updateCells":
+                assert request["fields"] == "userEnteredValue"
+                start = request["start"]
+                tab = tabs[start["sheetId"]]
+                for row, cells in enumerate(request["rows"], start["rowIndex"]):
+                    for column, cell in enumerate(cells["values"], start["columnIndex"]):
+                        if row >= tab.rows or column >= tab.columns:
+                            return self.response(400, {"error": {"code": 400, "message": "it is outside of the grid"}})
+                        tab.set(row, column, cell.get("userEnteredValue"))
+            elif kind == "appendDimension":
+                tab = tabs[request["sheetId"]]
+                tab.rows += request["length"] * (request["dimension"] == "ROWS")
+                tab.columns += request["length"] * (request["dimension"] == "COLUMNS")
+            else:
+                assert kind in ("repeatCell", "updateDimensionProperties"), kind  # only how it looks
+        self.sheets[id] = tabs
+        return {"replies": []}
+
     def gmail_profile(self, body, params):
         return {"emailAddress": self.email, "messagesTotal": 3}
 
@@ -155,6 +278,10 @@ class FakeGoogle:
         r"POST https://forms.googleapis.com/v1/forms/([^/:]+):batchUpdate": update_form,
         r"POST https://forms.googleapis.com/v1/forms/([^/:]+):setPublishSettings": publish_form,
         r"POST https://sheets.googleapis.com/v4/spreadsheets": create_sheet,
+        r"GET https://sheets.googleapis.com/v4/spreadsheets/([^/:]+)": read_sheet,
+        r"POST https://sheets.googleapis.com/v4/spreadsheets/([^/:]+):batchUpdate": update_sheet,
+        r"POST https://www.googleapis.com/drive/v3/files": create_file,
+        r"GET https://www.googleapis.com/drive/v3/files/([^/]+)": get_file,
         r"POST https://www.googleapis.com/calendar/v3/calendars": create_calendar,
         r"POST https://www.googleapis.com/calendar/v3/calendars/([^/]+)/acl": share_calendar,
         r"DELETE https://www.googleapis.com/calendar/v3/calendars/([^/]+)": delete_calendar,

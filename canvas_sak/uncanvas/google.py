@@ -41,6 +41,8 @@ GROUP_LABEL = "cloudidentity.googleapis.com/groups.discussion_forum"
 # how long to wait for something that Google is still working on, and between looking, in seconds
 WAIT = 60
 POLL = 3
+# how long to wait after each request that was one too many. they are counted per minute
+TOO_MANY = (5, 10, 20, 40)
 # the same for an API that was just turned on
 API_WAIT = 300
 API_POLL = 10
@@ -148,6 +150,15 @@ def saved_login():
         raise GoogleError(f"{TOKEN_FILE} is not usable: {e}")
 
 
+def connect(services):
+    """Return a Google with the last login, if it includes the services"""
+    session = saved_login()
+    missing = [service for service in services if not session or service not in granted(session, services)]
+    if missing:
+        raise GoogleError(f"you are not logged in, or not for {', '.join(missing)}. run this first: uncanvas-sak help-me-setup")
+    return Google(session)
+
+
 def granted(session, services):
     """Return which of the services the login includes. the user can leave out some of them in the browser"""
     scopes = set(session.credentials.scopes)
@@ -184,6 +195,11 @@ class Google:
                 info("Google is still turning on the APIs. that can take a few minutes")
             self.patience -= API_POLL
             time.sleep(API_POLL)
+            response, disabled = self.request(method, url, body, params)
+        for seconds in TOO_MANY:
+            if response.status_code != 429:
+                break
+            time.sleep(seconds)
             response, disabled = self.request(method, url, body, params)
         if response.status_code >= 400:
             try:
@@ -225,6 +241,39 @@ class Google:
 
     def create_sheet(self, title):
         return self.call("POST", SHEETS, {"properties": {"title": title}}, result="spreadsheetId")
+
+    def create_private_sheet(self, title, tabs):
+        """tabs has {id: (name, how many rows stay at the top)}"""
+        # without the parameter a school can have a rule that everybody in it can see new files
+        id = self.call("POST", f"{DRIVE}/files", {"name": title, "mimeType": "application/vnd.google-apps.spreadsheet"},
+                       result="id", ignoreDefaultVisibility="true")
+        try:
+            first = self.call("GET", f"{SHEETS}/{id}", result="sheets", fields="sheets(properties)")
+            self.update_sheet(id, [
+                *({"addSheet": {"properties": {"sheetId": number, "title": name, "gridProperties": {
+                    "rowCount": 1000, "columnCount": 26, "frozenRowCount": frozen}}}} for number, (name, frozen) in tabs.items()),
+                *({"deleteSheet": {"sheetId": sheet["properties"]["sheetId"]}} for sheet in first)])
+        except BaseException:
+            self.delete_file(id)
+            raise
+        return id
+
+    def read_sheet(self, id):
+        """Return the tabs, with what somebody entered in the cells and what it is"""
+        return self.call("GET", f"{SHEETS}/{id}", result="sheets", fields=(
+            "sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)),"
+            "data(startRow,startColumn,rowData(values(userEnteredValue,effectiveValue))))"))
+
+    def update_sheet(self, id, requests):
+        """Google does all of the requests, or none"""
+        self.call("POST", f"{SHEETS}/{id}:batchUpdate", {"requests": requests})
+
+    def who_can_see(self, id):
+        """Return the permissions of a file"""
+        return self.call("GET", f"{DRIVE}/files/{id}", result="permissions", fields="permissions(type,role,emailAddress,domain)")
+
+    def whoami(self):
+        return self.email
 
     def create_calendar(self, name):
         return self.call("POST", CALENDARS, {"summary": name}, result="id")
