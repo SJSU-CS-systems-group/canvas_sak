@@ -64,7 +64,7 @@ run it again. a row has:
 
 - `Name` and `Email`. the email is how everything else finds the student, so it has to be the one of their
   google account
-- `Login`, which is what the `--id` option of `list-students` and `list-grades` shows. without one it is the email
+- `Login`, which is what `list-grades` and `list-students --id` show. without one it is the email
 - `Student ID`, which is how `upload-assignment-grades` finds a student, and what `export-letter-grade` writes. if you
   paste them from another sheet, use "paste special" > "values only", so that they keep a 0 at the start
 - `Section`: the name of a section of the course. somebody in two sections has two rows

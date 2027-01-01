@@ -74,8 +74,9 @@ class Table:
                         value = self.parse(cell.get(kind))
                         if value is not None:
                             values[row, column] = value
-        self.height = max((row for row, _ in self.cells), default=-1) + 1
-        self.width = max((column for _, column in self.cells), default=-1) + 1
+        used = {*self.entered, *self.cells, *self.errors}  # a formula can have an error, or show nothing
+        self.height = max((row for row, _ in used), default=-1) + 1
+        self.width = max((column for _, column in used), default=-1) + 1
 
     def parse(self, value):
         if not value or "errorValue" in value:
@@ -177,13 +178,14 @@ def to_value(assignment, posted):
         return posted
     posted = str(posted).strip()
     points = assignment.points_possible or 0
-    if assignment.grading_type == "pass_fail" and not points:
-        return posted or None  # there is no score that says it
     if re.fullmatch(r"[-+]?(\d+\.?\d*|\.\d+)%?", posted):
         return float(posted[:-1]) * points / 100 if posted.endswith("%") else float(posted)
-    if posted.lower() in ("complete", "pass"):
-        return points
-    return 0 if posted.lower() in ("incomplete", "fail") else posted or None
+    passed = {"complete": True, "pass": True, "incomplete": False, "fail": False}.get(posted.lower())
+    if passed is None or assignment.grading_type in ("letter_grade", "gpa_scale"):
+        return posted or None
+    if points:
+        return points if passed else 0
+    return "complete" if passed else "incomplete"  # there is no score that says it
 
 
 def to_grade(assignment, value):
@@ -260,7 +262,7 @@ class Gradebook:
         self.new_comments = []  # ((email, assignment id), text)
         self.new_rubric_scores = {}  # (email, assignment id, criterion id): {"points", "comments"}
         self._google = self._tables = None
-        self._entries = {}  # what entries() found in the tables
+        self._entries = {}  # the rows that entries() found in the tables
 
     # Google
 
@@ -392,18 +394,22 @@ class Gradebook:
         """Return {email: value}"""
         tables = tables or self.tables
         column = self.columns(tables).get(assignment_id)
-        return {email: tables[GRADES].get(row, column) for email, row in self.rows(tables).items()}
+        return {email: tables[GRADES].get(row, column) for email, row in self.student_rows(tables).items()}
 
-    def entries(self, number, email, assignment_id):
+    def student_rows(self, tables):
+        """as rows, without who left the course"""
+        students = self.students(tables)
+        return {email: row for email, row in self.rows(tables).items() if email in students}
+
+    def entries(self, number, names, email, assignment_id):
         """Return the rows that Comments or Rubric scores have for a submission, each as {name of the column: value}"""
         table = self.tables[number]
         if number not in self._entries:
             self._entries[number] = defaultdict(list)
-            columns = {name: table.column(name) for name in TABS[number][1]}
             for row, (whose, id) in table.rows(["Email", "Assignment ID"]):
-                self._entries[number][whose.lower(), id].append(
-                    {name: table.get(row, column) for name, column in columns.items()})
-        return self._entries[number].get((email, str(assignment_id)), [])
+                self._entries[number][whose.lower(), id].append(row)
+        return [{name: table.get(row, table.column(name)) for name in names}
+                for row in self._entries[number].get((email, str(assignment_id)), [])]
 
     @staticmethod
     def comment(entry):
@@ -411,17 +417,17 @@ class Gradebook:
 
     def comments(self, email, assignment_id):
         return [{"author_name": text(entry["Author"]), "created_at": entry["Date"], "comment": self.comment(entry)}
-                for entry in self.entries(COMMENTS, email, assignment_id)]
+                for entry in self.entries(COMMENTS, ["Author", "Date", "Comment"], email, assignment_id)]
 
     def rubric_scores(self, email, assignment_id):
         return {text(entry["Criterion ID"]): {"points": entry["Points"], "comments": self.comment(entry)}
-                for entry in self.entries(RUBRIC_SCORES, email, assignment_id)}
+                for entry in self.entries(RUBRIC_SCORES, ["Criterion ID", "Points", "Comment"], email, assignment_id)}
 
     def totals(self):
         """Return {email: {"current_score", "final_score"}}"""
         table = self.tables[GRADES]
         return {id: {f"{kind}_score": table.get(row, table.column(name))
-                     for kind, name in (("current", CURRENT), ("final", FINAL))} for id, row in self.rows(self.tables).items()}
+                     for kind, name in (("current", CURRENT), ("final", FINAL))} for id, row in self.student_rows(self.tables).items()}
 
     def submissions(self, assignment):
         grades = self.grades(assignment.id)

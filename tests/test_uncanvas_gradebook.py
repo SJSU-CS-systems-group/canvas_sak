@@ -28,6 +28,7 @@ from canvas_sak.uncanvas.course import CourseError, now, read_yaml
 from canvas_sak.uncanvas.gradebook import (COMMENTS, COUNTS, FIRST_STUDENT, GRADES, IDS, POINTS, ROSTER, RUBRIC_SCORES,
                                            column_name, to_grade, to_value, total)
 from canvas_sak.uncanvas.site import build_site
+from canvas_sak.uncanvas.student_sheets import due_date
 from canvas_sak.uncanvas.sync import sync
 from canvas_sak.uncanvas_sak import Uncanvas
 from tests import fake_course
@@ -219,6 +220,47 @@ class TestSync:
         assert course.tab(GRADES).table()[0][5:] == ["Lab 1", "Midterm", "curved", "Lab 2"]
         formula = course.tab(GRADES).cells[FIRST_STUDENT, 3]["formulaValue"]
         assert "$F6:$G6" in formula and "$I6:$I6" in formula and "H" not in formula
+
+    def test_roster_with_an_error(self, fake, course):
+        """it must not look as if the last students were gone"""
+        run(sync, course, "--share", "--no-dryrun")
+        for place in [place for place in course.tab(ROSTER).cells if place[0] >= 3]:
+            del course.tab(ROSTER).cells[place]
+        for column in range(3):
+            course.tab(ROSTER).cells[3, column] = {"formulaValue": "=IMPORTRANGE(A1)", "error": "no access"}
+        result = run(sync, course, "--no-dryrun")
+        assert result.exit_code == 1 and "Roster in the gradebook has an error in" in result.output
+        assert who_sees(fake)["=Cy(1)"] == ["cy@school.test"]
+
+    def test_own_formulas_at_the_end(self, course):
+        """they are not overwritten if they have errors, or show nothing"""
+        own = {(FIRST_STUDENT, 7): {"formulaValue": "=1/0", "error": "Division by zero"}, (12, 0): {"formulaValue": '=""', "value": None}}
+        course.tab(GRADES).cells.update(own)
+        course.create_assignment({"name": "Lab 2", "points_possible": 5, "published": True})
+        fill(course, ROSTER, [["Di Dell", "di@school.test"]], 5)
+        assert run(sync, course, "--no-dryrun").exit_code == 0
+        post(course, "Lab 2", {"ann": 5, "di": 4})
+        assert all(course.tab(GRADES).cells[place] == value for place, value in own.items())
+        assert course.tab(GRADES).cells[0, 8] == "Lab 2" and course.tab(GRADES).cells[13, 8] == 4
+
+    def test_preview_while_a_total_has_an_error(self, fake, course):
+        """sync repairs it, so the preview has to work too"""
+        run(sync, course, "--share", "--no-dryrun")
+        course.tab(GRADES).cells[FIRST_STUDENT, 3] = {"formulaValue": "=D6", "error": "Circular dependency detected"}
+        result = run(sync, course, "--share")
+        assert result.exit_code == 0 and "would update the gradebook" in result.output
+        assert run(sync, course, "--no-dryrun").exit_code == 0
+
+    def test_errors_that_do_not_matter(self, course):
+        """of somebody who left, and in columns that are only for people"""
+        post(course, "Lab 1", {"ann": 9, "bob": 7}, comment={"text_comment": "hi"})
+        fill(course, ROSTER, [["", "", "", "", "", ""]], 2)
+        error = {"formulaValue": "=1/0", "error": "Division by zero"}
+        course.tab(GRADES).cells[6, 5] = error
+        course.tab(COMMENTS).cells[1, 2] = error
+        course.tab(COMMENTS).cells[2, 5] = error
+        assert run(list_grades, course, "Lab 1").exit_code == 0
+        assert run(sync, course, "--share", "--no-dryrun").exit_code == 0
 
     def test_formula_with_an_error(self, course):
         """it only matters where it is needed"""
@@ -467,6 +509,17 @@ class TestStudentSheets:
         run(sync, course, "--no-dryrun")
         ann, bob = (student_sheets(fake)[name][4:] for name in ("Ann Ames", "Bob Bell"))
         assert (ann[0][0], ann[0][2]) == ("Lab 1", "Jan 31, 2027, 11:59 PM") and (bob[0][0], bob[0][2]) == ("Lab 1", None)
+
+
+    def test_due_date_of_other_sections(self, course):
+        """of the one where somebody is a TA, and for some students that are not known"""
+        lab = course.get_assignments()[0]
+        lab.edit({"due_at": "2027-02-05T08:00:00Z", "overrides": [
+            {"course_section_id": course.get_sections()[1].id, "due_at": "2027-02-02T08:00:00Z"}, {"due_at": "2027-02-01T08:00:00Z"}]})
+        fill(course, ROSTER, [["Ann Ames", "ann@school.test", "", "", "Section B", "TA"]], 5)
+        course.__dict__.pop("_gradebook", None)
+        students = course.gradebook.students()
+        assert {id.split("@")[0]: due_date(lab, person)[8:10] for id, person in students.items()} == {"ann": "05", "bob": "02", "cy": "05"}
 
 
 class TestCalendar:
@@ -762,7 +815,9 @@ class TestGrades:
         (9, {}, 9, 9.0, "9"), ("9.50", {}, 9.5, 9.5, "9.5"), ("85%", {}, 8.5, 8.5, "8.5"), ("", {}, None, None, None), (None, {}, None, None, None),
         ("A-", {"grading_type": "letter_grade"}, "A-", None, "A-"), (8, {"grading_type": "percent"}, 8, 8.0, "80%"),
         ("complete", {"grading_type": "pass_fail"}, 10, 10.0, "complete"),
-        ("complete", {"grading_type": "pass_fail", "points_possible": 0}, "complete", None, "complete"), ("Fail", {"grading_type": "pass_fail"}, 0, 0.0, "incomplete")])
+        ("complete", {"grading_type": "pass_fail", "points_possible": 0}, "complete", None, "complete"),
+        ("Fail", {"grading_type": "pass_fail", "points_possible": 0}, "incomplete", None, "incomplete"),
+        ("Pass", {"grading_type": "letter_grade"}, "Pass", None, "Pass"), ("Fail", {"grading_type": "pass_fail"}, 0, 0.0, "incomplete")])
     def test_as_canvas_reads_and_shows_it(self, course, posted, settings, value, score, grade):
         lab = course.get_assignments()[0]
         lab.edit(settings)

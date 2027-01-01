@@ -88,7 +88,7 @@ class FakeTab:
                     "effectiveValue": extended("" if value is None else value)}
         table = self.table()
         return {**properties, "data": [{"rowData": [
-            {"values": [cell(row, column) for column in range(len(line))]} if any(v is not None for v in line) else {}
+            {"values": [cell(row, column) for column in range(len(line))]} if any((row, column) in self.cells for column in range(len(line))) else {}
             for row, line in enumerate(table)]}] if table else [{}]}
 
 

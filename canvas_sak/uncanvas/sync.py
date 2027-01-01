@@ -16,6 +16,7 @@ def remember(course, name, id, delete):
 
 
 def sync_gradebook(gradebook, dryrun):
+    """Return whether it would have to change, in a dryrun"""
     gradebook.check_private()
     tables = gradebook.load()
     new = gradebook.lay_out(tables)
@@ -30,8 +31,10 @@ def sync_gradebook(gradebook, dryrun):
     if others:
         warn(f"these have grades or comments, but are not students in the Roster: {', '.join(sorted(others))}. if somebody has "
              "a new address, change it in all of the tabs")
-    if not dryrun:
-        gradebook.send(tables)
+    if dryrun:
+        return bool(new)
+    gradebook.send(tables)
+    return False
 
 
 @click.command("sync")
@@ -52,8 +55,8 @@ def sync(course, share, dryrun):
         remember(course, "gradebook", gradebook.create(), lambda id: gradebook.call("delete_file", id))
         info(f"made the gradebook: {gradebook.url}")
     if gradebook.id:
-        sync_gradebook(gradebook, dryrun)
-        StudentSheets(gradebook).sync(share, dryrun)
+        is_outdated = sync_gradebook(gradebook, dryrun)
+        StudentSheets(gradebook).sync(share, dryrun, is_outdated)
     # comes last, because grades don't need it
     if not course.settings.get("calendar") and dryrun:
         info(f"would make a calendar for {course.name} that everybody can see")

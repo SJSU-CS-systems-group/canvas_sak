@@ -33,9 +33,10 @@ def digest(rows):
 
 def due_date(assignment, person):
     """Return the due date for the sections of a student. the one of a section can be None, for never"""
-    sections = {enrollment["course_section_id"] for enrollment in person.enrollments}
+    sections = {enrollment["course_section_id"] for enrollment in person.enrollments
+                if enrollment["type"] == "StudentEnrollment"}
     dates = [override.get("due_at", assignment.due_at) for override in assignment.overrides
-             if override.get("course_section_id") in sections] or [assignment.due_at]
+             if override.get("course_section_id") and override["course_section_id"] in sections] or [assignment.due_at]
     return max(dates) if all(dates) else None
 
 
@@ -117,10 +118,14 @@ class StudentSheets:
         if changed:
             info(f"{'would update' if dryrun else 'updated'} the sheets of {len(changed)} students")
 
-    def sync(self, share, dryrun):
-        """share is whether students who have no sheet yet get one"""
+    def sync(self, share, dryrun, is_outdated=False):
+        """share is whether students who have no sheet yet get one. is_outdated is whether the gradebook itself would
+        change first, and it can have totals that don't work until then"""
         files, students = self.find(), self.gradebook.students()
-        self.refresh(files, dryrun)
+        if not is_outdated:
+            self.refresh(files, dryrun)
+        elif files:
+            info("would then update the sheets of the students whose grades are different")
         # without them in the roster, nobody would see that their sheet is still shared
         for id in [id for id, file in files.items() if id not in students and readers(file)]:
             info(f"{'would stop' if dryrun else 'stopped'} sharing the sheet of {id}, who is not in the roster any more")
