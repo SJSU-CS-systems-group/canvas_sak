@@ -84,8 +84,11 @@ class FakeTab:
             if isinstance(value, dict):  # a formula of somebody else, as {"formulaValue", "error"}
                 return {"userEnteredValue": {"formulaValue": value["formulaValue"]},
                         "effectiveValue": {"errorValue": {"type": "ERROR", "message": value["error"]}}}
+            effective = {"effectiveValue": extended("" if value is None else value)}
+            if isinstance(entered, dict) and "formulaValue" not in entered:
+                return effective  # it comes from an array formula in another cell
             return {"userEnteredValue": {"formulaValue": entered["formulaValue"]} if isinstance(entered, dict) else extended(entered),
-                    "effectiveValue": extended("" if value is None else value)}
+                    **effective}
         table = self.table()
         return {**properties, "data": [{"rowData": [
             {"values": [cell(row, column) for column in range(len(line))]} if any((row, column) in self.cells for column in range(len(line))) else {}

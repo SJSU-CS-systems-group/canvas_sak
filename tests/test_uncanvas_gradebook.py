@@ -487,6 +487,19 @@ class TestStudentSheets:
         run(sync, course, "--share", "--no-dryrun")
         assert len(student_sheets(fake)) == 3 and len(fake.sent) == 3
 
+    @pytest.mark.parametrize("lost", ["POST .*/drive/v3/files$", "PATCH"])
+    def test_interrupted_when_a_sheet_is_made(self, fake, course, lost):
+        """nobody gets one that is empty"""
+        fake.lost = [lost]
+        assert run(sync, course, "--share", "--no-dryrun").exit_code == 1 and not fake.sent
+        fake.lost = []
+        for _ in range(2):
+            assert run(sync, course, "--share", "--no-dryrun").exit_code == 0
+        assert len(fake.sent) == 3
+        for id, file in fake.files.items():
+            if any(permission["role"] == "reader" for permission in file["permissions"]):
+                assert fake.sheets[id][1].table()[0][0] == "Course 7"
+
     def test_what_is_in_it(self, fake, course):
         rubric = course.create_rubric({"title": "R", "criteria": {
             "0": {"description": "style", "points": 4, "ratings": {}}, "1": {"description": "tests", "points": 6, "ratings": {}}}})
@@ -759,6 +772,9 @@ class TestGrades:
         course.tab(GRADES).cells[FIRST_STUDENT, 5] = formula
         run(sync, course, "--no-dryrun")
         assert course.tab(GRADES).cells[FIRST_STUDENT, 5] == formula  # it stays
+        course.tab(GRADES).cells[FIRST_STUDENT + 1, 5] = {"value": "incomplete"}  # as if it was an array formula
+        assert run(sync, course, "--no-dryrun").exit_code == 0
+        assert course.tab(GRADES).cells[FIRST_STUDENT + 1, 5] == {"value": "incomplete"}
 
     def test_letter_grades(self, course, tmp_path):
         course.create_assignment({"name": "Reported Letter Grade", "grading_type": "letter_grade", "points_possible": 0, "published": True})

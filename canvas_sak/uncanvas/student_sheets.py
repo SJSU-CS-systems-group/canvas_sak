@@ -62,6 +62,8 @@ class StudentSheets:
         """Return {email: file}"""
         files = {}
         for file in self.call("find_files", {COURSE: str(self.course.id)}):
+            if CONTENT not in file["appProperties"]:
+                continue  # something went wrong before there was anything in it, and nobody else can see it
             email = file["appProperties"].get(STUDENT)
             if email not in files or readers(file) and not readers(files[email]):
                 files[email] = file
@@ -146,9 +148,12 @@ class StudentSheets:
 
     def share(self, person, file, rows):
         """file is None if there is no sheet yet"""
-        id = file["id"] if file else self.call(
-            "create_private_sheet", f"{self.course.name} grades of {person.name}", {TAB: ("Grades", HEADER + 1)},
-            self.requests(rows), {COURSE: str(self.course.id), STUDENT: person.id, CONTENT: digest(rows)})
+        if file:
+            id = file["id"]
+        else:
+            id = self.call("create_private_sheet", f"{self.course.name} grades of {person.name}", {TAB: ("Grades", HEADER + 1)},
+                           self.requests(rows), {COURSE: str(self.course.id), STUDENT: person.id})
+            self.call("set_properties", id, {CONTENT: digest(rows)})
         if person.id == self.call("whoami").lower():
             return
         try:

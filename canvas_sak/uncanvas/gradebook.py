@@ -505,8 +505,8 @@ class Gradebook:
         for id, column in columns.items():
             if id in assignments and assignments[id].grading_type == "pass_fail":
                 for row in rows.values():  # the totals need the score for a word that somebody typed
-                    if isinstance(table.cells.get((row, column)), str) and not isinstance(table.entered[row, column], Formula):
-                        table.put(row, column, to_value(assignments[id], table.cells[row, column]))
+                    if type(table.entered.get((row, column))) is str:  # and not what a formula shows
+                        table.put(row, column, to_value(assignments[id], table.entered[row, column]))
         for row in rows.values():
             for name in CURRENT, FINAL:
                 table.put(row, table.column(name), total(row, spans, weights, name == FINAL) if spans else None)
