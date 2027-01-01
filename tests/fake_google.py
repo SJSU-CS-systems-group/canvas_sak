@@ -245,6 +245,8 @@ class FakeGoogle:
 
     def export_file(self, body, params, id):
         assert params == {"mimeType": "application/pdf"}
+        if self.uploads[id] is None:  # as a form, or a script
+            return self.response(400, {"error": {"code": 400, "message": "Export only supports Docs Editors files."}})
         return SimpleNamespace(status_code=200, content=self.uploads[id], text="")
 
     def publish_form(self, body, params, id):

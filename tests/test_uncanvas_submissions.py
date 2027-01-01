@@ -106,11 +106,11 @@ class TestSync:
         lab.edit({"submission_types": ["online_text_entry"]})
         for args in [], ["--no-dryrun"]:
             output = run(sync, course, *args).output
-            assert "Lab 1 doesn't ask for: Your answer" in output and f"https://docs.google.com/forms/d/{form}/edit" in output
+            assert "Lab 1 needs a question with the title Your answer" in output and f"https://docs.google.com/forms/d/{form}/edit" in output
         fake.files[form]["items"].append({"title": "Your answer", "questionItem": {"question": {"questionId": "q"}}})  # by hand
-        assert "doesn't ask" not in run(sync, course).output
+        assert "needs a question" not in run(sync, course).output
         lab.edit({"submission_types": ["on_paper"]})
-        assert "doesn't ask" not in run(sync, course).output
+        assert "needs a question" not in run(sync, course).output
 
 
 def test_link_on_the_site(course, tmp_path):
@@ -311,6 +311,7 @@ class TestFiles:
         assert [item["title"] for item in form["items"]] == ["Your files"]
         assert [item["title"] for item in other["items"]] == ["Your files", "Your answer"]
         assert not fake.files[template]["published"] and len(fake.files[template]["items"]) == 1
+        assert [p["role"] for p in fake.files[template]["permissions"]] == ["owner"]  # somebody else could add questions
         count = len(fake.files)
         result = run(sync, course, "--no-dryrun")
         assert len(fake.files) == count and "form" not in result.output
@@ -325,10 +326,13 @@ class TestFiles:
         files = [fake.upload("main - Ann Ames.c", b"\xffint a;"), fake.upload("main - part 2 - Ann Ames.c", b"int b;"),
                  fake.upload("Essay v1.2 - Ann Ames", b"%PDF", "application/vnd.google-apps.document")]
         fake.answer(form, "ann@school.test", "2026-02-01T08:00:00Z", files)
-        fake.answer(form, "bob@school.test", "2026-02-01T08:00:00Z", [fake.upload("virus - Bob Bell.exe", None), fake.upload("ok - Bob Bell.txt", b"ok")])
+        fake.answer(form, "bob@school.test", "2026-02-01T08:00:00Z", [
+            fake.upload("virus - Bob Bell.exe", None), fake.upload("ok - Bob Bell.txt", b"ok"),
+            fake.upload("script - Bob Bell", None, "application/vnd.google-apps.script")])
         monkeypatch.chdir(tmp_path)
         result = run(download_submissions, course, "Essay", "--no-dryrun")
         assert result.exit_code == 0 and "could not download virus.exe: This file has been identified as malware" in result.output
+        assert "could not download script.pdf: Export only supports Docs Editors files" in result.output
         assert {str(path.relative_to(tmp_path / "Essay")): path.read_bytes() for path in (tmp_path / "Essay").rglob("*.*")} == {
             "Ann_Ames/submission1.c": b"\xffint a;", "Ann_Ames/submission2.c": b"int b;", "Ann_Ames/submission3.pdf": b"%PDF",
             "Bob_Bell/submission2.txt": b"ok"}
@@ -348,7 +352,12 @@ class TestFiles:
         result = run(code_similarity, course, "Both", "c")
         assert "would upload 2 files to MOSS" in result.output, result.output
 
-    def test_login_without_it(self, fake, course, essay, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("is_deleted", [False, True])
+    def test_login_without_it(self, fake, course, essay, tmp_path, monkeypatch, is_deleted):
+        form = course.settings["forms"][essay.id]["id"]
+        fake.answer(form, "ann@school.test", "2026-02-01T08:00:00Z", [fake.upload("main - Ann Ames.c", b"int a;")])
+        if is_deleted:  # the answers to the question are still there
+            fake.files[form]["items"].clear()
         fake.credentials.scopes = fake.credentials.scopes[:-1]
         monkeypatch.chdir(tmp_path)
         result = run(download_submissions, course, "Essay")
@@ -356,7 +365,16 @@ class TestFiles:
 
     def test_type_that_was_added(self, fake, course, essay):
         essay.edit({"submission_types": ["online_upload", "online_url"]})
-        assert "Essay doesn't ask for: Link to your work." in run(sync, course).output
+        assert "Essay needs a question with the title Link to your work." in run(sync, course).output
+
+    def test_files_for_a_form_without_them(self, fake, course):
+        repo = course.create_assignment({"name": "Repo", "submission_types": ["online_url"], "published": True})
+        run(sync, course, "--no-dryrun")
+        assert "needs a question" not in run(sync, course).output
+        repo.edit({"submission_types": ["online_url", "online_upload"]})
+        assert "Repo needs a question with the type File upload." in run(sync, course).output
+        fake.add_file_question(course.settings["forms"][repo.id]["id"])
+        assert "needs a question" not in run(sync, course).output
 
 
 class TestGrade:

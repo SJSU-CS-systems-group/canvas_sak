@@ -308,15 +308,18 @@ class Google:
             "settings": {"emailCollectionType": "VERIFIED"}, "updateMask": "emailCollectionType"}}, *requests]})
         self.call("POST", f"{FORMS}/{form_id}:setPublishSettings", {
             "publishSettings": {"publishState": {"isPublished": True, "isAcceptingResponses": True}}})
-        # those with the view published can only answer. a school can have a rule that everybody in it can see new files,
-        # which would also show them the answers
+        if not self.hide_form(form_id):
+            self.let_answer(form_id)
+
+    def hide_form(self, form_id):
+        """Let nobody else see or change a form, and its answers. a school can have a rule that everybody in it can do that with
+        new files. returns whether everybody can still answer it, which is the view published"""
         permissions = self.list(f"{DRIVE}/files/{form_id}/permissions", "permissions", includePermissionsForView="published",
                                 fields="nextPageToken,permissions(id,type,role,view)")
         visible = [p for p in permissions if p["type"] in ("anyone", "domain") and p.get("view") != "published"]
         for permission in visible:
             self.unshare(form_id, permission["id"])
-        if visible or not any(p["type"] == "anyone" for p in permissions):
-            self.let_answer(form_id)
+        return not visible and any(p["type"] == "anyone" for p in permissions)
 
     def let_answer(self, form_id):
         """Let everybody answer a form, or if the school doesn't allow that, everybody in it"""

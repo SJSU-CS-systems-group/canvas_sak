@@ -20,11 +20,15 @@ contents = {}  # url of something that was handed in: a function that returns wh
 def check_types(assignment, form, connected):
     """Warn if the submission types were changed after the form was made, and it doesn't have the questions for them"""
     new = set(online_types(assignment)).difference(form["types"])
-    asked = connected().read_questions(form["id"]).values() if new else []  # maybe somebody already added them
-    missing = {QUESTIONS[type][0] for type in new if not any(
-        question.title == QUESTIONS[type][0] or question.is_file and type == "online_upload" for question in asked)}
+    if not new:
+        return
+    asked = connected().read_questions(form["id"]).values()  # maybe somebody already added them
+    if "online_upload" in new and any(question.is_file for question in asked):
+        new.remove("online_upload")
+    missing = {"type File upload" if type == "online_upload" and connected().allows("uploads") else f"title {QUESTIONS[type][0]}"
+               for type in new}.difference(f"title {question.title}" for question in asked)
     if missing:
-        warn(f"the form to hand in {assignment.name} doesn't ask for: {', '.join(sorted(missing))}. add a question with that title "
+        warn(f"the form to hand in {assignment.name} needs a question with the {', and one with the '.join(sorted(missing))}. add it "
              f"in {google.edit_url(form['id'])}, and check there which ones are required")
 
 
@@ -42,6 +46,7 @@ def find_template(client, dryrun):
     else:
         id = client.create_form("uncanvas-sak template for files")
         try:
+            client.hide_form(id)
             client.set_properties(id, TEMPLATE)
         except BaseException:
             client.discard_form(id)
@@ -116,9 +121,9 @@ def handed_in(assignment):
     try:
         client = google.connect(["files"])
         questions = client.read_questions(form["id"])
-        if any(question.is_file for question in questions.values()):
-            client = google.connect(["files", "uploads"])
         responses = client.read_responses(form["id"])
+        if any("fileUploadAnswers" in answer for response in responses for answer in response.get("answers", {}).values()):
+            client = google.connect(["files", "uploads"])
     except google.GoogleError as e:
         if e.status == 404:
             raise CourseError(f"the form to hand in {assignment.name} is gone. if it is in the trash of your Google Drive, restore it")
@@ -172,7 +177,7 @@ def download(client, name, answer):
     try:
         return client.download(answer["fileId"], answer["mimeType"])
     except google.GoogleError as e:
-        if e.status not in (403, 404):
+        if e.status not in (400, 403, 404):
             raise
         warn(f"could not download {name}: {e.message}")  # the other files are still good
         return None
