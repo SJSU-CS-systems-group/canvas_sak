@@ -18,7 +18,7 @@
 
   // Everything needed to run the suite. The tests mock the canvas api, so this
   // container is fully usable without a canvas token or a real course.
-  "postCreateCommand": "pip install --upgrade pip && pip install -e . pytest",
+  "postCreateCommand": "pip install --upgrade pip && pip install -e '.[uncanvas]' pytest",
 
   "customizations": {
     "vscode": {

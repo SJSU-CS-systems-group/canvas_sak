@@ -26,7 +26,7 @@ if you'd rather not use the container:
 git clone https://github.com/SJSU-CS-systems-group/canvas_sak.git
 cd canvas_sak
 python -m venv .venv
-.venv/bin/pip install -e . pytest
+.venv/bin/pip install -e '.[uncanvas]' pytest
 ```
 
 requires python 3.10 or newer and git. that's it — **you do not need a canvas
