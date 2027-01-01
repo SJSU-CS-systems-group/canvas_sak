@@ -498,7 +498,7 @@ class TestInterruptions:
         assert any("could not delete" in line and address in line for line in result.output.splitlines())
 
     @pytest.mark.parametrize("text", ["<html>oops", "[]", "3", '"x"'])
-    @pytest.mark.parametrize("request_", ["DELETE .*/v1/groups/", "DELETE .*/files/", "DELETE .*/calendars/"])
+    @pytest.mark.parametrize("request_", ["DELETE .*/v1/groups/", "DELETE .*/files/[^/]+$", "DELETE .*/calendars/"])
     def test_garbled_answer_to_a_delete(self, logins, request_, text):
         logins.google.garbled = {request_: text}
         result = run()

@@ -118,6 +118,16 @@ DATES = ("unlock_at", "due_at", "lock_at", "publish_at", "delayed_post_at", "pos
 LISTS = ("submission_types", "allowed_extensions", "overrides", "prerequisite_module_ids", "data")
 
 
+LINK, TEXT = "Link to your work", "Your answer"
+# what the form to hand in something asks for, and whether there is space for more than a line. a program can't make a
+# question for a file
+QUESTIONS = {"online_upload": (LINK, False), "online_url": (LINK, False), "online_text_entry": (TEXT, True)}
+
+
+def questions(assignment):
+    return sorted({QUESTIONS[type] for type in assignment.submission_types if type in QUESTIONS})
+
+
 def find_ids(value):
     """Yield every id in what was read from yaml"""
     if isinstance(value, dict):

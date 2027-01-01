@@ -118,7 +118,12 @@ the commands for it:
   used an email that is not in the `Roster`, because that doesn't count
 - `code-similarity` compares what the students typed in the form. it doesn't follow links
 - `grade-submission` puts the grade and the comment in the gradebook, and the student sees them in their own sheet. use
-  `--sisid` to say who it is. `--attachment` doesn't work: put a link in the message
+  `--sisid` to say who it is, so the student needs a `Student ID` in the `Roster`. `--attachment` doesn't work: put a
+  link in the message
+
+you can add questions to a form by hand. if you change the submission type of an assignment after it has a form, `sync`
+says which question is missing. a form stays open after the deadline, and when you unpublish or delete the assignment:
+close it in google if you need to
 
 ### calendar
 

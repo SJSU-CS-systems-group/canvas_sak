@@ -28,7 +28,7 @@ from canvas_sak.uncanvas.course import CourseError, now, read_yaml
 from canvas_sak.uncanvas.gradebook import (COMMENTS, COUNTS, FIRST_STUDENT, GRADES, IDS, POINTS, ROSTER, RUBRIC_SCORES,
                                            Gradebook, column_name, to_grade, to_value, total)
 from canvas_sak.uncanvas.site import build_site
-from canvas_sak.uncanvas.student_sheets import date_for
+from canvas_sak.uncanvas.student_sheets import due_date
 from canvas_sak.uncanvas.sync import sync
 from canvas_sak.uncanvas_sak import Uncanvas
 from tests import fake_course
@@ -500,7 +500,7 @@ class TestStudentSheets:
             assert run(sync, course, "--share", "--no-dryrun").exit_code == 0
         assert len(fake.sent) == 3
         for id, file in fake.files.items():
-            if any(permission["role"] == "reader" for permission in file["permissions"]):
+            if id in fake.sheets and any(permission["role"] == "reader" for permission in file["permissions"]):
                 assert fake.sheets[id][1].table()[0][0] == "Course 7"
 
     def test_what_is_in_it(self, fake, course):
@@ -535,7 +535,7 @@ class TestStudentSheets:
         fill(course, ROSTER, [["Ann Ames", "ann@school.test", "", "", "Section B", "TA"]], 5)
         course.__dict__.pop("_gradebook", None)
         students = course.gradebook.students()
-        assert {id.split("@")[0]: date_for(lab, person, "due_at")[8:10] for id, person in students.items()} == {"ann": "05", "bob": "02", "cy": "05"}
+        assert {id.split("@")[0]: due_date(lab, person)[8:10] for id, person in students.items()} == {"ann": "05", "bob": "02", "cy": "05"}
 
     def test_due_date_of_a_student_in_two_sections(self, course):
         """canvas takes the latest one of the sections that have their own, and the general one if there is none"""
@@ -547,7 +547,7 @@ class TestStudentSheets:
                                     ([{"course_section_id": b, "due_at": "2027-02-02T08:00:00Z"},
                                       {"course_section_id": a, "unlock_at": "2027-01-03T08:00:00Z"}], "02")]:
             lab.edit({"due_at": "2027-02-05T08:00:00Z", "overrides": overrides})
-            assert date_for(lab, ann, "due_at")[8:10] == expected, overrides
+            assert due_date(lab, ann)[8:10] == expected, overrides
 
 
 class TestCalendar:

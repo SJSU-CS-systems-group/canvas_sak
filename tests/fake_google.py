@@ -162,7 +162,9 @@ class FakeGoogle:
         assert list(body["info"]) == ["title"]  # Google accepts nothing else here
         id = f"form{next(self.ids)}"
         self.files[id] = {"title": body["info"]["title"], "published": False, "settings": {}, "items": [], "responses": [],
-                          "name": body["info"]["title"], "permissions": []}
+                          "name": body["info"]["title"], "permissions": [  # a school can have a rule that adds the second one
+                              {"id": "1", "type": "user", "role": "owner", "emailAddress": self.email},
+                              {"id": "2", "type": "domain", "role": "reader", "domain": "school.edu"}]}
         return {"formId": id, "responderUri": f"https://docs.google.com/forms/d/e/{id}/viewform"}
 
     def update_form(self, body, params, id):
@@ -192,12 +194,16 @@ class FakeGoogle:
         return {**page, "nextPageToken": str(start + 2)} if len(self.files[id]["responses"]) > start + 2 else page if page["responses"] else {}
 
     def answer(self, id, email, time, *texts):
-        """as a student does it. None is a question without an answer"""
+        """as a student does it. None is a question without an answer, and a list is what was chosen from several"""
+        form = self.files[id]
+        assert form["published"] and ("anyone", "published") in [(p["type"], p.get("view")) for p in form["permissions"]]
         ids = [item["questionItem"]["question"]["questionId"] for item in self.files[id]["items"]]
-        self.files[id]["responses"].append({
+        answers = {question: {"questionId": question, "textAnswers": {
+            "answers": [{"value": value} for value in (text if isinstance(text, list) else [text])]}}
+            for question, text in zip(ids, texts) if text is not None}
+        form["responses"].append({
             "responseId": f"r{next(self.ids)}", "respondentEmail": email, "createTime": time, "lastSubmittedTime": time,
-            "answers": {question: {"questionId": question, "textAnswers": {"answers": [{"value": text}]}}
-                        for question, text in zip(ids, texts) if text is not None}})
+            **({"answers": answers} if answers else {})})
 
     def publish_form(self, body, params, id):
         self.files[id]["published"] = body["publishSettings"]["publishState"]["isPublished"]
@@ -304,7 +310,15 @@ class FakeGoogle:
         self.files[id]["appProperties"].update(body["appProperties"])
         return {"id": id}
 
+    def get_permissions(self, body, params, id):
+        assert params["includePermissionsForView"] == "published"  # without it, those who can answer are missing
+        return self.page(self.files[id]["permissions"], "permissions", params)
+
     def share_file(self, body, params, id):
+        if body["type"] == "anyone":
+            assert body == {"type": "anyone", "role": "reader", "view": "published"}  # only to answer a form
+            self.files[id]["permissions"].append({**body, "id": "anyoneWithLink"})
+            return {}
         assert (body["type"], body["role"], params["sendNotificationEmail"]) == ("user", "reader", "true")
         if "nobody" in body["emailAddress"]:
             return self.response(400, {"error": {"code": 400, "message": "Bad Request. there is no such address"}})
@@ -427,6 +441,7 @@ class FakeGoogle:
         r"GET https://www.googleapis.com/drive/v3/files/([^/]+)": get_file,
         r"GET https://www.googleapis.com/drive/v3/files": list_files,
         r"PATCH https://www.googleapis.com/drive/v3/files/([^/]+)": change_file,
+        r"GET https://www.googleapis.com/drive/v3/files/([^/]+)/permissions": get_permissions,
         r"POST https://www.googleapis.com/drive/v3/files/([^/]+)/permissions": share_file,
         r"DELETE https://www.googleapis.com/drive/v3/files/([^/]+)/permissions/([^/]+)": unshare_file,
         r"GET https://www.googleapis.com/calendar/v3/calendars/([^/]+)/events": list_events,

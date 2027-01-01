@@ -339,7 +339,7 @@ class Gradebook:
 
     def people(self, tables=None):
         """Return {email: Person} of the roster. somebody who is in two sections is there twice"""
-        people = {}
+        people, numbers = {}, {}
         sections = {section.name: section.id for section in self.course.get_sections()}
         for row, (name, email, login, sis, section, role) in (tables or self.tables)[ROSTER].rows(TABS[ROSTER][1]):
             if not EMAIL.fullmatch(email):  # two in one cell would send the mail for one student to both
@@ -349,7 +349,12 @@ class Gradebook:
                                   f"it has to be {', '.join(ENROLLMENT_TYPE_NAMES.values())}, or empty for a student")
             id = email.lower()
             person = people.setdefault(id, Person(id=id, name=name or email, email=email, login_id=login or email,
-                                                  sis_user_id=sis or None, enrollments=[]))
+                                                  sis_user_id=None, enrollments=[]))
+            person.sis_user_id = person.sis_user_id or sis or None  # it can be in any of their rows
+            other, other_row = numbers.setdefault(sis, (id, row)) if sis else (id, row)
+            if other != id:  # one would get the grades of the other
+                raise CourseError(f"rows {other_row + 1} and {row + 1} of the Roster in the gradebook have the same Student ID, "
+                                  "but not the same email")
             person.enrollments.append({"type": ROLES[role.lower() or "student"], "section": section,
                                        "course_section_id": sections.get(section, section) or None})
         return people

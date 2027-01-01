@@ -9,7 +9,7 @@ from canvas_sak.commands.code_similarity import code_similarity
 from canvas_sak.commands.download_submissions import download_submissions
 from canvas_sak.commands.grade_submission import grade_submission
 from canvas_sak.uncanvas import repo
-from canvas_sak.uncanvas.course import now
+from canvas_sak.uncanvas.course import CourseError, now
 from canvas_sak.uncanvas.gradebook import COMMENTS, ROSTER
 from canvas_sak.uncanvas.site import build_site
 from canvas_sak.uncanvas.sync import sync
@@ -25,6 +25,9 @@ class TestSync:
         form = fake.files[forms[lab.id]["id"]]
         assert form["title"] == "Course 7: Lab 1" and form["published"] and form["settings"] == {"emailCollectionType": "VERIFIED"}
         assert "email" in form["description"] and [item["title"] for item in form["items"]] == ["Link to your work"]
+        # everybody can answer, but only the user can see the answers
+        assert [(p["type"], p["role"], p.get("view")) for p in form["permissions"]] == [
+            ("user", "owner", None), ("anyone", "reader", "published")]
         count = len(fake.files)
         assert run(sync, course, "--no-dryrun").exit_code == 0 and len(fake.files) == count
 
@@ -55,13 +58,43 @@ class TestSync:
         fake.lost = []
         assert run(sync, course, "--no-dryrun").exit_code == 0 and len(course.settings["forms"]) == 4
 
+    def test_interrupted_twice(self, fake, course, monkeypatch):
+        """the repo can't be changed, and then Google doesn't delete the first one"""
+        for name in "Essay 1", "Essay 2":
+            course.create_assignment({"name": name, "submission_types": ["online_url"], "published": True})
+        before, made = set(fake.files), []
+
+        def save(course, message):
+            made.extend(list(course.settings["forms"].values())[2:])
+            fake.denied = {f"DELETE .*/{made[0]['id']}$": (403, "not now")}
+            raise CourseError("no network")
+        monkeypatch.setattr(course.checkout, "save", save)
+        result = run(sync, course, "--no-dryrun")
+        assert result.exit_code == 1 and "no network" in result.output and set(fake.files) - before == {made[0]["id"]}
+        assert f"https://docs.google.com/forms/d/{made[0]['id']}/edit" in result.output and made[1]["id"] not in result.output
+
+    def test_another_submission_type(self, fake, course):
+        lab = course.get_assignments()[0]
+        form = course.settings["forms"][lab.id]["id"]
+        lab.edit({"submission_types": ["online_text_entry"]})
+        for args in [], ["--no-dryrun"]:
+            output = run(sync, course, *args).output
+            assert "Lab 1 doesn't ask for: Your answer" in output and f"https://docs.google.com/forms/d/{form}/edit" in output
+        fake.files[form]["items"].append({"title": "Your answer", "questionItem": {"question": {"questionId": "q"}}})  # by hand
+        assert "doesn't ask" not in run(sync, course).output
+        lab.edit({"submission_types": ["on_paper"]})
+        assert "doesn't ask" not in run(sync, course).output
+
 
 def test_link_on_the_site(course, tmp_path):
     """from when it is available"""
     lab, midterm = course.get_assignments()
     midterm.edit({"unlock_at": "2126-01-01T08:00:00Z"})
+    quiz = course.create_assignment({"name": "Quiz", "submission_types": ["online_url"], "published": True})
+    run(sync, course, "--no-dryrun")
+    quiz.edit({"submission_types": ["on_paper"]})  # it still has the form
     build_site(course, tmp_path / "site", now())
-    for assignment in lab, midterm:
+    for assignment in lab, midterm, quiz:
         page = (tmp_path / "site" / assignment.path).read_text()
         assert (f'href="{course.settings["forms"][assignment.id]["url"]}"' in page) == (assignment is lab)
 
@@ -87,6 +120,7 @@ class TestDownload:
         ({"due_at": "2026-02-05T08:00:00Z", "lock_at": "2026-02-07T13:00:00Z"}, 7, 7),
         ({"due_at": "2026-02-05T08:00:00Z", "overrides": [{"due_at": "2026-02-03T08:00:00Z"}]}, 4, 2),
         ({"due_at": "2026-02-05T08:00:00Z", "overrides": [{"due_at": None}]}, 4, 9),
+        ({"due_at": "2026-02-05T08:00:00Z", "lock_at": "2026-02-03T13:00:00Z"}, 3, 3),
         # the section has more time, but nobody gave it another until
         ({"due_at": "2026-02-03T08:00:00Z", "lock_at": "2026-02-04T08:00:00Z", "overrides": [{"due_at": "2026-02-06T13:00:00Z"}]}, 3, 6)])
     def test_the_last_one_before_the_deadline(self, fake, course, tmp_path, monkeypatch, dates, ann, bob):
@@ -96,6 +130,30 @@ class TestDownload:
             for time, text in self.DAYS:
                 self.answer(fake, course, name, time, text)
         assert self.download(course, tmp_path, monkeypatch) == {"Ann_Ames": f"day{ann}", "Bob_Bell": f"day{bob}"}
+
+    def test_in_two_sections(self, fake, course, tmp_path, monkeypatch):
+        """the one with more time counts. without an until that is the due date"""
+        fill(course, ROSTER, [["Ann Ames", "ann@school.test", None, None, "Section B"]], 5)
+        a, b = course.get_sections()[:2]
+        due = "2026-02-05T08:00:00Z"
+        course.get_assignments()[0].edit({"due_at": due, "overrides": [
+            {"course_section_id": a.id, "due_at": due, "lock_at": None},
+            {"course_section_id": b.id, "due_at": due, "lock_at": "2026-02-07T13:00:00Z"}]})
+        for time, text in self.DAYS:
+            self.answer(fake, course, "ann", time, text)
+        assert self.download(course, tmp_path, monkeypatch) == {"Ann_Ames": "day7"}
+
+    def test_empty(self, fake, course, tmp_path, monkeypatch):
+        """it must not replace the one before"""
+        self.answer(fake, course, "ann", "2026-02-01T08:00:00Z", "the work")
+        self.answer(fake, course, "ann", "2026-02-02T08:00:00Z", None)
+        assert self.download(course, tmp_path, monkeypatch) == {"Ann_Ames": "the work"}
+
+    def test_several_answers_to_a_question(self, fake, course, tmp_path, monkeypatch):
+        """somebody can add a question like that by hand"""
+        self.answer(fake, course, "ann", "2026-02-01T08:00:00Z", ["first", "second"])
+        assert self.download(course, tmp_path, monkeypatch) == {"Ann_Ames": "first"}
+        assert [path.read_text() for path in tmp_path.glob("*/*/submission2.txt")] == ["second"]
 
     def test_parts_of_a_second(self, fake, course, tmp_path, monkeypatch):
         course.get_assignments()[0].edit({"due_at": "2026-02-05T08:00:00Z"})
@@ -139,9 +197,24 @@ class TestDownload:
         result = run(download_submissions, course, "Lab 1", "--no-dryrun")
         assert result.exit_code == 1 and message in result.output
 
-    def test_code_similarity(self, fake, course, tmp_path, monkeypatch):
+    @pytest.fixture
+    def moss(self, tmp_path, monkeypatch):
         (tmp_path / "config.ini").write_text("[MOSS]\nuserid = 1\n")
         monkeypatch.setitem(code_similarity.callback.__globals__, "config_ini", str(tmp_path / "config.ini"))
+
+    def test_code_similarity_keeps_all(self, fake, course, moss):
+        """also those of students with the same name, and of each question"""
+        essay = course.create_assignment({"name": "Essay", "submission_types": ["online_text_entry"], "published": True})
+        run(sync, course, "--no-dryrun")
+        form = course.settings["forms"][essay.id]["id"]
+        fake.files[form]["items"].append({"title": "Part 2", "questionItem": {"question": {"questionId": "part2"}}})  # by hand
+        course.tab(ROSTER).cells[2, 0] = "Ann Ames"
+        for name in "ann", "bob":
+            fake.answer(form, f"{name}@school.test", "2026-02-01T08:00:00Z", "int a;", "int b;")
+        result = run(code_similarity, course, "Essay", "c")
+        assert "would upload 4 files to MOSS" in result.output and "school.test" not in result.output, result.output
+
+    def test_code_similarity(self, fake, course, moss):
         essay = course.create_assignment({"name": "Essay", "submission_types": ["online_url", "online_text_entry"], "published": True})
         run(sync, course, "--no-dryrun")
         for name in "ann", "bob":
@@ -153,6 +226,18 @@ class TestDownload:
 
 class TestGrade:
     ANN = "--sisid", "012345678"
+
+    def test_two_students_with_the_same_number(self, course):
+        """the grade would go to the wrong one"""
+        course.tab(ROSTER).cells[2, 3] = self.ANN[1]
+        result = run(grade_submission, course, "Lab 1", *self.ANN, "--grade", "9", "--message", "good", "--no-dryrun")
+        assert result.exit_code == 1 and "rows 2 and 3 of the Roster" in result.output
+
+    def test_number_in_the_second_section(self, course):
+        course.tab(ROSTER).cells[1, 3] = None
+        fill(course, ROSTER, [["Ann Ames", "ann@school.test", None, self.ANN[1], "Section B"]], 5)
+        result = run(grade_submission, course, "Lab 1", *self.ANN, "--grade", "9", "--message", "good")
+        assert result.exit_code == 0 and "would grade Lab 1 for student ann@school.test" in result.output, result.output
 
     @pytest.fixture(autouse=True)
     def user(self, fake, course):

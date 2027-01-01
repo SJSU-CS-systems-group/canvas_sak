@@ -251,18 +251,29 @@ class Google:
             raise
         return form["formId"], form["responderUri"]
 
-    def read_form(self, form_id):
-        """Return the questions as {id: title}, and the responses"""
-        items = self.call("GET", f"{FORMS}/{form_id}").get("items", [])
-        return ({item["questionItem"]["question"]["questionId"]: item.get("title", "") for item in items if "questionItem" in item},
-                self.list(f"{FORMS}/{form_id}/responses", "responses"))
+    def read_questions(self, form_id):
+        """Return {id: title}"""
+        return {item["questionItem"]["question"]["questionId"]: item.get("title", "")
+                for item in self.call("GET", f"{FORMS}/{form_id}").get("items", []) if "questionItem" in item}
+
+    def read_responses(self, form_id):
+        return self.list(f"{FORMS}/{form_id}/responses", "responses")
 
     def open_form(self, form_id, *requests):
-        """Change a form, so that it also knows who answered it, and publish it"""
+        """Change a form, so that it also knows who answered it, and publish it for everybody with the link"""
         self.call("POST", f"{FORMS}/{form_id}:batchUpdate", {"requests": [{"updateSettings": {
             "settings": {"emailCollectionType": "VERIFIED"}, "updateMask": "emailCollectionType"}}, *requests]})
         self.call("POST", f"{FORMS}/{form_id}:setPublishSettings", {
             "publishSettings": {"publishState": {"isPublished": True, "isAcceptingResponses": True}}})
+        # those with the view published can only answer. a school can have a rule that everybody in it can see new files,
+        # which would also show them the answers
+        permissions = self.list(f"{DRIVE}/files/{form_id}/permissions", "permissions", includePermissionsForView="published",
+                                fields="nextPageToken,permissions(id,type,role,view)")
+        visible = [p for p in permissions if p["type"] in ("anyone", "domain") and p.get("view") != "published"]
+        for permission in visible:
+            self.unshare(form_id, permission["id"])
+        if visible or not any(p["type"] == "anyone" for p in permissions):
+            self.call("POST", f"{DRIVE}/files/{form_id}/permissions", {"type": "anyone", "role": "reader", "view": "published"})
 
     def create_sheet(self, title):
         return self.call("POST", SHEETS, {"properties": {"title": title}}, result="spreadsheetId")

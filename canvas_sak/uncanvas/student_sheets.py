@@ -31,15 +31,24 @@ def digest(rows):
     return hashlib.sha256(json.dumps(rows).encode()).hexdigest()
 
 
-def date_for(assignment, person, name):
-    """Return the due_at or lock_at of a student, as canvas chooses it: the latest one of their sections that have their
-    own, which can be None for never. the general one is only for those without"""
+def overrides_for(assignment, person):
+    """Return the overrides for the sections of a student"""
     sections = {enrollment["course_section_id"] for enrollment in person.enrollments
                 if enrollment["type"] == "StudentEnrollment"}
-    dates = [override[name] for override in assignment.overrides
-             if name in override and override.get("course_section_id") and override["course_section_id"] in sections] or [
-             getattr(assignment, name)]
+    return [override for override in assignment.overrides
+            if override.get("course_section_id") and override["course_section_id"] in sections]
+
+
+def latest(dates):
+    """None is never"""
     return max(dates) if all(dates) else None
+
+
+def due_date(assignment, person):
+    """Return the date for a student, as canvas chooses it: the latest one of their sections that have their own, which can
+    be None for never. the general one is only for those without"""
+    return latest([override["due_at"] for override in overrides_for(assignment, person) if "due_at" in override]
+                  or [assignment.due_at])
 
 
 def rubric_text(assignment, submission):
@@ -86,7 +95,7 @@ class StudentSheets:
             if not self.gradebook.counts(assignment):
                 group = f"{group} (not in the score)".strip()
             for submission in assignment.get_submissions():
-                due = date_for(assignment, students[submission.user_id], "due_at")
+                due = due_date(assignment, students[submission.user_id])
                 is_number = submission.score is not None and assignment.grading_type not in ("percent", "pass_fail")
                 contents[submission.user_id].append([
                     assignment.name, group, due and show_date(due, self.course.zone), assignment.points_possible,
