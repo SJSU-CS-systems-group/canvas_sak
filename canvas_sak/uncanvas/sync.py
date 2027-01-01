@@ -2,6 +2,7 @@ from canvas_sak.core import *
 from canvas_sak.uncanvas.due_calendar import create_calendar, update_calendar
 from canvas_sak.uncanvas import google
 from canvas_sak.uncanvas.student_sheets import StudentSheets
+from canvas_sak.uncanvas.submissions import sync_records
 
 
 def remember(course, name, id, delete):
@@ -64,5 +65,10 @@ def sync(course, share, dryrun):
         remember(course, "calendar", create_calendar(course), lambda id: google.connect(["calendar"]).delete_calendar(id))
         info("made the calendar. the web site has a link to it in a few minutes")
     update_calendar(course, dryrun)
+    if gradebook.id:
+        try:
+            sync_records(course, dryrun)
+        except click.ClickException as e:
+            warn(f"the students were not added to the records of gh-class-sak. {e.format_message()}")
     if dryrun:
         dryrun_warn()

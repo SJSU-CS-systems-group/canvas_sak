@@ -23,7 +23,7 @@ from canvas_sak.commands.message_students import message_students
 from canvas_sak.commands.set_letter_grade import set_letter_grade
 from canvas_sak.commands.todo import todo
 from canvas_sak.commands.upload_assignment_grades import upload_assignment_grades
-from canvas_sak.uncanvas import google
+from canvas_sak.uncanvas import google, repo
 from canvas_sak.uncanvas.course import CourseError, now, read_yaml
 from canvas_sak.uncanvas.gradebook import (COMMENTS, COUNTS, FIRST_STUDENT, GRADES, IDS, POINTS, ROSTER, RUBRIC_SCORES,
                                            Gradebook, column_name, to_grade, to_value, total)
@@ -43,6 +43,10 @@ ROSTER_ROWS = [["Ann Ames", "Ann@school.test", "ann", "012345678", "Section A", 
                ["Tess Tate", "tess@school.test", "tess", "", "Section A", "TA"]]
 
 
+def nothing_there(method, path, body=None):
+    raise repo.GitHubError("Not Found", 404)
+
+
 @pytest.fixture
 def fake(monkeypatch):
     fake = FakeGoogle()
@@ -55,10 +59,11 @@ def fake(monkeypatch):
 
 
 @pytest.fixture
-def course(fake, tmp_path):
+def course(fake, tmp_path, monkeypatch):
     """has a gradebook with the students above, and two assignments"""
+    monkeypatch.setattr(repo, "call", nothing_there)
     course = LocalCourse(7, tmp_path / "course", groups=("Labs", "Exams"), sections=["Section A", "Section B"])
-    course.checkout = SimpleNamespace(save=lambda course, message: saved.append(message))
+    course.checkout = SimpleNamespace(name="school/course-7", save=lambda course, message: saved.append(message))
     course.saved = saved = []
     labs, exams = course.get_assignment_groups()
     for name, group, points in ("Lab 1", labs, 10), ("Midterm", exams, 50):
