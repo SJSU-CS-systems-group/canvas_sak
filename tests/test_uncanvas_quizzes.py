@@ -40,8 +40,8 @@ def package(tmp_path):
                        f"{esc('<p>read <b>chapter 1</b></p>')}</description>{fields}<assignment>{dates}</assignment></quiz>")
             z.writestr("g1/g1.xml", f"<questestinterop><assessment ident='g1' title='{title}'><section ident='root_section'>{''.join(items)}"
                        "</section></assessment></questestinterop>")
-            for name, questions in (banks or {}).items():
-                z.writestr(f"{name}.xml", f"<questestinterop><objectbank ident='{name}'>{''.join(questions)}</objectbank></questestinterop>")
+            z.writestr("banks.xml", "<questestinterop>" + "".join(
+                f"<objectbank ident='{name}'>{''.join(questions)}</objectbank>" for name, questions in (banks or {}).items()) + "</questestinterop>")
         return str(path)
     return package
 
@@ -126,7 +126,8 @@ class TestUpload:
             question("essay_question", "<p>d</p>", points="5", feedback={"general_fb": "<p>thanks</p>"}),
             question("text_only_question", "<p>read this</p><p>and that</p>")))
         keys = [q and [answer["value"] for answer in q["grading"].get("correctAnswers", {}).get("answers", [])] for _, q in questions(fake, assignment)]
-        assert keys == [["dns", "domain name system"], ["16"], [], [], None]
+        assert keys == [["dns", "domain name system"], ["16", "16.0"], [], [], None]
+        assert "question 2: Google compares numbers as text" in output
         essay, text = form_of(fake, assignment)["items"][3:]
         assert essay["questionItem"]["question"] == {"textQuestion": {"paragraph": True}, "questionId": essay["questionItem"]["question"]["questionId"],
                                                      "grading": {"pointValue": 5, "generalFeedback": {"text": "thanks"}}}
@@ -143,6 +144,16 @@ class TestUpload:
         assert assignment.points_possible == sum(map(float, points)) and assignment.form["scale"] == scale
         assert (f"{scale} times" in output) == (f"{scale} times" in form_of(fake, assignment)["description"]) == (scale > 1)
 
+    def test_points_that_google_can_not_have(self, fake, course, package):
+        assignment, output = upload(course, package(*(question("essay_question", "<p>a</p>", points=p) for p in ("0.3333", "1"))))
+        assert assignment.form["scale"] == 100 and "question 1: 0.3333 points are 0.33 in the form" in output
+
+    @pytest.mark.parametrize("attempts, text", [("1", "allows 1 attempt, but"), ("3", "allows 3 attempts, but"), ("-1", None)])
+    def test_attempts(self, course, package, attempts, text):
+        output = upload(course, package(CHOICE, allowed_attempts=attempts))[1]
+        assert text in output if text else "attempt" not in output
+        assert course.get_quizzes()[0].allowed_attempts == int(attempts)
+
     def test_group(self, fake, course, package):
         def ask(name):
             return question("essay_question", f"<p>{name}</p>")
@@ -150,7 +161,7 @@ class TestUpload:
             group(2, "3.0", ask("a"), ask("b"), ask("c")),
             "<section ident='g'><selection_ordering><selection><sourcebank_ref>bank1</sourcebank_ref><selection_number>1</selection_number>"
             "<selection_extension><points_per_item>2.0</points_per_item></selection_extension></selection></selection_ordering></section>",
-            banks={"bank1": [ask("d"), ask("e")]}))
+            banks={"bank0": [ask("x")], "bank1": [ask("d"), ask("e")]}))
         assert [(title, q["grading"]["pointValue"]) for title, q in questions(fake, assignment)] == [("a", 3), ("b", 3), ("d", 2)]
         assert assignment.points_possible == 8 and "everybody gets the same questions" in output
 

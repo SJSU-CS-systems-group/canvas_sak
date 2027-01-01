@@ -80,7 +80,7 @@ class FormQuiz:
             abs(points * scale - round(points * scale)) < 1e-6 for _, points in questions)), SCALES[-1])
         self.items, self.number = [], 0
         for item, points in questions:
-            self.add(item, round(points * self.scale))
+            self.add(item, points)
         self.description = "\n\n".join(text for text in (plain_text(self.html), DESCRIPTION, self.scale > 1 and (
             f"Google only has whole points, so the points here are {self.scale} times what they are in the course.")) if text)
 
@@ -120,6 +120,10 @@ class FormQuiz:
             self.items.append({**new, "textItem": {}})
             return
         self.number += 1
+        shown_points = round(points * self.scale) / self.scale
+        if abs(shown_points - points) > 1e-6:
+            self.problem(f"{format_points(points)} points are {format_points(shown_points)} in the form")
+        points = round(points * self.scale)
         shown = f"{title[:60]}, {format_points(points)} points"
         if kind == "file_upload_question":
             self.problem(f"a program can't make a question for files. add it to the form by hand: {shown}")
@@ -156,7 +160,8 @@ class FormQuiz:
             else:
                 exact, low, high = numerical_answer(item)
                 if low == high:
-                    answers = [show_number(low)]
+                    answers = [show_number(low), *([f"{low:.1f}"] if low.is_integer() else [])]
+                    self.problem(f"Google compares numbers as text, so only this is right: {' or '.join(answers)}. add others in the form")
                 else:
                     self.problem(f"Google can't grade a range of numbers, so you have to grade it in the form: {show_number(low)} to {show_number(high)}")
         elif kind == "essay_question":
@@ -200,6 +205,10 @@ class FormQuiz:
                                             ("an access code", child_text(meta, "access_code"))) if is_set]
         if limits:
             warn(f"a form can't have {', or '.join(limits)}")
+        attempts = self.settings.get("allowed_attempts", -1)
+        if attempts > 0:
+            warn(f"the quiz allows {attempts} attempt{'' if attempts == 1 else 's'}, but students can answer a form as often as they want"
+                 + (f". to change that, turn on Limit to 1 response in the settings of {url}" if attempts == 1 else ""))
         if child_text(meta, "show_correct_answers") == "false" or child_text(meta, "hide_results"):
             warn("students must not see the right answers, but a program can't tell Google that. before the quiz opens, go to Settings "
                  f"in {url}, and set Release grades to later, or turn off what they can see")
@@ -220,7 +229,7 @@ def read_package(path):
         raise CourseError(f"{path} is not a QTI file that can be read: {e}")
     for name, root in roots.items():
         if root.tag == "questestinterop":
-            banks.update({bank.get("ident"): root for bank in root.findall("objectbank")})
+            banks.update({bank.get("ident"): bank for bank in root.findall("objectbank")})
     for name, root in roots.items():
         if root.tag == "questestinterop" and root.find("assessment") is not None:
             id = re.sub(r"\.xml(\.qti)?$", "", name.rpartition("/")[2])

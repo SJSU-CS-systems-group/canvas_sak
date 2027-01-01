@@ -174,10 +174,12 @@ the computer has to be on, and not asleep. otherwise the quiz opens late.
 `upload-qti-quiz` lists what a form can't have, with the number of the question:
 
 - a time limit, one question at a time, and an access code
+- a number of attempts. for one attempt, turn on `Limit to 1 response` in the settings of the form
 - **a question group that picks different questions for each student.** everybody gets the same ones
 - images, and questions for files: add those by hand. formulas are shown as LaTeX, and text has no formatting
 - points like 0.5. the points in the form are then a multiple of the ones in the course
-- a range of numbers as the answer. you have to grade that in the form, as you do for an essay. for a question with several
+- a range of numbers as the answer. you have to grade that in the form, as you do for an essay. google compares a number as
+  text, so `16` and `1.6e1` are not the same. for a question with several
   right answers, google gives all of the points or none
 - **whether students see the right answers.** google shows them after a student answered, if you don't change `Release
   grades` in the settings of the form
