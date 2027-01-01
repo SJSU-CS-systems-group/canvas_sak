@@ -41,12 +41,14 @@ GROUP_LABEL = "cloudidentity.googleapis.com/groups.discussion_forum"
 # how long to wait for something that Google is still working on, and between looking, in seconds
 WAIT = 60
 POLL = 3
+# how long to wait after each request that was one too many. they are counted per minute
+TOO_MANY = (5, 10, 20, 40)
 # the same for an API that was just turned on
 API_WAIT = 300
 API_POLL = 10
 
 
-class GoogleError(Exception):
+class GoogleError(click.ClickException):
     """uncertain is whether it might have worked anyway, and disabled whether the API is not turned on"""
 
     def __init__(self, message, uncertain=False, status=None, disabled=False):
@@ -54,6 +56,9 @@ class GoogleError(Exception):
         self.uncertain = uncertain
         self.status = status
         self.disabled = disabled
+
+    def format_message(self):
+        return f"Google: {self.message}"
 
 
 def config():
@@ -148,6 +153,15 @@ def saved_login():
         raise GoogleError(f"{TOKEN_FILE} is not usable: {e}")
 
 
+def connect(services):
+    """Return a Google with the last login, if it includes the services"""
+    session = saved_login()
+    missing = [service for service in services if not session or service not in granted(session, services)]
+    if missing:
+        raise GoogleError(f"you are not logged in, or not for {', '.join(missing)}. run this first: uncanvas-sak help-me-setup")
+    return Google(session)
+
+
 def granted(session, services):
     """Return which of the services the login includes. the user can leave out some of them in the browser"""
     scopes = set(session.credentials.scopes)
@@ -184,6 +198,12 @@ class Google:
                 info("Google is still turning on the APIs. that can take a few minutes")
             self.patience -= API_POLL
             time.sleep(API_POLL)
+            response, disabled = self.request(method, url, body, params)
+        for seconds in TOO_MANY:
+            if response.status_code != 429 and not (response.status_code == 403 and any(
+                    f'"{reason}"' in response.text for reason in ("rateLimitExceeded", "userRateLimitExceeded"))):
+                break
+            time.sleep(seconds)
             response, disabled = self.request(method, url, body, params)
         if response.status_code >= 400:
             try:
@@ -226,6 +246,67 @@ class Google:
     def create_sheet(self, title):
         return self.call("POST", SHEETS, {"properties": {"title": title}}, result="spreadsheetId")
 
+    def list(self, url, result, **params):
+        """Return everything that is on the pages of a list"""
+        found = []
+        while True:
+            page = self.call("GET", url, **params)
+            found += page.get(result, [])
+            if not page.get("nextPageToken"):
+                return found
+            params["pageToken"] = page["nextPageToken"]
+
+    def find_files(self, properties):
+        """Return the files that have these private properties"""
+        query = " and ".join(["trashed = false", *(f"appProperties has {{ key='{key}' and value='{value}' }}"
+                                                   for key, value in properties.items())])
+        return self.list(f"{DRIVE}/files", "files", q=query, pageSize=100,
+                         fields="nextPageToken,files(id,appProperties,permissions(id,type,role,emailAddress))")
+
+    def set_properties(self, id, properties):
+        self.call("PATCH", f"{DRIVE}/files/{id}", {"appProperties": properties})
+
+    def share(self, id, address, message):
+        """Let somebody look at a file. Google mails them the link, which those without a Google account need"""
+        self.call("POST", f"{DRIVE}/files/{id}/permissions", {"type": "user", "role": "reader", "emailAddress": address},
+                  sendNotificationEmail="true", emailMessage=message)
+
+    def unshare(self, id, permission):
+        self.call("DELETE", f"{DRIVE}/files/{id}/permissions/{quote(permission, safe='')}")
+
+    def create_private_sheet(self, title, tabs, requests=(), properties=None):
+        """tabs has {id: (name, how many rows stay at the top)}, and requests what to put in them"""
+        # without the parameter a school can have a rule that everybody in it can see new files
+        id = self.call("POST", f"{DRIVE}/files", {"name": title, "mimeType": "application/vnd.google-apps.spreadsheet",
+                                                  "appProperties": properties or {}}, result="id", ignoreDefaultVisibility="true")
+        try:
+            first = self.call("GET", f"{SHEETS}/{id}", result="sheets", fields="sheets(properties)")
+            self.update_sheet(id, [
+                *({"addSheet": {"properties": {"sheetId": number, "title": name, "gridProperties": {
+                    "rowCount": 1000, "columnCount": 26, "frozenRowCount": frozen}}}} for number, (name, frozen) in tabs.items()),
+                *({"deleteSheet": {"sheetId": sheet["properties"]["sheetId"]}} for sheet in first), *requests])
+        except BaseException:
+            self.delete_file(id)
+            raise
+        return id
+
+    def read_sheet(self, id):
+        """Return the tabs, with what somebody entered in the cells and what it is"""
+        return self.call("GET", f"{SHEETS}/{id}", result="sheets", fields=(
+            "sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)),"
+            "data(startRow,startColumn,rowData(values(userEnteredValue,effectiveValue))))"))
+
+    def update_sheet(self, id, requests):
+        """Google does all of the requests, or none"""
+        self.call("POST", f"{SHEETS}/{id}:batchUpdate", {"requests": requests})
+
+    def who_can_see(self, id):
+        """Return the permissions of a file"""
+        return self.call("GET", f"{DRIVE}/files/{id}", result="permissions", fields="permissions(type,role,emailAddress,domain)")
+
+    def whoami(self):
+        return self.email
+
     def create_calendar(self, name):
         return self.call("POST", CALENDARS, {"summary": name}, result="id")
 
@@ -234,6 +315,20 @@ class Google:
 
     def delete_calendar(self, id):
         self.call("DELETE", f"{CALENDARS}/{quote(id, safe='')}")
+
+    def events(self, id):
+        return self.list(f"{CALENDARS}/{quote(id, safe='')}/events", "items", maxResults=2500)
+
+    def save_event(self, calendar, event, id=None):
+        """id is the event that it replaces"""
+        events = f"{CALENDARS}/{quote(calendar, safe='')}/events"
+        if id:
+            self.call("PUT", f"{events}/{quote(id, safe='')}", event)
+        else:
+            self.call("POST", events, event)
+
+    def delete_event(self, calendar, id):
+        self.call("DELETE", f"{CALENDARS}/{quote(calendar, safe='')}/events/{quote(id, safe='')}")
 
     def customer(self):
         """Return the id that Google has for the school. only the groups that the user is in tell it"""
@@ -246,7 +341,7 @@ class Google:
                               query=f"member_key_id == '{email}'").get("memberships", [])
         except GoogleError as e:
             if not e.disabled:  # that says enough
-                e.args = (f"looking up the id of your school: {e}",)
+                e.message = f"looking up the id of your school: {e}"
             raise
         school = self.email.partition("@")[2].lower()
 
@@ -298,8 +393,8 @@ class Google:
                 initialGroupConfig="WITH_INITIAL_OWNER")
         except GoogleError as e:
             if e.status == 403 and not e.disabled and not google_config().get("customer"):
-                e.args = (f"{e}. your school might not allow it. if a part of it has an id of its own, "
-                          "add customer=C... to [GOOGLE]",)
+                e.message = (f"{e}. your school might not allow it. if a part of it has an id of its own, "
+                          "add customer=C... to [GOOGLE]")
             raise
         return self.finish(operation, f"making the group {address}", is_there).get("name")
 
@@ -315,6 +410,23 @@ class Google:
 
         operation = self.call("DELETE", f"{IDENTITY}/{name or self.find_group(address)}")
         self.finish(operation, f"deleting the group {address}", is_gone)
+
+    def send_mail(self, raw):
+        self.call("POST", f"{GMAIL}/messages/send", {"raw": raw})
+
+    def find_threads(self, query):
+        """Return the ids"""
+        return [thread["id"] for thread in self.list(f"{GMAIL}/threads", "threads", q=query, maxResults=500)]
+
+    def read_thread(self, id):
+        """Return the subject, and when the last message came, in milliseconds"""
+        messages = self.call("GET", f"{GMAIL}/threads/{id}", result="messages", format="metadata", metadataHeaders="Subject")
+        headers = messages[0].get("payload", {}).get("headers", [])
+        return next((header["value"] for header in headers if header["name"].lower() == "subject"), ""), max(
+            int(message["internalDate"]) for message in messages)
+
+    def archive_thread(self, id):
+        self.call("POST", f"{GMAIL}/threads/{id}/modify", {"removeLabelIds": ["INBOX"]})
 
     def check_gmail(self):
         self.call("GET", f"{GMAIL}/profile")

@@ -8,6 +8,9 @@
 The html is what the commands make for canvas, with links like /courses/ID/files/ID. site.py turns them into
 the links of the web site. Dates are stored in UTC, as canvas does, but any ISO date works. One without a time
 zone is in the time zone of the course.
+
+The commands call these methods as those of canvasapi, so they have the same parameters. include is what canvas has
+to send along, such as the enrollments of the users. Here that is always there.
 """
 
 import datetime
@@ -85,6 +88,11 @@ def to_utc(date):
 def parse_utc(date):
     """Return the datetime of a date of a course, which can be None"""
     return date and datetime.datetime.fromisoformat(date.replace("Z", "+00:00"))
+
+
+def show_date(date, zone):
+    local = parse_utc(date).astimezone(zone)
+    return f"{local:%b} {local.day}, {local.year}, {local.hour % 12 or 12}:{local:%M %p}"
 
 
 def to_bool(value):
@@ -279,6 +287,19 @@ class Assignment(Document):
     @property
     def rubric_settings(self):
         return {"id": self.rubric_id} if self.rubric_id else None
+
+    def find_rubric(self):
+        """Return its Rubric, or None"""
+        return next((rubric for rubric in self.course.get_rubrics() if rubric.id == self.rubric_id), None)
+
+    @property
+    def rubric(self):
+        """the criteria of its rubric, or None. canvas has the same under this name"""
+        rubric = self.find_rubric()
+        return rubric and rubric.data
+
+    def get_submissions(self, include=()):  # include is only for compatibility with canvas
+        return self.course.gradebook.submissions(self)
 
     def edit(self, assignment):
         self.update(assignment)
@@ -683,7 +704,7 @@ class Course:
     def get_tabs(self):
         return [Tab(self, id, label, position) for position, (id, label) in enumerate(TABS.items(), 1)]
 
-    def get_assignment_groups(self, include=()):
+    def get_assignment_groups(self):
         self.load()
         if "_groups" not in self.__dict__:
             self._groups = [AssignmentGroup(self, self.use_id(group.pop("id", None)), **group)
@@ -695,6 +716,22 @@ class Course:
         self.get_assignment_groups().append(group)
         self.save_settings()
         return group
+
+    # people and grades. they are not in the repo
+
+    @property
+    def gradebook(self):
+        # building the web site doesn't need it, nor what it imports
+        from canvas_sak.uncanvas.gradebook import Gradebook
+        if "_gradebook" not in self.__dict__:
+            self._gradebook = Gradebook(self)
+        return self._gradebook
+
+    def get_users(self, search_term="", include=()):  # include is only for compatibility with canvas
+        return self.gradebook.get_users(search_term)
+
+    def get_enrollments(self, include=()):
+        return self.gradebook.get_enrollments("grades" in include)
 
     # documents
 
@@ -722,7 +759,7 @@ class Course:
     def _create(self, kind, params):
         return kind.create(self, params)
 
-    def get_pages(self, include=()):
+    def get_pages(self, include=()):  # include is only for compatibility with canvas
         return self.documents(Page)
 
     def get_page(self, url):
@@ -735,7 +772,7 @@ class Course:
         page = self._create(Page, wiki_page)
         return page.edit(wiki_page) if page.front_page else page
 
-    def get_assignments(self, include=()):
+    def get_assignments(self, include=()):  # include is only for compatibility with canvas
         return self.documents(Assignment)
 
     def get_assignment(self, id):
@@ -807,7 +844,7 @@ class Course:
                 self.unsaved.append(self.save_rubrics)
         return self._rubrics
 
-    def get_rubric(self, id, include=()):
+    def get_rubric(self, id, include=()):  # include is only for compatibility with canvas
         for rubric in self.get_rubrics():
             if rubric.id == id:
                 return rubric

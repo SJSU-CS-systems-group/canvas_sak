@@ -12,9 +12,11 @@ from canvas_sak.host import use_host
 from canvas_sak.uncanvas.setup import check_setup
 
 # the commands that work. the others need the parts that are in Google
-READY = {"announcement", "download-course-content", "export-to-md", "help-me-setup", "list-courses", "list-due-dates",
-         "rubrics", "set-course-image", "set-due-dates", "settings-navigation", "update-assignment",
-         "update-assignment-groups", "upload-course-content", "validate-course-setup"}
+READY = {"announcement", "archive-inbox", "collect-reference-info", "derive-assignment-score", "download-course-content",
+         "export-letter-grade", "export-to-md", "help-me-setup", "list-courses", "list-due-dates", "list-grades",
+         "list-students", "message-students", "rubrics", "set-course-image", "set-due-dates", "set-letter-grade", "settings-navigation",
+         "todo", "update-assignment", "update-assignment-groups", "upload-assignment-grades", "upload-course-content",
+         "validate-course-setup"}
 
 
 def not_yet(*args, **kwargs):
@@ -49,6 +51,15 @@ class Uncanvas:
         course.save_rubric(course.get_rubric(rubric_id), body)
 
     @staticmethod
+    def fetch_group_scores(canvas, course):  # canvas-sak needs the parameter canvas, this does not
+        return course.gradebook.group_scores()
+
+    @staticmethod
+    def ignore_todo_item(item):
+        from canvas_sak.uncanvas.gradebook import ignore_todo_item
+        ignore_todo_item(item)
+
+    @staticmethod
     def web_site():
         """the links in the content that look like canvas only work for the course itself"""
         from canvas_sak.uncanvas.site import BASE
@@ -78,8 +89,9 @@ def make_program(host):
     """Return the command line: the one of canvas-sak, and what canvas does by itself"""
     from canvas_sak.uncanvas.build_site import build_site
     from canvas_sak.uncanvas.create_course import create_course
+    from canvas_sak.uncanvas.sync import sync
     original = canvas_sak.core.canvas_sak
-    commands = {command.name: command for command in (build_site, create_course)}
+    commands = {command.name: command for command in (build_site, create_course, sync)}
     for name, command in original.commands.items():
         if name not in READY:
             command = copy.copy(command)

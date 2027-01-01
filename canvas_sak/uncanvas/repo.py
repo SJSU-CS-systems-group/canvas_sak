@@ -13,9 +13,13 @@ import subprocess
 
 import click
 
-from canvas_sak.core import info, warn
+from canvas_sak.core import get_courses, info, warn
+from canvas_sak.uncanvas import mail
 from canvas_sak.uncanvas.course import Course, CourseError, parse_utc, read_file, read_yaml, write_file
+from canvas_sak.uncanvas.due_calendar import update_calendar
+from canvas_sak.uncanvas.gradebook import todo_items
 from canvas_sak.uncanvas.site import dates_that_show_something
+from canvas_sak.uncanvas.student_sheets import StudentSheets
 
 try:
     import fcntl
@@ -351,7 +355,7 @@ class Client:
     def __init__(self):
         self._courses = None
 
-    def get_courses(self, **kwargs):
+    def get_courses(self, **kwargs):  # kwargs is only for compatibility with canvas
         if self._courses is None:
             self._courses = find_courses()
         return self._courses
@@ -363,11 +367,43 @@ class Client:
                 # one that was made by hand has no date
                 if not topic.posted_at or start <= parse_utc(topic.posted_at) <= end]
 
+    # group_conversation is only for compatibility with canvas
+    def create_conversation(self, recipients, body, subject="", group_conversation=False):
+        mail.send(recipients, subject, body)
+
+    def get_conversations(self):
+        return mail.conversations(self.get_courses())
+
+    def conversations_batch_update(self, conversation_ids, event):  # event is only for compatibility with canvas
+        mail.archive(conversation_ids)
+
+    def get_todo_items(self):
+        for course in get_courses(self, "", is_active=True):
+            if course.settings.get("gradebook"):
+                yield from todo_items(course)
+            else:
+                warn(f"{course.name} has no gradebook yet, so it is not included. make it with: uncanvas-sak sync")
+
     def changed(self):
-        return [course for course in self._courses or [] if course.checkout.is_changed()]
+        return [course for course in self._courses or [] if course.checkout.is_changed() or course.gradebook.is_changed()]
 
     def save(self, message):
         for course in self.changed():
-            course.checkout.save(course, message)
-            info(f"saved. {course.site} shows it in a few minutes" if course.settings.get("site") else
-                 "saved, but there is no web site yet. run create-course again to finish it")
+            if course.checkout.is_changed():
+                course.checkout.save(course, message)
+                info(f"saved. {course.site} shows it in a few minutes" if course.settings.get("site") else
+                     "saved, but there is no web site yet. run create-course again to finish it")
+                if course.settings.get("calendar"):
+                    self.follow("the calendar", update_calendar, course)
+            if course.gradebook.is_changed():
+                course.gradebook.save()
+                info("saved the gradebook")
+                self.follow("some sheets of the students", StudentSheets(course.gradebook).refresh)
+
+    @staticmethod
+    def follow(what, update, *args):
+        """Update what comes from something that is already saved"""
+        try:
+            update(*args)
+        except click.ClickException as e:
+            warn(f"{what} could not be updated: {e.format_message()}. do it later with: uncanvas-sak sync")

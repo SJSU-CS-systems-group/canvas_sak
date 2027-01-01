@@ -140,4 +140,6 @@ def create_course(name, org, repo_name, start, end, time_zone, sections, install
         write_file(os.path.join(directory, repo.WORKFLOW), repo.site_workflow(course, checkout.branch, install))
         checkout.push("uncanvas-sak create-course")
     info(f"{course.name} is ready. {pages['html_url']} is there in a few minutes")
+    if not course.settings.get("gradebook"):
+        info("the gradebook and the calendar are made with: uncanvas-sak sync")
     warn(public)

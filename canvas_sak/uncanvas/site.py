@@ -14,7 +14,7 @@ from bs4 import BeautifulSoup, Comment
 
 from canvas_sak.commands.rubrics import html_to_text
 from canvas_sak.commands.upload_canvas_course import is_plain_assignment
-from canvas_sak.uncanvas.course import TABS, AssignmentGroup, CourseError, parse_utc
+from canvas_sak.uncanvas.course import TABS, AssignmentGroup, CourseError, parse_utc, show_date
 from canvas_sak.xml_util import format_points
 
 STYLE = os.path.join(os.path.dirname(__file__), "site.css")
@@ -230,9 +230,7 @@ class Site:
     # html
 
     def date(self, date):
-        local = parse_utc(date).astimezone(self.course.zone)
-        text = f"{local:%b} {local.day}, {local.year}, {local.hour % 12 or 12}:{local:%M %p}"
-        return f'<time datetime="{date}">{text}</time>'
+        return f'<time datetime="{date}">{show_date(date, self.course.zone)}</time>'
 
     def link(self, path, text, source):
         return f'<a href="{escape(self.relative(path, source))}">{escape(text)}</a>'
@@ -243,6 +241,10 @@ class Site:
             f'<li{" class=current" if id == tab else ""}>'
             f'{self.link("index.html" if id == "home" else f"{id}.html", label, path)}</li>'
             for id, label in self.tabs.items())
+        if self.course.settings.get("calendar"):
+            address = (f"https://calendar.google.com/calendar/embed?src={quote(self.course.settings['calendar'], safe='')}"
+                       f"&ctz={quote(self.course.time_zone, safe='')}")
+            navigation += f'<li><a href="{escape(address)}">Calendar</a></li>'
         name = escape(self.course.name)
         full_title = name if title == self.course.name else f"{escape(title)} · {name}"
         self.pages[path] = f"""<!DOCTYPE html>
@@ -290,7 +292,7 @@ class Site:
         if self.is_available(assignment):
             source = _Source(assignment.name, assignment.path)
             content += self.body(assignment.description, source, f"/courses/{course.id}/assignments/{assignment.id}")
-            rubric = next((r for r in course.get_rubrics() if r.id == assignment.rubric_id), None)
+            rubric = assignment.find_rubric()
             content += self.rubric(rubric) if rubric else ""
         else:
             content += f"<p>the description is {self.availability(assignment)}</p>"

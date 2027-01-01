@@ -493,7 +493,7 @@ class TestWorkflow:
 
 class TestProgram:
     def test_commands_that_come_later(self, github, uncanvas):
-        code, output = uncanvas("list-students", "CS 1")
+        code, output = uncanvas("quiz", "CS 1")
         assert code == 2 and "can't do this yet" in output and not github.calls
 
     def test_help(self, uncanvas):
@@ -501,7 +501,7 @@ class TestProgram:
         assert code == 0 and "Usage: uncanvas-sak" in output
         assert "create-course" in output and "build-site" in output
         listed = {line.split()[0]: line for line in output.splitlines() if line.startswith("  ") and line.strip()}
-        assert "not yet" in listed["list-students"] and "not yet" not in listed["list-courses"]
+        assert "not yet" in listed["quiz"] and "not yet" not in listed["list-courses"]
         assert uncanvas("--version")[1].startswith("uncanvas-sak")
 
     def test_canvas_sak_does_not_have_the_new_commands(self):
