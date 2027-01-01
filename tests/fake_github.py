@@ -21,6 +21,7 @@ class FakeGitHub:
         self.permission = {}  # "org/name": when it isn't ADMIN
         self.calls = []
         self.scopes = ["repo", "workflow"]
+        self.dates = {}  # "org/name@commit": when it was made, for the repos that are not in here
         self.fail_at = None  # the number of the change that fails
         self.changes = 0
 
@@ -105,8 +106,14 @@ class FakeGitHub:
         return {"data": {alias: node(f"{owner}/{name}") if f"{owner}/{name}" in self.repos else None
                          for alias, owner, name in asked}}
 
+    def get_commit(self, body, name, commit):
+        if f"{name}@{commit}" not in self.dates:
+            raise GitHubError("No commit found", 422)
+        return {"commit": {"committer": {"date": self.dates[f"{name}@{commit}"]}}}
+
     handlers = {
         "GET /orgs/([^/]*)": get_org, "POST /orgs/([^/]*)/repos": create_repo, "PUT /repos/(.*)/topics": put_topics,
-        r"GET /repos/(.*)/commits\?per_page=1": commits, "GET /repos/(.*)/contents/(.*)": contents,
+        r"GET /repos/(.*)/commits\?per_page=1": commits, "GET /repos/(.*)/commits/([0-9a-f]+)": get_commit,
+        "GET /repos/(.*)/contents/(.*)": contents,
         "GET /repos/(.*)/pages": get_pages, "POST /repos/(.*)/pages": create_pages, "GET /repos/([^/]*/[^/]*)": get_repo,
         "POST /graphql": graphql}

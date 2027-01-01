@@ -59,7 +59,7 @@ def fake(monkeypatch):
 def course(fake, tmp_path):
     """has a gradebook with the students above, and two assignments"""
     course = LocalCourse(7, tmp_path / "course", groups=("Labs", "Exams"), sections=["Section A", "Section B"])
-    course.checkout = SimpleNamespace(save=lambda course, message: saved.append(message))
+    course.checkout = SimpleNamespace(site_version=lambda: None, save=lambda course, message: saved.append(message))
     course.saved = saved = []
     labs, exams = course.get_assignment_groups()
     for name, group, points in ("Lab 1", labs, 10), ("Midterm", exams, 50):
@@ -132,7 +132,7 @@ def post(course, name, grades, comment=None):
 class TestSync:
     def test_new_gradebook(self, fake, tmp_path):
         course = LocalCourse(7, tmp_path / "course")
-        course.checkout = SimpleNamespace(save=lambda course, message: course.saved.append(message))
+        course.checkout = SimpleNamespace(site_version=lambda: None, save=lambda course, message: course.saved.append(message))
         course.saved = []
         result = run(sync, course)
         assert "would make" in result.output and not fake.files and not course.saved
@@ -342,7 +342,7 @@ class TestSync:
         def save(course, message):
             raise CourseError("no network")
         course = LocalCourse(7, tmp_path / "course")
-        course.checkout = SimpleNamespace(save=save)
+        course.checkout = SimpleNamespace(site_version=lambda: None, save=save)
         assert run(sync, course, "--no-dryrun").exit_code == 1 and not fake.files
 
 
@@ -376,7 +376,7 @@ class TestSync:
     def test_gradebook_that_is_made_when_the_calendar_fails(self, fake, tmp_path):
         fake.denied = {"calendars": (403, "not for you")}
         course = LocalCourse(7, tmp_path / "course")
-        course.checkout = SimpleNamespace(save=lambda course, message: None)
+        course.checkout = SimpleNamespace(site_version=lambda: None, save=lambda course, message: None)
         assert run(sync, course, "--no-dryrun").exit_code == 1 and course.reopen().settings["gradebook"] in fake.files
         fake.denied = {}
         assert run(sync, course, "--no-dryrun").exit_code == 0 and len(fake.files) == len(fake.calendars) == 1
@@ -607,7 +607,7 @@ class TestCalendar:
         monkeypatch.setattr(google, "connect", connect)
         fake.denied = {"acl": (403, "not allowed")} if denied else {}
         course = LocalCourse(7, tmp_path / "course")
-        course.checkout = SimpleNamespace(save=lambda course, message: None)
+        course.checkout = SimpleNamespace(site_version=lambda: None, save=lambda course, message: None)
         result = run(sync, course, "--no-dryrun")
         assert result.exit_code == 0 and "the students can't see the calendar" in result.output
         assert list(fake.calendars) == [course.reopen().settings["calendar"]]
@@ -615,7 +615,7 @@ class TestCalendar:
     def test_interrupted_when_it_is_made(self, fake, tmp_path):
         fake.interrupt = ["acl"]
         course = LocalCourse(7, tmp_path / "course")
-        course.checkout = SimpleNamespace(save=lambda course, message: None)
+        course.checkout = SimpleNamespace(site_version=lambda: None, save=lambda course, message: None)
         assert run(sync, course, "--no-dryrun").exit_code == 1 and not fake.calendars
 
     def test_it_is_deleted(self, fake, course):
@@ -947,6 +947,7 @@ class TestGoogle:
     def test_nothing_is_left_if_the_tabs_can_not_be_made(self, fake, tmp_path):
         fake.denied = {"POST .*batchUpdate": (500, "oops")}
         course = LocalCourse(7, tmp_path / "course")
+        course.checkout = SimpleNamespace(site_version=lambda: None)
         assert run(sync, course, "--no-dryrun").exit_code == 1 and not fake.files
 
     def test_connect(self, monkeypatch):

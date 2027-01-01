@@ -241,17 +241,24 @@ class Checkout:
         # the user can have settings that ignore files, or don't show new ones
         return self.is_open and bool(git(self.directory, "status", "--porcelain", "--ignored", "--untracked-files=normal"))
 
+    def site_version(self):
+        """Return what the workflow installs to build the web site, or None if there is none that uncanvas-sak made. it is not
+        a setting of the course, because not everybody who can change those can change what GitHub runs"""
+        workflow = os.path.join(self.open(), WORKFLOW)
+        installs = os.path.exists(workflow) and re.search(r"^ +PACKAGE: (\".*\")$", read_file(workflow), re.MULTILINE)
+        return json.loads(installs[1]) if installs else None
+
+    def set_site_version(self, course, install):
+        write_file(os.path.join(self.directory, WORKFLOW), site_workflow(course, self.branch, install))
+
     def save(self, course, message):
         """Push what was changed. returns whether there was something"""
         if not self.is_changed():
             return False
-        workflow = os.path.join(self.directory, WORKFLOW)
-        if os.path.exists(workflow):
-            # what it installs is not a setting of the course, because not everybody who can change those can change
-            # what GitHub runs
-            installs = re.search(r"^ +PACKAGE: (\".*\")$", read_file(workflow), re.MULTILINE)
-            if installs:
-                write_file(workflow, site_workflow(course, self.branch, json.loads(installs[1])))
+        if os.path.exists(os.path.join(self.directory, WORKFLOW)):
+            installed = self.site_version()
+            if installed:
+                self.set_site_version(course, installed)  # it also has the dates of the course
             else:
                 warn(f"{WORKFLOW} is not the one that uncanvas-sak made, so it is left as it is. what has a date can "
                      "appear late")
