@@ -144,7 +144,7 @@ class TestSync:
         assert [tab.title for tab in fake.sheets[id].values()] == ["Roster", "Grades", "Comments", "Rubric scores"]
         assert fake.text_tabs == {(id, ROSTER)}
         assert fake.locales == {id: "en_US"}  # in others the formulas need ; instead of ,
-        assert fake.sheets[id][ROSTER].table() == [["Name", "Email", "Login", "Student ID", "Section", "Role"]]
+        assert fake.sheets[id][ROSTER].table() == [["Name", "Email", "Login", "Student ID", "Section", "Role", "GitHub"]]
 
     def test_grades(self, course):
         table = course.tab(GRADES).table()
@@ -710,7 +710,7 @@ class TestRoster:
         course.tab(ROSTER).cells.clear()
         fill(course, ROSTER, [["pronouns", *reversed(rows[0])], *(["they", *reversed(row)] for row in rows[1:])], 0)
         assert "ann\tAnn Ames\n" in run(list_students, course, "--id").output
-        fill(course, ROSTER, [["a", "b", "c", "d", "e", "f", "g"]], 0)
+        fill(course, ROSTER, [["other"] * 8], 0)
         assert "no column Name" in run(list_students, course).output
 
     def test_no_gradebook(self, fake, tmp_path):
@@ -837,6 +837,23 @@ class TestGrades:
         assert rows[0] == ["Email", "Assignment ID", "Assignment", "Author", "Date", "Comment"]
         assert [(row[0], row[2], row[3], row[5]) for row in rows[1:]] == [
             ("ann@school.test", "Best", "prof@school.edu", "change-score new: 90.0")] * 2
+
+    @pytest.mark.parametrize("typed, name", [
+        ("ann-gh", "ann-gh"), ("@ann-gh", "ann-gh"), ("https://github.com/ann-gh/", "ann-gh"), ("GitHub.com/ann_school", "ann_school"),
+        ("", None), ("https://github.com/prof/lab1", None), ("ann gh", None), ("ann@school.test", None), (1234, "1234")])
+    def test_github_names(self, course, typed, name):
+        course.tab(ROSTER).cells[1, 6] = typed
+        result = run(list_students, course, "--link", "github")
+        assert result.output.splitlines()[-4:][0] == f"Ann Ames\t\t{f'GitHub=https://github.com/{name}' if name else ''}"
+        assert ("G2 in the Roster" in result.output) == bool(typed and not name)
+
+    def test_a_gradebook_without_github_names(self, course):
+        """as older versions made it"""
+        del course.tab(ROSTER).cells[0, 6]
+        assert run(list_students, course).exit_code == 0
+        assert "would update the gradebook" in run(sync, course).output
+        assert run(sync, course, "--no-dryrun").exit_code == 0 and course.tab(ROSTER).cells[0, 6] == "GitHub"
+        assert "the gradebook is up to date" in run(sync, course).output
 
     def test_rubric_with_other_criteria(self, course):
         """a criterion keeps its id, because the scores are found by it. a new one doesn't get the scores of another"""

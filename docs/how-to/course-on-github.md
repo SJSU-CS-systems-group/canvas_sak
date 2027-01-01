@@ -69,6 +69,7 @@ run it again. a row has:
   paste them from another sheet, use "paste special" > "values only", so that they keep a 0 at the start
 - `Section`: the name of a section of the course. somebody in two sections has two rows
 - `Role`: `Student`, `TA`, `Instructor`, `Designer`, or `Observer`. empty is a student
+- `GitHub`: the name of their github account, or a link to it. only assignments that are handed in with github need it
 
 the grade commands work as with canvas: `list-students`, `list-grades`, `upload-assignment-grades`,
 `derive-assignment-score`, `set-letter-grade`, `export-letter-grade`, and `collect-reference-info`.
