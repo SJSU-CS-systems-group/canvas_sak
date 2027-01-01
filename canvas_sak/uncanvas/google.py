@@ -256,8 +256,9 @@ class Google:
         """questions are [(title, whether there is space for more than a line)], which come after the ones of the template.
         returns the id, and the link for students"""
         if template:
-            id = self.call("POST", f"{DRIVE}/files/{template}/copy", {"name": title, "appProperties": properties}, result="id",
-                           ignoreDefaultVisibility="true")
+            # it would go into the folder of the template, which can be shared with others
+            id = self.call("POST", f"{DRIVE}/files/{template}/copy", {"name": title, "appProperties": properties, "parents": ["root"]},
+                           result="id", ignoreDefaultVisibility="true")
         else:
             id = self.create_form(title)
         try:

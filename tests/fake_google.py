@@ -221,6 +221,7 @@ class FakeGoogle:
         new = f"form{next(self.ids)}"
         self.files[new] = {**copy.deepcopy(self.files[id]), "published": False, "responses": [], "name": body["name"], "permissions": [
             {"id": "1", "type": "user", "role": "owner", "emailAddress": self.email}]}
+        self.files[new]["parents"] = body.get("parents", self.files[id].get("parents", ["root"]))
         self.files[new]["appProperties"] = {**self.files[id].get("appProperties", {}), **body["appProperties"]}
         return {"id": new}
 

@@ -302,10 +302,12 @@ class TestFiles:
             forms = course.settings["forms"]
             assert essay.id not in forms and lab.id not in forms and url.id in forms  # the others don't wait for it
         fake.add_file_question(template)
+        fake.files[template]["parents"] = ["shared"]  # somebody moved it. who sees that folder must not see the answers
         assert "would make a form to hand in Essay" in run(sync, course).output and essay.id not in course.settings["forms"]
         run(sync, course, "--no-dryrun")
         form, other = (fake.files[course.settings["forms"][a.id]["id"]] for a in (essay, lab))
         assert form["title"] == form["name"] == "Course 7: Essay" and form["published"] and "email" in form["description"]
+        assert form["parents"] == ["root"]
         assert form["settings"] == {"emailCollectionType": "VERIFIED"}
         assert ("anyone", "published") in [(p["type"], p.get("view")) for p in form["permissions"]]
         assert [item["title"] for item in form["items"]] == ["Your files"]
