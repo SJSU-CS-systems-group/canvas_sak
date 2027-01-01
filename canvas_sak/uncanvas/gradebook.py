@@ -434,10 +434,12 @@ class Gradebook:
         column = self.columns(tables).get(assignment_id)
         return {email: tables[GRADES].get(row, column) for email, row in self.student_rows(tables).items()}
 
-    def formulas(self, assignment_id):
-        """Return the emails of the students whose grade is a formula. the tool itself doesn't write one"""
-        column = self.columns(self.tables).get(assignment_id)
-        return {email for email, row in self.student_rows(self.tables).items() if isinstance(self.tables[GRADES].entered.get((row, column)), Formula)}
+    def formulas(self, assignment_id, tables=None):
+        """Return {email: formula} of the grades that are formulas. the tool itself doesn't write one"""
+        tables = tables or self.tables
+        column = self.columns(tables).get(assignment_id)
+        entered = {email: tables[GRADES].entered.get((row, column)) for email, row in self.student_rows(tables).items()}
+        return {email: value for email, value in entered.items() if isinstance(value, Formula)}
 
     def student_rows(self, tables):
         """as rows, without who left the course"""
@@ -581,9 +583,12 @@ class Gradebook:
             elif column == email_column and row >= FIRST_STUDENT and value:
                 rows[value.lower()] = row
         names = {a.id: a.name for a in self.course.get_assignments()}
-        old, current = ({id: self.grades(id, which) for id in {id for _, id in self.new_grades}} for which in (seen, tables))
+        ids = {id for _, id in self.new_grades}
+        old, current = ({id: self.grades(id, which) for id in ids} for which in (seen, tables))
+        old_formulas, formulas = ({id: self.formulas(id, which) for id in ids} for which in (seen, tables))
         for (email, id), value in self.new_grades.items():
-            if current[id].get(email) not in (old[id].get(email), value):
+            if (current[id].get(email) not in (old[id].get(email), value)
+                    or formulas[id].get(email) not in (None, old_formulas[id].get(email))):
                 raise CourseError(f"somebody changed the grade of {email} for {names[id]} at the same time, so nothing was saved. "
                                   "run it again")
             if email not in rows or id not in columns:

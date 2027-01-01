@@ -204,7 +204,10 @@ class TestSync:
         output = update(course)
         who = "ann@school.test" + (", bob@school.test" if how == "deleted" else "")
         assert f"these have a score for Week 1, but no answer that counts any more: {who}. it stays" in output and column(course) == {"Ann": 2, "Bob": 2, "=Cy(1)": None}
-        del course.tab(GRADES).cells[5, course.tab(GRADES).table()[0].index("Week 1")]
+        place = 5, course.tab(GRADES).table()[0].index("Week 1")
+        course.tab(GRADES).cells[place] = 0  # somebody decides what it is
+        assert "any more: ann@school.test" not in update(course) and column(course)["Ann"] == 0
+        del course.tab(GRADES).cells[place]
         assert "any more: ann@school.test" not in update(course) and column(course)["Ann"] is None
 
     def test_survey_that_becomes_a_quiz(self, fake, course, make):
@@ -335,6 +338,21 @@ class TestFudgePoints:
         update(course)
         assert column(course)["Ann"] == 2
 
+    def test_formula_at_the_same_time(self, fake, course, make):
+        """it gives the same number as the grade that it replaces"""
+        quiz = make(SHORT)
+        fake.answer(quiz.form["id"], ANN, "2026-09-02T10:00:00Z", "domain name system")
+        update(course)
+        fake.grade(quiz.form["id"], ANN, 0, 1)
+        course.__dict__.pop("_gradebook", None)
+        for submission in course.get_quizzes()[0].get_submissions():
+            submission.put()
+        place, formula = (5, course.tab(GRADES).table()[0].index("Week 1")), {"formulaValue": "=1+2", "value": 3}
+        course.tab(GRADES).cells[place] = formula
+        with pytest.raises(CourseError, match="somebody changed the grade of ann@school.test for Week 1 at the same time"):
+            course.gradebook.save()
+        assert course.tab(GRADES).cells[place] == formula
+
     def test_before_sync(self, fake, course, make):
         """the score goes into the gradebook with them"""
         quiz = make(SHORT)
@@ -443,6 +461,12 @@ class TestUpdateQuiz:
         quiz = make(SHORT, quiz_type="survey")
         output = run(update_quiz, course, "Week", "--quiz-type", "assignment").output
         assert quiz.points_possible is None and "update-assignment" in output and "--points" in output
+
+    def test_form_that_is_gone(self, fake, course, make):
+        quiz = make(SHORT, quiz_type="survey")
+        del fake.files[quiz.form["id"]]
+        result = run(update_quiz, course, "Week", "--quiz-type", "assignment")
+        assert result.exit_code == 0 and "the form of the quiz Week 1 is gone" in result.output and course.get_quizzes()[0].quiz_type == "assignment"
 
     def test_quiz_without_a_form(self, course):
         course.create_quiz({"title": "Later", "description": ""})
