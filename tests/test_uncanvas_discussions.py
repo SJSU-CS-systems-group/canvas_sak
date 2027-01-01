@@ -70,6 +70,10 @@ def grades(course, name="Week 1"):
     return {student.partition(" ")[0]: values[name] for student, values in scores(course).items()}
 
 
+def set_header(mail, name, value):
+    next(header for header in mail["payload"]["headers"] if header["name"].lower() == name.lower())["value"] = value
+
+
 class TestGroup:
     def test_no_discussions(self, fake, course):
         """then the course needs no group"""
@@ -480,12 +484,50 @@ class TestGrades:
         """Gmail only keeps one of the two, which can be the one that didn't come through the group"""
         discuss()
         for email, name in (ANN, "Cc"), (BOB, "To"):
-            fake.reply(email, at(-2), TEXT, is_direct=True)
+            fake.reply(email, at(-2), TEXT, is_direct=True, subject=f"from {email}")
             fake.mails[-1]["payload"]["headers"] += [{"name": name, "value": f"x@school.test, Class <{GROUP.upper()}>"}]
         fake.reply(CY, at(-2), TEXT, is_direct=True)
         output = command(course, grade_discussion, "Week", "--no-dryrun").output
         assert grades(course) == {"Ann": 1, "Bob": 1, "=Cy(1)": 0}
         assert "only to you" in output and CY in output and ANN not in output and BOB not in output
+
+    @pytest.mark.parametrize("is_first", [True, False])
+    def test_sent_again_to_the_group(self, fake, course, discuss, is_first):
+        """with the same id as the one that only went to the instructor"""
+        discuss()
+        for is_direct in (True, False) if is_first else (False, True):
+            number = fake.reply(ANN, at(-2), TEXT, is_direct=is_direct)
+            set_header(fake.mails[number], "Message-ID", "<same@mail.test>")
+        command(course, grade_discussion, "Week", "--no-dryrun")
+        assert grades(course)["Ann"] == 1
+
+    def test_odd_ids(self, fake, course, discuss):
+        discuss()
+        for email in ANN, BOB:
+            set_header(fake.mails[fake.reply(email, at(-2), TEXT)], "Message-ID", "")
+        fake.reply(TESS, at(-2), TEXT, subject="my question")
+        fake.reply(CY, at(-2), TEXT, number=3, subject="another one")
+        set_header(fake.mails[3], "Message-ID", f"\r\n {fake.mails[3]['message_id']} (of my phone)")
+        command(course, grade_discussion, "Week", "--no-dryrun")
+        assert grades(course) == {"Ann": 1, "Bob": 1, "=Cy(1)": 1}
+
+    def test_sender_that_the_group_did_not_write(self, fake, course, discuss):
+        discuss()
+        mail = fake.mails[fake.reply("other@mail.test", at(-2), TEXT, is_direct=True)]
+        mail["payload"]["headers"] += [{"name": "Cc", "value": GROUP}, {"name": "X-Original-Sender", "value": ANN}]
+        output = command(course, grade_discussion, "Week", "--no-dryrun").output
+        assert grades(course)["Ann"] == 0 and "other@mail.test" in output
+
+    def test_posted_but_not_saved(self, fake, course, discuss):
+        """sync finds what it sent, but not after the discussion is closed"""
+        topic = discuss()
+        fake.reply(ANN, at(-2), TEXT)
+        del course.settings["threads"]
+        course.save_settings()
+        topic.assignment.edit({"lock_at": at(-0.5)})
+        update(course)
+        command(course, grade_discussion, "Week", "--no-dryrun")
+        assert len(fake.mails) == 2 and grades(course) == {"Ann": 1, "Bob": 0, "=Cy(1)": 0}
 
     def test_long_text(self, fake, course, discuss):
         """Gmail only says where it is"""
@@ -508,10 +550,8 @@ class TestGrades:
     def test_not_posted(self, fake, course, discuss):
         """nobody must get 0 because of that"""
         discuss("Other")
-        course.create_discussion_topic(title="Week 1", message="x", assignment={"points_possible": 2, "due_at": at(-1)})
+        course.create_discussion_topic(title="Week 1", message="x", assignment={"points_possible": 2, "due_at": at(-1), "lock_at": at(-0.5)})
         update(course)
-        del course.settings["threads"][course.get_discussion_topics()[1].id]
-        course.save_settings()
         result = run(grade_discussion, course, "Week", "--no-dryrun")
         assert result.exit_code == 1 and "was not posted" in result.output and grades(course)["Ann"] is None
 

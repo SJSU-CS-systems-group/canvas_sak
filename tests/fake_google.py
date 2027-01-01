@@ -635,9 +635,12 @@ class FakeGoogle:
 
     def find_mails(self, query, everywhere):
         """Return the ids of the threads"""
-        found = re.fullmatch(r'from:me to:(\S+) subject:"([^"]*)"|list:(\S+) after:(\d+)', query)
+        found = re.fullmatch(r'from:me to:(\S+) subject:"([^"]*)"|\{list:(\S+) to:\3 cc:\3\} after:(\d+)', query)
         to, subject, group, after = found.groups()
-        return dict.fromkeys(mail["threadId"] for mail in self.mails if mail["to"].lower() == (to or group) and (
+
+        def has_address(mail):
+            return any((to or group) in header["value"].lower() for header in mail["payload"]["headers"] if header["name"] in ("To", "Cc"))
+        return dict.fromkeys(mail["threadId"] for mail in self.mails if has_address(mail) and (
             "SENT" in mail["labelIds"] and simple(subject) in simple(mail["subject"]) if to else int(mail["internalDate"]) >= int(after) * 1000)
             and (everywhere or not {"TRASH", "SPAM"}.intersection(mail["labelIds"])))
 

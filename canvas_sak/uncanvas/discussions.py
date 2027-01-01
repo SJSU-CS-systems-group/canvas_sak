@@ -184,14 +184,14 @@ def compose(site, topic, address):
 
 
 def find_posted(client, address, topic):
-    """Return the (id, date) of the message that starts a discussion if it was sent already, and nobody knows: if the answer of
-    Google got lost"""
+    """Return what the settings have about the message that starts a discussion, if it was sent already and nobody knows: if the
+    answer of Google got lost"""
     title = title_of(topic).replace('"', " ")
     for thread in client.find_threads(f'from:me to:{address} subject:"{title}"'):
         for message in client.read_messages(thread):
             headers = headers_of(message)
             if headers.get(HEADER.lower()) == key_of(topic):
-                return headers["message-id"], date_of(message)
+                return {"message": headers["message-id"], "posted": date_of(message), "subject": headers["subject"]}
     return None
 
 
@@ -204,11 +204,11 @@ def post_discussions(course, client, group, has_readers, dryrun, remember):
     for topic in new:
         threads = course.settings.get("threads") or {}
         if not dryrun:
-            id, date = find_posted(client, group["address"], topic) or (None, None)
-            if not id:
-                date = to_utc(now())
-                id = client.message_id(client.send_mail(compose(site, topic, group["address"])))
-            remember(course, "threads", {**threads, topic.id: {"message": id, "posted": date, "subject": title_of(topic)}}, lambda: None)
+            thread = find_posted(client, group["address"], topic)
+            if not thread:
+                thread = {"posted": to_utc(now()), "subject": title_of(topic)}
+                thread["message"] = client.message_id(client.send_mail(compose(site, topic, group["address"])))
+            remember(course, "threads", {**threads, topic.id: thread}, lambda: None)
         info(f"{'would post' if dryrun else 'posted'} the discussion {topic.title}")
 
 
@@ -334,6 +334,11 @@ def simple_subject(subject):
     return " ".join(re.sub(r"^(?:\s*(?:(?:re|aw|sv|antw|fwd?|wg)(?:\[\d+\])?\s*:|\[[^\]]*\]))+", "", subject, flags=re.IGNORECASE).split()).lower()
 
 
+def ids_in(headers, *names):
+    """Return the ids of messages in the headers with these names"""
+    return re.findall(r"<[^<>\s]+>", " ".join(headers.get(name, "") for name in names))
+
+
 def find_topics(messages, threads):
     """Yield each message with its headers, and the ids of the discussions that it can be part of: the one of what it answers, or else
     what has the same subject"""
@@ -341,16 +346,18 @@ def find_topics(messages, threads):
     waiting = {}
     for message in sorted(messages, key=date_of):
         headers = headers_of(message)
-        waiting.setdefault(headers.get("message-id", message["id"]), (message, headers))
+        id = next(iter(ids_in(headers, "message-id")), message["id"])
+        # somebody can send the same one again, to the group
+        if id not in waiting or "list-id" in headers and "list-id" not in waiting[id][1]:
+            waiting[id] = message, headers
 
     def topics_of(id):
         if id not in known and id in waiting:
             known[id] = set()  # if it answers itself
             headers = waiting[id][1]
             # some only say which message they answer, and not where that one belongs
-            answers = re.findall(r"<[^<>\s]+>", f"{headers.get('references', '')} {headers.get('in-reply-to', '')}")
             subject = simple_subject(headers.get("subject", ""))
-            known[id] = set().union(*map(topics_of, answers)) or {
+            known[id] = set().union(*map(topics_of, ids_in(headers, "references", "in-reply-to"))) or {
                 id for id, thread in threads.items() if simple_subject(thread["subject"]) == subject}
         return known.get(id, set())
 
@@ -362,28 +369,30 @@ def read_entries(topic):
     """Return what was posted in a discussion, as canvas has it"""
     course = topic.course
     group, threads = course.settings.get("group"), course.settings.get("threads") or {}
-    if not group or topic.id not in threads:
+    address = group and group["address"]
+    client = group and google.connect(["gmail"])
+    if group and topic.id not in threads:  # sync looks for it too, but not after it is closed
+        threads = {**threads, topic.id: find_posted(client, address, topic)}
+    if not threads.get(topic.id):
         raise CourseError(f"the discussion {topic.title} was not posted, so nobody could answer it. uncanvas-sak sync posts it when it is available")
-    client = google.connect(["gmail"])
-    name, _, domain = group["address"].partition("@")
     people = course.gradebook.people()
     entries, unknown, direct, unclear = [], set(), set(), set()
     start = int(parse_utc(threads[topic.id]["posted"]).timestamp()) - 60
     messages = []
-    for id in client.find_threads(f"list:{group['address']} after:{start}", everywhere=True):
+    for id in client.find_threads(f"{{list:{address} to:{address} cc:{address}}} after:{start}", everywhere=True):
         if id not in course.mails:
             course.mails[id] = client.read_messages(id)
         messages += course.mails[id]
     for message, headers, topics in find_topics(messages, threads):
         if "SENT" in message.get("labelIds", []) or topic.id not in topics:
             continue
-        # Gmail only keeps one of two copies, which can be the one that didn't come through the group
-        to = {address.lower() for _, address in getaddresses([headers.get("to", ""), headers.get("cc", "")])}
-        if f"{name}.{domain}" not in headers.get("list-id", "").lower() and group["address"] not in to:
-            direct.add(parseaddr(headers.get("from", ""))[1].lower())
-            continue
+        is_from_group = address.replace("@", ".") in headers.get("list-id", "").lower()
         # From can have the address of the group
-        email = parseaddr(headers.get("x-original-sender") or headers.get("from", ""))[1].lower()
+        email = parseaddr(is_from_group and headers.get("x-original-sender") or headers.get("from", ""))[1].lower()
+        # Gmail only keeps one of two copies, which can be the one that didn't come through the group
+        if not is_from_group and address not in [to.lower() for _, to in getaddresses([headers.get("to", ""), headers.get("cc", "")])]:
+            direct.add(email)
+            continue
         if email not in people:
             unknown.add(email)
             continue
