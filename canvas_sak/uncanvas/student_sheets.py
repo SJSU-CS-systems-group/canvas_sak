@@ -5,7 +5,7 @@ import hashlib
 import json
 
 from canvas_sak.core import info, warn
-from canvas_sak.uncanvas.course import show_date
+from canvas_sak.uncanvas.course import latest, show_date
 from canvas_sak.uncanvas.google import GoogleError
 from canvas_sak.uncanvas.gradebook import to_cell
 from canvas_sak.xml_util import format_points
@@ -37,11 +37,6 @@ def overrides_for(assignment, person):
                 if enrollment["type"] == "StudentEnrollment"}
     return [override for override in assignment.overrides
             if override.get("course_section_id") and override["course_section_id"] in sections]
-
-
-def latest(dates):
-    """None is never"""
-    return max(dates) if all(dates) else None
 
 
 def due_date(assignment, person):

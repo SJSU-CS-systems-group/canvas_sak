@@ -90,6 +90,18 @@ def parse_utc(date):
     return date and datetime.datetime.fromisoformat(date.replace("Z", "+00:00"))
 
 
+def latest(dates):
+    """None is never"""
+    return max(dates) if all(dates) else None
+
+
+def until(assignment, dates):
+    """Return the until date for who has these dates instead of the ones of the assignment, or None"""
+    due, until = (dates.get(name, getattr(assignment, name)) for name in ("due_at", "lock_at"))
+    # the until of the others must not cut off a section that only has a later due date, or none
+    return latest([due, until]) if until and "due_at" in dates and "lock_at" not in dates else until
+
+
 def show_date(date, zone):
     local = parse_utc(date).astimezone(zone)
     return f"{local:%b} {local.day}, {local.year}, {local.hour % 12 or 12}:{local:%M %p}"
@@ -406,6 +418,10 @@ class Quiz(Document):
     def assignment(self):
         """the one that has its dates, its points, and its form, or None if it has no form"""
         return next((a for a in self.course.get_assignments() if a.quiz_id == self.id), None)
+
+    def edit(self, quiz):
+        self.update(quiz)
+        return self
 
 
 class AssignmentGroup(Thing):

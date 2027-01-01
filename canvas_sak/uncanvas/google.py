@@ -327,6 +327,14 @@ class Google:
         state = self.call("GET", f"{FORMS}/{form_id}").get("publishSettings", {}).get("publishState", {})
         return state.get("isPublished", False), state.get("isAcceptingResponses", False)
 
+    def can_answer(self, form_id):
+        """Return whether others can answer a form when it is open. if somebody publishes it by hand, they often can't"""
+        return any(p["type"] in ("anyone", "domain") and p.get("view") == "published" for p in self.form_permissions(form_id))
+
+    def form_permissions(self, form_id):
+        return self.list(f"{DRIVE}/files/{form_id}/permissions", "permissions", includePermissionsForView="published",
+                         fields="nextPageToken,permissions(id,type,role,view)")
+
     def set_form_state(self, form_id, is_published, is_open):
         self.call("POST", f"{FORMS}/{form_id}:setPublishSettings", {
             "publishSettings": {"publishState": {"isPublished": is_published, "isAcceptingResponses": is_open}}})
@@ -341,8 +349,7 @@ class Google:
     def hide_form(self, form_id):
         """Let nobody else see or change a form, and its answers. a school can have a rule that everybody in it can do that with
         new files. returns whether everybody can still answer it, which is the view published"""
-        permissions = self.list(f"{DRIVE}/files/{form_id}/permissions", "permissions", includePermissionsForView="published",
-                                fields="nextPageToken,permissions(id,type,role,view)")
+        permissions = self.form_permissions(form_id)
         visible = [p for p in permissions if p["type"] in ("anyone", "domain") and p.get("view") != "published"]
         for permission in visible:
             self.unshare(form_id, permission["id"])

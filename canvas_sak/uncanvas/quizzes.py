@@ -19,7 +19,7 @@ DESCRIPTION = "sign in with the email address that your instructor has for you, 
 BLOCKS = {"p", "div", "ul", "ol", "li", "table", "tr", "pre", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6"}
 # the settings that update-quiz shows
 SETTINGS = ("quiz_type", "allowed_attempts", "shuffle_answers", "show_correct_answers", "hide_results", "one_time_results")
-SCALES = (1, 2, 3, 4, 5, 6, 8, 10, 20, 100)
+MAX_SCALE = 100
 
 
 # what the questions of a form can have: text with lines, and nothing else
@@ -33,7 +33,7 @@ def _text(node, is_pre=False):
     if node.name == "br":
         return "\n"
     if node.name == "img":
-        return node.get("data-equation-content") or f"[image: {node.get('alt')}]" if node.get("alt") else "[image]"
+        return node.get("data-equation-content") or (f"[image: {node['alt']}]" if node.get("alt") else "[image]")
     is_pre = is_pre or node.name == "pre"
     text = "".join(_text(child, is_pre) for child in node.children)
     if node.name in ("sup", "sub") and text.strip():  # 2 to the 16th must not become 216
@@ -60,11 +60,17 @@ def text_of(element):
     return " ".join(text.split()) if mattext is not None and mattext.get("texttype") == "text/plain" else plain_text(text)
 
 
+def has_image(item):
+    """Whether there is one that is not a formula, which text_of shows"""
+    return any(not image.get("data-equation-content") for mattext in item.iter("mattext")
+               for image in BeautifulSoup(mattext.text or "", "html.parser").find_all("img"))
+
+
 class FormQuiz:
     """What is in the form of a quiz. meta is the assessment_meta.xml, qti the questions, and banks {id: question bank}"""
 
     def __init__(self, meta, qti, banks):
-        self.title = " ".join(child_text(meta, "title").split()) or qti.find("assessment").get("title") or "Quiz"
+        self.title = " ".join((child_text(meta, "title") or qti.find("assessment").get("title") or "Quiz").split())
         self.html = child_text(meta, "description")
         self.settings = {name: child_text(meta, name) for name in SETTINGS if child_text(meta, name)}
         if "allowed_attempts" in self.settings:
@@ -72,12 +78,13 @@ class FormQuiz:
         self.shuffle = child_text(meta, "shuffle_answers") == "true"
         self.dates = {name: self.date(meta, name) for name in ("unlock_at", "due_at", "lock_at")}
         self.problems = {}  # what is wrong: the numbers of the questions
+        self.missing = []  # the (number, points) of questions of banks that are not in the file
         questions = list(self.questions(qti, banks))
-        self.count = sum(metadata(item, "question_type") != "text_only_question" for item, _ in questions)
-        self.points = sum(points for _, points in questions)
+        self.count = sum(not self.is_text(item) for item, _ in questions)
+        self.points = sum(points for _, points in questions) + sum(pick * points for pick, points in self.missing)
         # Google only has whole points
-        self.scale = next((scale for scale in SCALES if all(
-            abs(points * scale - round(points * scale)) < 1e-6 for _, points in questions)), SCALES[-1])
+        self.scale = next((scale for scale in range(1, MAX_SCALE) if all(
+            abs(points * scale - round(points * scale)) < 1e-6 for points in [*(p for _, p in questions), *(p for _, p in self.missing)])), MAX_SCALE)
         self.items, self.number = [], 0
         for item, points in questions:
             self.add(item, points)
@@ -90,34 +97,39 @@ class FormQuiz:
         date = child_text(meta, f"assignment/{name}") or child_text(meta, name)
         return date and (date if re.search(r"(Z|[+-]\d\d:?\d\d)$", date) else f"{date}Z") or None
 
+    @staticmethod
+    def is_text(item):
+        return metadata(item, "question_type") == "text_only_question"
+
     def questions(self, qti, banks):
         """Yield (item, points)"""
         root = qti.find("assessment/section")
         for element in root if root is not None else []:
             if element.tag == "item":
-                is_text = metadata(element, "question_type") == "text_only_question"
-                yield element, 0 if is_text else float(metadata(element, "points_possible") or 1)
+                yield element, 0 if self.is_text(element) else float(metadata(element, "points_possible") or 1)
             elif element.tag == "section":
                 group = read_group(element, banks)
                 if group.items is None:
-                    warn(f"a group picks {group.pick} questions from the question bank {group.bank}, which is not in the file. they are missing")
+                    self.missing.append((group.pick, group.points))
                     continue
                 if group.pick < len(group.items):
                     warn(f"a group picks {group.pick} of {len(group.items)} questions for each student. a form can't do that, so "
                          f"everybody gets the same questions: the first {group.pick}")
                 for item in group.items[:group.pick]:
-                    yield item, group.points
+                    yield item, 0 if self.is_text(item) else group.points
 
-    def problem(self, text):
-        self.problems.setdefault(text, []).append(self.number)
+    def problem(self, text, number=None):
+        self.problems.setdefault(text, []).append(number or self.number)
 
     def add(self, item, points):
         """Add a question to the form, or say why it is not there"""
         kind = metadata(item, "question_type")
         title, _, more = text_of(item.find("presentation")).partition("\n")
         new = {"title": title, **({"description": more} if more else {})}
-        if kind == "text_only_question":
+        if self.is_text(item):
             self.items.append({**new, "textItem": {}})
+            if has_image(item):
+                self.problem("the text before it has an image, which is not in the form. add it by hand", self.number + 1)
             return
         self.number += 1
         shown_points = round(points * self.scale) / self.scale
@@ -133,8 +145,7 @@ class FormQuiz:
         except Unsupported as e:
             self.problem(f"a form can't have {e}, so it is missing. add something for it by hand: {shown}")
             return
-        if any("<img" in (mattext.text or "") and "data-equation-content" not in mattext.text
-               for mattext in item.findall("./presentation//mattext")):
+        if has_image(item):
             self.problem("has an image, which is not in the form. add it by hand")
         self.items.append({**new, "questionItem": {"question": question}})
 
@@ -158,8 +169,13 @@ class FormQuiz:
             if kind == "short_answer_question":
                 answers = short_answers(item)
             else:
-                exact, low, high = numerical_answer(item)
-                if low == high:
+                try:
+                    _, low, high = numerical_answer(item)
+                except Unsupported:
+                    low = high = None
+                if low is None:
+                    self.problem("you have to grade it in the form")  # it has more than one answer
+                elif low == high:
                     answers = [show_number(low), *([f"{low:.1f}"] if low.is_integer() else [])]
                     self.problem(f"Google compares numbers as text, so only this is right: {' or '.join(answers)}. add others in the form")
                 else:
@@ -198,6 +214,9 @@ class FormQuiz:
 
     def warn(self, meta, url):
         """Say what the user has to do in the form, or can't have"""
+        for pick, points in self.missing:
+            warn(f"{pick} questions of {format_points(points * self.scale)} points are missing, because they are in a question bank that is "
+                 "not in the file. add them to the form by hand")
         for text, numbers in self.problems.items():
             warn(f"question{'s' if len(numbers) > 1 else ''} {', '.join(map(str, numbers))}: {text}")
         limits = [name for name, is_set in ((f"a time limit: it was {child_text(meta, 'time_limit')} minutes", child_text(meta, "time_limit")),
@@ -209,7 +228,8 @@ class FormQuiz:
         if attempts > 0:
             warn(f"the quiz allows {attempts} attempt{'' if attempts == 1 else 's'}, but students can answer a form as often as they want"
                  + (f". to change that, turn on Limit to 1 response in the settings of {url}" if attempts == 1 else ""))
-        if child_text(meta, "show_correct_answers") == "false" or child_text(meta, "hide_results"):
+        if (child_text(meta, "show_correct_answers") == "false" or child_text(meta, "show_correct_answers_last_attempt") == "true"
+                or child_text(meta, "hide_results") or child_text(meta, "show_correct_answers_at")):
             warn("students must not see the right answers, but a program can't tell Google that. before the quiz opens, go to Settings "
                  f"in {url}, and set Release grades to later, or turn off what they can see")
         if self.scale > 1:
@@ -233,8 +253,8 @@ def read_package(path):
     for name, root in roots.items():
         if root.tag == "questestinterop" and root.find("assessment") is not None:
             id = re.sub(r"\.xml(\.qti)?$", "", name.rpartition("/")[2])
-            directory = name.rpartition("/")[0]
-            meta = next((roots[place] for place in (f"{directory}/assessment_meta.xml", f"{id}/assessment_meta.xml") if place in roots), None)
+            directory, slash, _ = name.rpartition("/")
+            meta = next((roots[place] for place in (f"{directory}{slash}assessment_meta.xml", f"{id}/assessment_meta.xml") if place in roots), None)
             # an export of a course has each quiz twice. this one doesn't have all of the questions
             if name.endswith("/assessment_qti.xml") and f"non_cc_assessments/{directory}.xml.qti" in roots:
                 continue
@@ -258,7 +278,10 @@ def import_quizzes(course, path, remember):
             made.append(client.create_quiz_form(f"{course.name}: {quiz.title}", quiz.description, quiz.items))
         forms = dict(course.settings.get("forms") or {})
         for (quiz, meta), (id, url) in zip(quizzes, made):
-            document = course.create_quiz({"title": quiz.title, "question_count": quiz.count, **quiz.settings})
+            params = {"title": quiz.title, "question_count": quiz.count, **quiz.settings}
+            # upload-course-content makes an empty one for a module. without that module, the quiz could open before it
+            empty = next((q for q in course.get_quizzes() if q.title == quiz.title and not q.assignment), None)
+            document = empty.edit(params) if empty else course.create_quiz(params)
             assignment = course.create_assignment({
                 "name": quiz.title, "description": quiz.html, "submission_types": ["online_quiz"], "points_possible": quiz.points,
                 # canvas has no grades for these
@@ -292,7 +315,7 @@ def sync_quizzes(course, dryrun):
         end = parse_utc(site.closes(quiz))
         is_available = site.is_available(quiz)
         if is_available and not (end and end <= site.now):
-            if not is_open:
+            if not is_open or not client.can_answer(id):
                 if not dryrun:
                     client.open_form(id)
                 info(f"{'would open' if dryrun else 'opened'} the quiz {quiz.name}")

@@ -14,7 +14,7 @@ from bs4 import BeautifulSoup, Comment
 
 from canvas_sak.commands.rubrics import html_to_text
 from canvas_sak.commands.upload_canvas_course import is_plain_assignment
-from canvas_sak.uncanvas.course import TABS, AssignmentGroup, CourseError, online_types, parse_utc, show_date
+from canvas_sak.uncanvas.course import TABS, AssignmentGroup, CourseError, latest, online_types, parse_utc, show_date, until
 from canvas_sak.xml_util import format_points
 
 STYLE = os.path.join(os.path.dirname(__file__), "site.css")
@@ -93,24 +93,20 @@ class Site:
             return thing.published and self.is_past(thing.delayed_post_at)
         return kind == "Assignment" and thing.published and has_page(thing)
 
-    def dates(self, assignment, name):
-        """Return the dates that the sections have. None is for always"""
-        # a section has the date of the assignment, unless it has its own
-        dates = [override.get(name, getattr(assignment, name)) for override in assignment.overrides]
+    def dates(self, assignment):
+        """Return the own dates of each section, which are empty for those that have the ones of the assignment"""
         sections = {section.id for section in self.course.get_sections()}
-        if not sections or sections.difference(override.get("course_section_id") for override in assignment.overrides):
-            dates.append(getattr(assignment, name))
-        return dates
+        is_for_others = not sections or sections.difference(override.get("course_section_id") for override in assignment.overrides)
+        return [*assignment.overrides, *([{}] if is_for_others else [])]
 
     def opens(self, assignment):
         """Return the date when the first section can see it, or None. everybody can see what is on the site"""
-        dates = self.dates(assignment, "unlock_at")
+        dates = [dates.get("unlock_at", assignment.unlock_at) for dates in self.dates(assignment)]
         return min(dates) if all(dates) else None
 
     def closes(self, assignment):
         """Return the date when the last section can't hand it in any more, or None"""
-        dates = self.dates(assignment, "lock_at")
-        return max(dates) if all(dates) else None
+        return latest([until(assignment, dates) for dates in self.dates(assignment)])
 
     def is_available(self, thing):
         """Whether the students can see what is in it"""

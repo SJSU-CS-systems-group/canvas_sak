@@ -58,19 +58,19 @@ def distinct(text, seen):
 
 # what a question has, for every format that it is converted to
 
-def full_score(item):
-    """The conditionvar for a full score"""
-    for condition in item.iter("respcondition"):
-        score = child_text(condition, "setvar")
-        if score and float(score) == 100:
-            return condition.find("conditionvar")
-    raise Unsupported("a question without a correct answer")
+def full_scores(item):
+    """Return each conditionvar for a full score. canvas can have one for each answer"""
+    found = [condition.find("conditionvar") for condition in item.iter("respcondition")
+             if float(child_text(condition, "setvar") or 0) == 100]
+    if not found:
+        raise Unsupported("a question without a correct answer")
+    return found
 
 
 def correct_choices(item, multiple):
     """Return the identifiers of the choices that are correct"""
     choices = {label.get("ident") for label in item.findall("./presentation//response_label")}
-    condition = full_score(item)
+    condition = full_scores(item)[0]
     negated = {id(v) for no in condition.iter("not") for v in no.iter("varequal")}
     correct = {v.text for v in condition.iter("varequal") if id(v) not in negated} & choices
     if len(choices) < 2 or not correct or (len(correct) > 1 and not multiple):
@@ -79,7 +79,7 @@ def correct_choices(item, multiple):
 
 
 def short_answers(item):
-    answers = [" ".join(v.text.split()) for v in full_score(item).iter("varequal") if (v.text or "").strip()]
+    answers = [" ".join(v.text.split()) for condition in full_scores(item) for v in condition.iter("varequal") if (v.text or "").strip()]
     if not answers:
         raise Unsupported("a question without a correct answer")
     return list(dict.fromkeys(answers))
@@ -91,11 +91,11 @@ def show_number(number):
 
 def numerical_answer(item):
     """Return the exact answer, which can be None, and the lowest and the highest one that is correct"""
-    condition = full_score(item)
+    condition, *others = full_scores(item)
     exact = [float(v.text) for v in condition.iter("varequal")]
     low = [float(v.text) for tag in ("vargte", "vargt") for v in condition.iter(tag)]
     high = [float(v.text) for tag in ("varlte", "varlt") for v in condition.iter(tag)]
-    if len(exact) > 1 or len(low) > 1 or len(high) > 1 or len(low) != len(high) or not exact + low:
+    if others or len(exact) > 1 or len(low) > 1 or len(high) > 1 or len(low) != len(high) or not exact + low:
         raise Unsupported("a numerical question with more than one answer")
     return exact[0] if exact else None, (low or exact)[0], (high or exact)[0]
 

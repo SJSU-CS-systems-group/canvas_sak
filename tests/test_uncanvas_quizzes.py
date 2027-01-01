@@ -135,7 +135,8 @@ class TestUpload:
         assert "question 3: Google can't grade a range of numbers" in output and "3.13 to 3.15" in output
         assert "question 4: you have to grade" in output and assignment.points_possible == 8
 
-    @pytest.mark.parametrize("points, shown, scale", [(("0.5", "2.0"), [1, 4], 2), (("0.25", "1"), [1, 4], 4), (("1.0", "3.0"), [1, 3], 1), (("0.3", "0"), [3, 0], 10)])
+    @pytest.mark.parametrize("points, shown, scale", [(("0.5", "2.0"), [1, 4], 2), (("0.25", "1"), [1, 4], 4), (("1.0", "3.0"), [1, 3], 1), (("0.3", "0"), [3, 0], 10),
+                                                       (("0.125", "0.2"), [5, 8], 40)])
     def test_parts_of_a_point(self, fake, course, package, points, shown, scale):
         """Google only has whole points"""
         assignment, output = upload(course, package(*(
@@ -143,6 +144,54 @@ class TestUpload:
         assert [q["grading"]["pointValue"] for _, q in questions(fake, assignment)] == shown
         assert assignment.points_possible == sum(map(float, points)) and assignment.form["scale"] == scale
         assert (f"{scale} times" in output) == (f"{scale} times" in form_of(fake, assignment)["description"]) == (scale > 1)
+
+    @pytest.mark.parametrize("module", [{}, {"unlock_at": LATER}])
+    def test_quiz_that_a_module_has_already(self, fake, course, package, module):
+        """upload-course-content makes an empty quiz for it. as another quiz it would open before the module"""
+        stub = course.create_quiz({"title": "Week 1", "description": ""})
+        course.create_quiz({"title": "Week 2", "description": ""})
+        course.create_module({"name": "One", **module}).create_module_item({"type": "Quiz", "content_id": stub.id, "title": "Week 1"})
+        assignment, _ = upload(course, package(CHOICE))
+        assert assignment.quiz_id == stub.id and len(course.get_quizzes()) == 2 and stub.question_count == 1
+        assignment.edit({"published": True})
+        run(sync, course, "--no-dryrun")
+        assert state(fake, assignment) == ("hidden" if module else "open")
+        # the next one with that title is another quiz, as in canvas
+        assert upload(course, package(CHOICE))[0].quiz_id != stub.id
+
+    def test_all_right_answers(self, fake, course, package):
+        """canvas writes them as more than one condition"""
+        def several(kind, *conditions):
+            item = question(kind, f"<p>{kind}</p>", condition=conditions[0])
+            first = item[item.index('<respcondition continue="No">'):item.index("</resprocessing>")]
+            return item.replace("</resprocessing>", "".join(first.replace(conditions[0], c) for c in conditions[1:]) + "</resprocessing>")
+        assignment, output = upload(course, package(several("short_answer_question", equal("dns"), equal("domain name system")),
+                                                    several("numerical_question", number("5", "5", "5"), number("7", "7", "7"))))
+        keys = [[answer["value"] for answer in q["grading"].get("correctAnswers", {}).get("answers", [])] for _, q in questions(fake, assignment)]
+        assert keys == [["dns", "domain name system"], []] and "question 2: you have to grade it in the form" in output
+
+    def test_bank_that_is_not_there(self, course, package):
+        """canvas leaves it out of the file of a quiz"""
+        assignment, output = upload(course, package(CHOICE, (
+            "<section ident='g'><selection_ordering><selection><sourcebank_ref>b</sourcebank_ref><selection_number>2</selection_number>"
+            "<selection_extension><points_per_item>1.5</points_per_item></selection_extension></selection></selection_ordering></section>")))
+        assert assignment.points_possible == 5 and assignment.form["scale"] == 2 and "2 questions of 3 points" in output
+
+    @pytest.mark.parametrize("items, text", [
+        ([question("essay_question", '<p>a <img class="equation_image" data-equation-content="V" alt=""> b <img src="x.png" alt=""></p>')], "question 1: has an image"),
+        ([CHOICE, question("text_only_question", '<p>look: <img src="x.png"></p>'), CHOICE], "question 2: the text before it has an image"),
+        ([question("essay_question", "<p>a</p>", feedback={"general_fb": '<img src="x.png">'})], "question 1: has an image"),
+        ([question("essay_question", '<p><img class="equation_image" data-equation-content="V" alt=""></p>')], None)])
+    def test_images(self, course, package, items, text):
+        output = upload(course, package(*items))[1]
+        assert text in output if text else "image" not in output
+
+    def test_meta_next_to_the_quiz(self, course, tmp_path):
+        with zipfile.ZipFile(tmp_path / "q.zip", "w") as z:
+            z.writestr("quiz.xml", f"<questestinterop><assessment title='A&#10;B'><section>{CHOICE}</section></assessment></questestinterop>")
+            z.writestr("assessment_meta.xml", "<quiz><show_correct_answers>false</show_correct_answers></quiz>")
+        assignment, output = upload(course, str(tmp_path / "q.zip"))
+        assert assignment.name == "A B" and "Release grades" in output
 
     def test_points_that_google_can_not_have(self, fake, course, package):
         assignment, output = upload(course, package(*(question("essay_question", "<p>a</p>", points=p) for p in ("0.3333", "1"))))
@@ -158,11 +207,11 @@ class TestUpload:
         def ask(name):
             return question("essay_question", f"<p>{name}</p>")
         assignment, output = upload(course, package(
-            group(2, "3.0", ask("a"), ask("b"), ask("c")),
+            group(3, "3.0", ask("a"), question("text_only_question", "<p>t</p>"), ask("b"), ask("c")),
             "<section ident='g'><selection_ordering><selection><sourcebank_ref>bank1</sourcebank_ref><selection_number>1</selection_number>"
             "<selection_extension><points_per_item>2.0</points_per_item></selection_extension></selection></selection_ordering></section>",
             banks={"bank0": [ask("x")], "bank1": [ask("d"), ask("e")]}))
-        assert [(title, q["grading"]["pointValue"]) for title, q in questions(fake, assignment)] == [("a", 3), ("b", 3), ("d", 2)]
+        assert [(title, q and q["grading"]["pointValue"]) for title, q in questions(fake, assignment)] == [("a", 3), ("t", None), ("b", 3), ("d", 2)]
         assert assignment.points_possible == 8 and "everybody gets the same questions" in output
 
     def test_what_a_form_can_not_have(self, fake, course, package):
@@ -182,7 +231,8 @@ class TestUpload:
         # the ones that the user adds by hand count too
         assert assignment.points_possible == 11
 
-    @pytest.mark.parametrize("settings, is_hidden", [({}, False), ({"show_correct_answers": "false"}, True), ({"hide_results": "always"}, True)])
+    @pytest.mark.parametrize("settings, is_hidden", [({}, False), ({"show_correct_answers": "false"}, True), ({"hide_results": "always"}, True),
+                                                     ({"show_correct_answers_at": "2026-02-05T18:00:00"}, True), ({"show_correct_answers_last_attempt": "true"}, True)])
     def test_answers_that_students_must_not_see(self, course, package, settings, is_hidden):
         assert ("Release grades" in upload(course, package(CHOICE, **settings))[1]) == is_hidden
 
@@ -231,7 +281,7 @@ class TestUpload:
 @pytest.mark.parametrize("html, text", [
     ("<p>a  b</p>\n<p>c<br>d</p>", "a b\nc\nd"), ("<p>run</p><pre>if x:\n    y()\n</pre><p>now</p>", "run\nif x:\n    y()\nnow"),
     ("2<sup>16</sup> and x<sub>i</sub> and 2<sup>n+1</sup>", "2^16 and x_i and 2^(n+1)"), ("<ul><li>a</li><li>b</li></ul>", "- a\n- b"),
-    ('<img class="equation_image" data-equation-content="\\frac{1}{2}" alt="LaTeX: x">', "\\frac{1}{2}"), ("a &lt; b &amp;&amp; c", "a < b && c"),
+    ('<img class="equation_image" data-equation-content="\\frac{1}{2}" alt="LaTeX: x">', "\\frac{1}{2}"), ('<img data-equation-content="V" alt="">', "V"), ("a &lt; b &amp;&amp; c", "a < b && c"),
     ('see <a href="https://x.test/a">this</a>', "see this (https://x.test/a)"), ("a<!-- b -->c", "ac"),
     ("<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>", "a | b\nc | d"), ("", "")])
 def test_plain_text(html, text):
@@ -288,6 +338,24 @@ class TestSync:
         self.sync(course)
         assert state(fake, quiz) == "open"
 
+    def test_section_with_a_later_due_date(self, fake, course, quiz):
+        """the until of the others is not for them"""
+        quiz.edit({"published": True, "due_at": PAST, "lock_at": PAST})
+        quiz.create_override({"course_section_id": course.get_sections()[1].id, "due_at": LATER})
+        self.sync(course)
+        assert state(fake, quiz) == "open"
+
+    def test_published_by_hand(self, fake, course, quiz):
+        """as somebody does who changes its settings. Google then lets nobody answer it"""
+        quiz.edit({"published": True})
+        form_of(fake, quiz).update(published=True, accepting=True)
+        assert "opened the quiz" in self.sync(course) and any(p.get("view") == "published" for p in form_of(fake, quiz)["permissions"])
+        assert "the quiz" not in self.sync(course)
+
+    def test_other_submission_type(self, course, quiz):
+        quiz.edit({"published": True, "submission_types": ["online_url"]})
+        self.sync(course)
+
     def test_gone(self, fake, course, quiz):
         """the other parts of sync still work"""
         quiz.edit({"published": True})
@@ -325,4 +393,5 @@ class TestSite:
 
 def test_publish(course, package):
     quiz, _ = upload(course, package(CHOICE))
-    assert run(update_assignment, course, "Week 1", "--published").exit_code == 0 and quiz.published
+    assert run(update_assignment, course, "Week 1", "--published", "--attempts", "2").exit_code == 0 and quiz.published
+    assert [(q.published, q.allowed_attempts) for q in course.get_quizzes()] == [(True, 2)]

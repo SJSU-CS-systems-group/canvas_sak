@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 from canvas_sak.core import despace, info, safe_filename, unique_name, warn
 from canvas_sak.uncanvas import google
-from canvas_sak.uncanvas.course import LINK, QUESTIONS, CourseError, online_types, parse_utc
-from canvas_sak.uncanvas.student_sheets import latest, overrides_for
+from canvas_sak.uncanvas.course import LINK, QUESTIONS, CourseError, latest, online_types, parse_utc, until
+from canvas_sak.uncanvas.student_sheets import overrides_for
 
 DESCRIPTION = ("sign in with the email address that your instructor has for you, or nobody can see that it is from you. you can "
                "hand in more than once: the last one before the deadline counts.")
@@ -62,7 +62,7 @@ def sync_forms(course, dryrun, remember):
     """Make the forms that are missing. remember saves a setting of the course, or else calls a function"""
     forms = course.settings.get("forms") or {}
     connected = functools.lru_cache(None)(lambda: google.connect(["files"]))
-    wanted = [a for a in course.get_assignments() if a.published and online_types(a)]
+    wanted = [a for a in course.get_assignments() if a.published and online_types(a) and not a.quiz_id]
     for a in wanted:
         if a.id in forms:
             check_types(a, forms[a.id], connected)
@@ -101,9 +101,7 @@ def deadline(assignment, person):
     that have their own dates, or else the general one"""
     ends = []
     for dates in [o for o in overrides_for(assignment, person) if "due_at" in o or "lock_at" in o] or [{}]:
-        due, until = (dates.get(name, getattr(assignment, name)) for name in ("due_at", "lock_at"))
-        # the until of the others must not cut off a section that only has a later due date, or none
-        ends.append(latest([due, until]) if until and "due_at" in dates and "lock_at" not in dates else until or due)
+        ends.append(until(assignment, dates) or dates.get("due_at", assignment.due_at))
     return latest(ends)
 
 
