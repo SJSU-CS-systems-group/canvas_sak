@@ -26,7 +26,7 @@ from canvas_sak.commands.upload_assignment_grades import upload_assignment_grade
 from canvas_sak.uncanvas import google
 from canvas_sak.uncanvas.course import CourseError, now, read_yaml
 from canvas_sak.uncanvas.gradebook import (COMMENTS, COUNTS, FIRST_STUDENT, GRADES, IDS, POINTS, ROSTER, RUBRIC_SCORES,
-                                           column_name, to_grade, to_value, total)
+                                           Gradebook, column_name, to_grade, to_value, total)
 from canvas_sak.uncanvas.site import build_site
 from canvas_sak.uncanvas.student_sheets import due_date
 from canvas_sak.uncanvas.sync import sync
@@ -143,6 +143,7 @@ class TestSync:
         assert course.reopen().settings["gradebook"] == id
         assert [tab.title for tab in fake.sheets[id].values()] == ["Roster", "Grades", "Comments", "Rubric scores"]
         assert fake.text_tabs == {(id, ROSTER)}
+        assert fake.locales == {id: "en_US"}  # in others the formulas need ; instead of ,
         assert fake.sheets[id][ROSTER].table() == [["Name", "Email", "Login", "Student ID", "Section", "Role"]]
 
     def test_grades(self, course):
@@ -739,6 +740,20 @@ class TestGrades:
         request, = body["requests"]
         assert request["updateCells"]["start"] == {"sheetId": GRADES, "rowIndex": 6, "columnIndex": 5}
         assert request["updateCells"]["rows"] == [{"values": [{"userEnteredValue": {"numberValue": 3}}]}]
+
+    def test_the_whole_class(self, course, monkeypatch):
+        """the grades of an assignment are only looked up once, not for each student"""
+        fill(course, ROSTER, [[f"S{number}", f"s{number}@school.test"] for number in range(50)], 5)
+        run(sync, course, "--no-dryrun")
+        course.__dict__.pop("_gradebook", None)
+        submissions = course.get_assignments()[0].get_submissions()
+        calls = []
+        grades = Gradebook.grades
+        monkeypatch.setattr(Gradebook, "grades", lambda *args: calls.append(args) or grades(*args))
+        for submission in submissions:
+            submission.edit(submission={"posted_grade": 5})
+        course.gradebook.save()
+        assert len(calls) == 2 and [row["Lab 1"] for row in scores(course).values()] == [5] * 53
 
     def test_a_student_is_moved_while_a_command_runs(self, course):
         """the grade still has to go to the right one"""

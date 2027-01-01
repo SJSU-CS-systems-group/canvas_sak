@@ -319,6 +319,8 @@ class Gradebook:
             number: (title, FIRST_STUDENT if number == GRADES else 1) for number, (title, _) in TABS.items()}, [
             {"updateCells": {"start": {"sheetId": number, "rowIndex": 0, "columnIndex": 0}, "fields": "userEnteredValue",
                              "rows": [{"values": [to_cell(name) for name in names]}]}} for number, (_, names) in TABS.items()] + [
+            # the formulas are written for this one
+            {"updateSpreadsheetProperties": {"properties": {"locale": "en_US"}, "fields": "locale"}},
             # as text, the ids of students keep a 0 at the start
             {"repeatCell": {"range": {"sheetId": ROSTER}, "fields": "userEnteredFormat.numberFormat",
                             "cell": {"userEnteredFormat": {"numberFormat": {"type": "TEXT"}}}}}])
@@ -533,7 +535,7 @@ class Gradebook:
             elif column == email_column and row >= FIRST_STUDENT and value:
                 rows[value.lower()] = row
         names = {a.id: a.name for a in self.course.get_assignments()}
-        old, current = ({id: self.grades(id, which) for _, id in self.new_grades} for which in (seen, tables))
+        old, current = ({id: self.grades(id, which) for id in {id for _, id in self.new_grades}} for which in (seen, tables))
         for (email, id), value in self.new_grades.items():
             if current[id].get(email) not in (old[id].get(email), value):
                 raise CourseError(f"somebody changed the grade of {email} for {names[id]} at the same time, so nothing was saved. "

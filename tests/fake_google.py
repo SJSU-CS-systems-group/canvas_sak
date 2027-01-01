@@ -100,6 +100,7 @@ class FakeGoogle:
         self.email = email
         self.files, self.calendars, self.groups = {}, {}, {}
         self.sheets = {}  # id: {number of the tab: FakeTab}
+        self.locales = {}  # id of the sheet: locale, if it is not the one of the user
         self.text_tabs = set()  # (id of the sheet, number of the tab) for what is formatted as text
         self.events = {}  # id of a calendar: {id: event}
         self.sent = []  # (address, subject, text). also what Google mails when something is shared
@@ -314,6 +315,9 @@ class FakeGoogle:
                         if row >= tab.rows or column >= tab.columns:
                             return self.response(400, {"error": {"code": 400, "message": "it is outside of the grid"}})
                         tab.set(row, column, cell.get("userEnteredValue"))
+            elif kind == "updateSpreadsheetProperties":
+                assert request["fields"] == "locale"
+                self.locales[id] = request["properties"]["locale"]
             elif kind == "appendDimension":
                 tab = tabs[request["sheetId"]]
                 tab.rows += request["length"] * (request["dimension"] == "ROWS")
