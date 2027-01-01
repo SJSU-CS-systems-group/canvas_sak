@@ -396,11 +396,16 @@ class TestUpload:
         output = run(sync, course).output
         assert ("1 new assignments" in output) == counts
 
-    def test_zip_of_a_mac(self, course, package):
+    @pytest.mark.parametrize("name, content", [
+        ("__MACOSX/g1/._assessment_meta.xml", b"\x00\x05\x16\x07"),  # what a mac knows about the files
+        ("web_resources/labs/broken.xml", b"<a><b></a>"),  # a file of the course. it can also be a quiz for another program
+        ("web_resources/quiz.xml", b"<questestinterop><assessment title='Other'/></questestinterop>")])
+    def test_other_files(self, course, package, name, content):
         path = package(CHOICE)
         with zipfile.ZipFile(path, "a") as z:
-            z.writestr("__MACOSX/g1/._assessment_meta.xml", b"\x00\x05\x16\x07")
-        assert upload(course, path)[0].name == "Week 1"
+            z.writestr(name, content)
+        upload(course, path)
+        assert [a.name for a in course.get_assignments() if a.quiz_id] == ["Week 1"]
 
     def test_directory(self, course, tmp_path):
         assert "is a directory" in upload(course, str(tmp_path), 2)[1]

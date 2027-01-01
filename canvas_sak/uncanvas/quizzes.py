@@ -309,7 +309,7 @@ def read_package(path):
         with zipfile.ZipFile(path) as z:
             names = set(z.namelist())
             roots = {name: parse_xml(z.read(name)) for name in sorted(names) if name.endswith((".xml", ".xml.qti"))
-                     and "__MACOSX" not in name.split("/")}  # what a mac knows about the files
+                     and not {"__MACOSX", "web_resources"}.intersection(name.split("/"))}  # what a mac adds, and the files of the course
     except (zipfile.BadZipFile, ET.ParseError, RuntimeError, NotImplementedError) as e:  # the last two: it has a password, or is packed in another way
         raise CourseError(f"{path} is not a QTI file that can be read: {e}")
     for name, root in roots.items():
