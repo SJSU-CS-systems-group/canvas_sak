@@ -46,6 +46,7 @@ def find_template(client, dryrun):
     else:
         id = client.create_form("uncanvas-sak template for files")
         try:
+            client.set_form_state(id, False, False)  # a new form is open
             client.hide_form(id)
             client.set_properties(id, TEMPLATE)
         except BaseException:
@@ -114,7 +115,7 @@ def parse_time(time):
 
 def handed_in(assignment):
     """Return {email: [attachment]} with the last answers of each student before their deadline"""
-    form = (assignment.course.settings.get("forms") or {}).get(assignment.id)
+    form = assignment.form
     if not form:
         raise CourseError(f"there is no form to hand in {assignment.name}. uncanvas-sak sync makes one if it is published, and its "
                           f"submission type is one of {', '.join(QUESTIONS)}")

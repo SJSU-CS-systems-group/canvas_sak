@@ -113,7 +113,7 @@ SETTINGS_START = re.compile(r"\ufeff?---[ \t]*\r?\n")
 SETTINGS = re.compile(SETTINGS_START.pattern + r"(.*?)^---[ \t]*(?:\r?\n|\Z)", re.DOTALL | re.MULTILINE)
 
 BOOLEANS = ("published", "front_page", "omit_from_final_grade", "peer_reviews", "use_rubric_for_grading",
-            "allow_rating", "only_graders_can_rate", "require_sequential_progress", "new_tab")
+            "allow_rating", "shuffle_answers", "show_correct_answers", "one_time_results", "only_graders_can_rate", "require_sequential_progress", "new_tab")
 DATES = ("unlock_at", "due_at", "lock_at", "publish_at", "delayed_post_at", "posted_at")
 LISTS = ("submission_types", "allowed_extensions", "overrides", "prerequisite_module_ids", "data")
 
@@ -296,7 +296,13 @@ class Assignment(Document):
     settings = {"name": "", "published": False, "points_possible": None, "grading_type": "points",
                 "submission_types": ["none"], "assignment_group_id": None, "unlock_at": None, "due_at": None,
                 "lock_at": None, "overrides": [], "allowed_attempts": -1, "allowed_extensions": [],
-                "omit_from_final_grade": False, "peer_reviews": False, "rubric_id": None, "use_rubric_for_grading": True}
+                "omit_from_final_grade": False, "peer_reviews": False, "rubric_id": None, "use_rubric_for_grading": True,
+                "quiz_id": None}
+
+    @property
+    def form(self):
+        """what is known about its Google form, or None"""
+        return (self.course.settings.get("forms") or {}).get(self.id)
 
     @property
     def rubric_settings(self):
@@ -329,6 +335,9 @@ class Assignment(Document):
         if to_bool(params.get("peer_reviews")):
             warn(f"{self.name}: there are no peer reviews without canvas")
         super().update(params)
+        for quiz in self.course.get_quizzes() if self.quiz_id else []:
+            if quiz.id == self.quiz_id and (quiz.title, quiz.published) != (self.name, self.published):
+                quiz.update({"title": self.name, "published": self.published})
 
     def create_override(self, assignment_override):
         section = next(s for s in self.course.get_sections() if s.id == assignment_override["course_section_id"])
@@ -390,7 +399,13 @@ class Announcement(Discussion):
 
 class Quiz(Document):
     directory, body_name = "quizzes", "description"
-    settings = {"title": "", "published": False}
+    settings = {"title": "", "published": False, "quiz_type": "assignment", "question_count": 0, "allowed_attempts": 1,
+                "shuffle_answers": False, "show_correct_answers": True, "hide_results": None, "one_time_results": False}
+
+    @property
+    def assignment(self):
+        """the one that has its dates, its points, and its form, or None if it has no form"""
+        return next((a for a in self.course.get_assignments() if a.quiz_id == self.id), None)
 
 
 class AssignmentGroup(Thing):
@@ -833,7 +848,8 @@ class Course:
         return self.documents(Quiz)
 
     def create_quiz(self, quiz):
-        self.warn_once("quizzes are kept, but they are not on the web site yet")
+        if "question_count" not in quiz:
+            self.warn_once("a quiz is only on the web site if it has questions. upload-qti-quiz makes one that has them")
         return self._create(Quiz, quiz)
 
     # modules

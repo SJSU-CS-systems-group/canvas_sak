@@ -1,0 +1,317 @@
+"""Quizzes with uncanvas-sak: each one is a form of the fake Google"""
+# ruff: noqa: F811, the fixtures have the names of the parameters
+
+import json
+import os
+import subprocess
+import sys
+import zipfile
+
+import pytest
+
+from canvas_sak.commands.update_assignment import update_assignment
+from canvas_sak.commands.upload_qti_quiz import upload_qti_quiz
+from canvas_sak.uncanvas import google
+from canvas_sak.uncanvas.course import now
+from canvas_sak.uncanvas.quizzes import plain_text
+from canvas_sak.uncanvas.site import Site
+from canvas_sak.uncanvas.sync import sync
+from tests.test_quiz_to_text2qti import equal, esc, number, question
+from tests.test_uncanvas_gradebook import course, fake, run  # noqa: F401, two are fixtures
+
+LATER, PAST = "2999-01-01T00:00:00Z", "2026-01-01T00:00:00Z"
+CHOICE = question("multiple_choice_question", "<p>Which call makes a <code>socket</code>?</p>", ["bind", "sockets", "listen"], equal(1), "2.0")
+
+
+def group(pick, points, *items):
+    return (f"<section ident='g'><selection_ordering><selection><selection_number>{pick}</selection_number><selection_extension>"
+            f"<points_per_item>{points}</points_per_item></selection_extension></selection></selection_ordering>{''.join(items)}</section>")
+
+
+@pytest.fixture
+def package(tmp_path):
+    """Returns a function that makes a file as canvas and text2qti do"""
+    def package(*items, title="Week 1", dates="", banks=None, **settings):
+        fields = "".join(f"<{name}>{value}</{name}>" for name, value in {"quiz_type": "assignment", "show_correct_answers": "true", **settings}.items())
+        path = tmp_path / "quiz.zip"
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("imsmanifest.xml", "<manifest/>")
+            z.writestr("g1/assessment_meta.xml", f"<quiz xmlns='http://canvas.instructure.com/xsd/cccv1p0'><title>{title}</title><description>"
+                       f"{esc('<p>read <b>chapter 1</b></p>')}</description>{fields}<assignment>{dates}</assignment></quiz>")
+            z.writestr("g1/g1.xml", f"<questestinterop><assessment ident='g1' title='{title}'><section ident='root_section'>{''.join(items)}"
+                       "</section></assessment></questestinterop>")
+            for name, questions in (banks or {}).items():
+                z.writestr(f"{name}.xml", f"<questestinterop><objectbank ident='{name}'>{''.join(questions)}</objectbank></questestinterop>")
+        return str(path)
+    return package
+
+
+def upload(course, path, code=0):
+    """Returns the assignment of the quiz, and the output"""
+    result = run(upload_qti_quiz, course, path)
+    assert result.exit_code == code, result.output
+    return course.get_assignments()[-1], result.output
+
+
+def form_of(fake, assignment):
+    return fake.files[assignment.form["id"]]
+
+
+def site_of(course):
+    """Return {path: html} as GitHub builds it, which has no other state than the repo"""
+    site = Site(course.reopen(), now())
+    site.build()
+    return site.pages
+
+
+def questions(fake, assignment):
+    """[(title, what it asks)]"""
+    return [(item["title"], item.get("questionItem", {}).get("question")) for item in form_of(fake, assignment)["items"]]
+
+
+def state(fake, assignment):
+    form = form_of(fake, assignment)
+    return "open" if form["accepting"] else "closed" if form["published"] else "hidden"
+
+
+class TestUpload:
+    def test_what_is_made(self, fake, course, package):
+        path = package(CHOICE, question("essay_question", "<p>Explain it.</p>", points="3.0"), dates=(
+            "<unlock_at>2026-09-01T07:00:00</unlock_at><due_at>2026-09-08T07:00:00</due_at><lock_at></lock_at>"))
+        assignment, output = upload(course, path)
+        (quiz,) = course.get_quizzes()
+        assert (assignment.name, assignment.points_possible, assignment.submission_types, assignment.published) == ("Week 1", 5, ["online_quiz"], False)
+        assert (assignment.unlock_at, assignment.due_at, assignment.lock_at) == ("2026-09-01T07:00:00Z", "2026-09-08T07:00:00Z", None)
+        assert (quiz.title, quiz.question_count, quiz.id) == ("Week 1", 2, assignment.quiz_id) and quiz.assignment is assignment
+        form = form_of(fake, assignment)
+        assert form["title"] == form["name"] == "Course 7: Week 1" and "read chapter 1" in form["description"]
+        assert form["settings"] == {"emailCollectionType": "VERIFIED", "quizSettings": {"isQuiz": True}}
+        assert form["items"][0]["title"] == "Which call makes a socket?"
+        assert google.edit_url(assignment.form["id"]) in output and "sync" in output
+        # only the user can see it
+        assert state(fake, assignment) == "hidden" and [p["type"] for p in form["permissions"]] == ["user"]
+
+    def test_closed_before_it_has_questions(self, fake, course, package):
+        """a new form is open for everybody with the link, and students must not find a quiz early"""
+        fake.calls.clear()
+        upload(course, package(CHOICE))
+        calls = [(url.rpartition(":")[2], json.dumps(body)) for method, url, body, _ in fake.calls if method == "POST" and "forms" in url]
+        closed = next(i for i, (kind, body) in enumerate(calls) if kind == "setPublishSettings" and '"isPublished": false' in body)
+        assert all("createItem" not in body for _, body in calls[:closed]) and "createItem" in calls[-1][1]
+
+    def test_questions_are_not_in_the_repo(self, course, package):
+        """not everybody who can see the repo of a course may see the answers"""
+        upload(course, package(CHOICE, question("short_answer_question", "<p>What is DNS?</p>", condition=equal("domain name system"))))
+        text = "".join(open(os.path.join(directory, name), encoding="utf-8").read() for directory, _, names in os.walk(course.directory) for name in names)
+        assert "Week 1" in text and not [word for word in ("socket", "listen", "DNS", "domain") if word in text]
+
+    def test_choices(self, fake, course, package):
+        feedback = {"general_fb": "<p>see page 3</p>", "correct_fb": "<p>yes</p>", "general_incorrect_fb": "<p>no</p>"}
+        assignment, _ = upload(course, package(
+            question("multiple_choice_question", "<p>a</p>", ["x", "<b>y</b>"], equal(1), "2.0", feedback=feedback),
+            question("multiple_answers_question", "<p>b</p>", ["x", "y", "z"], f"<and>{equal(0, 2)}<not>{equal(1)}</not></and>"),
+            question("true_false_question", "<p>c</p>", ["True", "False"], equal(0)), shuffle_answers="true"))
+        (_, one), (_, several), (_, true) = questions(fake, assignment)
+        assert one["choiceQuestion"] == {"type": "RADIO", "options": [{"value": "x"}, {"value": "y"}], "shuffle": True}
+        assert one["grading"] == {"pointValue": 2, "correctAnswers": {"answers": [{"value": "y"}]},
+                                  "whenRight": {"text": "yes\nsee page 3"}, "whenWrong": {"text": "no\nsee page 3"}}
+        assert several["choiceQuestion"]["type"] == "CHECKBOX" and several["grading"]["correctAnswers"]["answers"] == [{"value": "x"}, {"value": "z"}]
+        assert true["choiceQuestion"]["shuffle"] is False
+
+    def test_written_answers(self, fake, course, package):
+        assignment, output = upload(course, package(
+            question("short_answer_question", "<p>a</p>", condition=equal("dns", "domain  name system")),
+            question("numerical_question", "<p>b</p>", condition=number("16.0", "16.0", "16.0")),
+            question("numerical_question", "<p>c</p>", condition=number("3.14", "3.13", "3.15")),
+            question("essay_question", "<p>d</p>", points="5", feedback={"general_fb": "<p>thanks</p>"}),
+            question("text_only_question", "<p>read this</p><p>and that</p>")))
+        keys = [q and [answer["value"] for answer in q["grading"].get("correctAnswers", {}).get("answers", [])] for _, q in questions(fake, assignment)]
+        assert keys == [["dns", "domain name system"], ["16"], [], [], None]
+        essay, text = form_of(fake, assignment)["items"][3:]
+        assert essay["questionItem"]["question"] == {"textQuestion": {"paragraph": True}, "questionId": essay["questionItem"]["question"]["questionId"],
+                                                     "grading": {"pointValue": 5, "generalFeedback": {"text": "thanks"}}}
+        assert text == {"title": "read this", "description": "and that", "textItem": {}}
+        assert "question 3: Google can't grade a range of numbers" in output and "3.13 to 3.15" in output
+        assert "question 4: you have to grade" in output and assignment.points_possible == 8
+
+    @pytest.mark.parametrize("points, shown, scale", [(("0.5", "2.0"), [1, 4], 2), (("0.25", "1"), [1, 4], 4), (("1.0", "3.0"), [1, 3], 1), (("0.3", "0"), [3, 0], 10)])
+    def test_parts_of_a_point(self, fake, course, package, points, shown, scale):
+        """Google only has whole points"""
+        assignment, output = upload(course, package(*(
+            question("essay_question", "<p>a</p>", points=p) for p in points)))
+        assert [q["grading"]["pointValue"] for _, q in questions(fake, assignment)] == shown
+        assert assignment.points_possible == sum(map(float, points)) and assignment.form["scale"] == scale
+        assert (f"{scale} times" in output) == (f"{scale} times" in form_of(fake, assignment)["description"]) == (scale > 1)
+
+    def test_group(self, fake, course, package):
+        def ask(name):
+            return question("essay_question", f"<p>{name}</p>")
+        assignment, output = upload(course, package(
+            group(2, "3.0", ask("a"), ask("b"), ask("c")),
+            "<section ident='g'><selection_ordering><selection><sourcebank_ref>bank1</sourcebank_ref><selection_number>1</selection_number>"
+            "<selection_extension><points_per_item>2.0</points_per_item></selection_extension></selection></selection_ordering></section>",
+            banks={"bank1": [ask("d"), ask("e")]}))
+        assert [(title, q["grading"]["pointValue"]) for title, q in questions(fake, assignment)] == [("a", 3), ("b", 3), ("d", 2)]
+        assert assignment.points_possible == 8 and "everybody gets the same questions" in output
+
+    def test_what_a_form_can_not_have(self, fake, course, package):
+        """nothing gets lost without a word"""
+        assignment, output = upload(course, package(
+            CHOICE, question("file_upload_question", "<p>your diagram</p>", points="4"),
+            question("matching_question", "<p>match</p>"), question("multiple_choice_question", "<p>a</p>", ["x", "y"]),
+            question("multiple_choice_question", '<p>what is <img src="$IMS-CC-FILEBASE$/a.png" alt="a map"></p>', ["<i>x</i>", "x"], equal(0)),
+            question("short_answer_question", "<p>b</p>", condition=equal("c"), feedback={"correct_fb": "<p>yes</p>"}),
+            question("multiple_choice_question", "<p>c</p>", ["x", "y"], equal(0), feedback={"1_fb": "<p>not y</p>"}),
+            time_limit="30", one_question_at_a_time="true"))
+        titles = [title for title, _ in questions(fake, assignment)]
+        assert titles == ["Which call makes a socket?", "what is [image: a map]", "b", "c"]
+        for text in ("question 2: a program can't make a question for files", "question 3", "matching_question", "question 4", "of which 0 are correct",
+                     "question 5: has an image", "the same answer more than once", "questions 6, 7: the feedback", "30 minutes", "one question at a time"):
+            assert text in output
+        # the ones that the user adds by hand count too
+        assert assignment.points_possible == 11
+
+    @pytest.mark.parametrize("settings, is_hidden", [({}, False), ({"show_correct_answers": "false"}, True), ({"hide_results": "always"}, True)])
+    def test_answers_that_students_must_not_see(self, course, package, settings, is_hidden):
+        assert ("Release grades" in upload(course, package(CHOICE, **settings))[1]) == is_hidden
+
+    @pytest.mark.parametrize("type, counts", [("assignment", True), ("graded_survey", True), ("practice_quiz", False), ("survey", False)])
+    def test_types(self, course, package, type, counts):
+        assignment, _ = upload(course, package(CHOICE, quiz_type=type))
+        assert assignment.omit_from_final_grade != counts and course.get_quizzes()[0].quiz_type == type
+
+    @pytest.mark.parametrize("content", [None, {"a.txt": "x"}, {"g1/g1.xml": "<questestinterop><asses"}, {"g1/g1.xml": "<html/>"}])
+    def test_not_a_quiz(self, fake, course, tmp_path, content):
+        path, count = tmp_path / "q.zip", len(fake.files)
+        if content is None:
+            path.write_text("hi")
+        else:
+            with zipfile.ZipFile(path, "w") as z:
+                for name, text in content.items():
+                    z.writestr(name, text)
+        output = upload(course, str(path), 1)[1]
+        assert "q.zip" in output and len(fake.files) == count and not course.get_quizzes()
+
+    def test_interrupted(self, fake, course, package):
+        """no form is left that nobody knows about"""
+        before = set(fake.files)
+        for lost in ":setPublishSettings", ":batchUpdate":
+            fake.lost = [f"POST https://forms.*{lost}"]
+            upload(course, package(CHOICE), 1)
+            assert set(fake.files) == before and not course.get_quizzes()
+
+    def test_repo_can_not_be_changed(self, fake, course, package, monkeypatch):
+        def save(course, message):
+            raise google.GoogleError("no network")
+        before = set(fake.files)
+        course.checkout.save = save
+        upload(course, package(CHOICE), 1)
+        assert set(fake.files) == before
+
+    def test_text2qti(self, fake, course, tmp_path):
+        """a file that the real program makes"""
+        pytest.importorskip("text2qti")
+        (tmp_path / "quiz.txt").write_text("Quiz title: Ports\nshuffle answers: true\n\nPoints: 2\n1. How many bits has a port?\na) 8\n*b) 16\n\n2. Pi?\n= 3.14 +- 0.01\n\n3. Why?\n____\n")
+        subprocess.run([sys.executable, "-c", "from text2qti.cmdline import main; main()", "quiz.txt"], cwd=tmp_path, check=True, capture_output=True, input=b"")
+        assignment, _ = upload(course, str(tmp_path / "quiz.zip"))
+        assert [title for title, _ in questions(fake, assignment)] == ["How many bits has a port?", "Pi?", "Why?"] and assignment.points_possible == 4
+
+
+@pytest.mark.parametrize("html, text", [
+    ("<p>a  b</p>\n<p>c<br>d</p>", "a b\nc\nd"), ("<p>run</p><pre>if x:\n    y()\n</pre><p>now</p>", "run\nif x:\n    y()\nnow"),
+    ("2<sup>16</sup> and x<sub>i</sub> and 2<sup>n+1</sup>", "2^16 and x_i and 2^(n+1)"), ("<ul><li>a</li><li>b</li></ul>", "- a\n- b"),
+    ('<img class="equation_image" data-equation-content="\\frac{1}{2}" alt="LaTeX: x">', "\\frac{1}{2}"), ("a &lt; b &amp;&amp; c", "a < b && c"),
+    ('see <a href="https://x.test/a">this</a>', "see this (https://x.test/a)"), ("a<!-- b -->c", "ac"),
+    ("<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>", "a | b\nc | d"), ("", "")])
+def test_plain_text(html, text):
+    assert plain_text(html) == text
+
+
+class TestSync:
+    @pytest.fixture
+    def quiz(self, course, package):
+        return upload(course, package(CHOICE))[0]
+
+    def sync(self, course):
+        """the preview must say what then happens"""
+        preview, result = run(sync, course), run(sync, course, "--no-dryrun")
+        assert preview.exit_code == result.exit_code == 0, preview.output + result.output
+        assert ("would open the quiz" in preview.output, "would close the quiz" in preview.output) == (
+            "opened the quiz" in result.output, "closed the quiz" in result.output)
+        return result.output
+
+    @pytest.mark.parametrize("published, dates, expected", [
+        (False, {}, "hidden"), (True, {}, "open"), (True, {"unlock_at": LATER}, "hidden"), (True, {"unlock_at": PAST}, "open"),
+        (True, {"due_at": PAST}, "open"), (True, {"unlock_at": PAST, "lock_at": LATER}, "open"), (False, {"unlock_at": PAST}, "hidden")])
+    def test_open(self, fake, course, quiz, published, dates, expected):
+        quiz.edit({"published": published, **dates})
+        assert ("opened the quiz Week 1" in self.sync(course)) == (expected == "open") and state(fake, quiz) == expected
+        assert any(p.get("view") == "published" for p in form_of(fake, quiz)["permissions"]) == (expected == "open")
+        calls = len([call for call in fake.calls if "setPublishSettings" in call[1]])
+        assert "the quiz" not in self.sync(course) and len([call for call in fake.calls if "setPublishSettings" in call[1]]) == calls
+
+    def test_close(self, fake, course, quiz):
+        quiz.edit({"published": True})
+        self.sync(course)
+        quiz.edit({"lock_at": PAST})
+        assert "closed the quiz Week 1" in self.sync(course) and state(fake, quiz) == "closed"
+        quiz.edit({"lock_at": LATER})  # somebody gets more time
+        assert "opened" in self.sync(course) and state(fake, quiz) == "open"
+        quiz.edit({"unlock_at": LATER})  # it was a mistake
+        assert "closed" in self.sync(course) and state(fake, quiz) == "hidden"
+        quiz.edit({"unlock_at": None, "published": False})
+        assert "the quiz" not in self.sync(course) and state(fake, quiz) == "hidden"
+
+    def test_over_before_it_was_open(self, fake, course, quiz):
+        quiz.edit({"published": True, "lock_at": PAST})
+        assert "the quiz" not in self.sync(course) and state(fake, quiz) == "hidden"
+
+    def test_sections(self, fake, course, quiz):
+        """there is one form, so it is open from the first section until the last one"""
+        a, b = course.get_sections()
+        quiz.edit({"published": True, "unlock_at": LATER, "lock_at": PAST})
+        quiz.create_override({"course_section_id": a.id, "unlock_at": PAST, "lock_at": PAST})
+        self.sync(course)
+        assert state(fake, quiz) == "hidden"
+        quiz.create_override({"course_section_id": b.id, "unlock_at": LATER, "lock_at": LATER})
+        self.sync(course)
+        assert state(fake, quiz) == "open"
+
+    def test_gone(self, fake, course, quiz):
+        """the other parts of sync still work"""
+        quiz.edit({"published": True})
+        del fake.files[quiz.form["id"]]
+        result = run(sync, course, "--no-dryrun")
+        assert result.exit_code == 0 and "the form of the quiz Week 1 is gone" in result.output
+
+    def test_no_form_to_hand_in(self, fake, course, quiz):
+        quiz.edit({"published": True})
+        count = len(fake.files)
+        self.sync(course)
+        assert len(fake.files) == count
+
+
+class TestSite:
+    def test_link(self, course, package):
+        quiz, _ = upload(course, package(CHOICE))
+        module = course.create_module({"name": "Week 1"})
+        module.create_module_item({"type": "Quiz", "content_id": quiz.quiz_id, "title": "the first quiz"})
+        quiz.edit({"published": True, "unlock_at": LATER, "due_at": LATER})
+        early = site_of(course)
+        assert "Week 1" in early["assignments.html"] and "take the quiz" not in early[quiz.path] and quiz.form["url"] not in "".join(early.values())
+        quiz.edit({"unlock_at": None})
+        pages = site_of(course)
+        assert f'<a href="{quiz.form["url"]}">take the quiz Week 1</a>' in pages[quiz.path] and "chapter 1" in pages[quiz.path]
+        assert "the first quiz" in pages["modules.html"] and quiz.path in pages["modules.html"]
+        quiz.edit({"published": False})
+        assert quiz.path not in site_of(course) and "the first quiz" not in site_of(course)["modules.html"]
+
+    def test_quiz_without_a_form(self, course):
+        """as for a module that refers to one that is not there yet"""
+        quiz = course.create_quiz({"title": "Later", "description": ""})
+        assert quiz.assignment is None and "Later" not in "".join(site_of(course).values())
+
+
+def test_publish(course, package):
+    quiz, _ = upload(course, package(CHOICE))
+    assert run(update_assignment, course, "Week 1", "--published").exit_code == 0 and quiz.published

@@ -1,0 +1,293 @@
+"""Quizzes: each one is a Google form, and an assignment of the course. the questions are only in the form, because not
+everybody who can see the repo of a course may see the answers"""
+
+import re
+import xml.etree.ElementTree as ET
+import zipfile
+
+from bs4 import BeautifulSoup, NavigableString
+
+from canvas_sak.core import info, warn
+from canvas_sak.quiz_to_text2qti import (Unsupported, correct_choices, metadata, numerical_answer, read_group,
+                                         short_answers, show_number)
+from canvas_sak.uncanvas import google
+from canvas_sak.uncanvas.course import CourseError, now, parse_utc
+from canvas_sak.uncanvas.site import Site
+from canvas_sak.xml_util import child_text, format_points, parse_xml
+
+DESCRIPTION = "sign in with the email address that your instructor has for you, or nobody can see that it is from you."
+BLOCKS = {"p", "div", "ul", "ol", "li", "table", "tr", "pre", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6"}
+# the settings that update-quiz shows
+SETTINGS = ("quiz_type", "allowed_attempts", "shuffle_answers", "show_correct_answers", "hide_results", "one_time_results")
+SCALES = (1, 2, 3, 4, 5, 6, 8, 10, 20, 100)
+
+
+# what the questions of a form can have: text with lines, and nothing else
+
+def _text(node, is_pre=False):
+    if isinstance(node, NavigableString):
+        if type(node) is not NavigableString:  # a comment
+            return ""
+        text = str(node) if is_pre else re.sub(r"\s+", " ", node)
+        return text.lstrip() if getattr(node.previous_sibling, "name", None) == "br" and not is_pre else text
+    if node.name == "br":
+        return "\n"
+    if node.name == "img":
+        return node.get("data-equation-content") or f"[image: {node.get('alt')}]" if node.get("alt") else "[image]"
+    is_pre = is_pre or node.name == "pre"
+    text = "".join(_text(child, is_pre) for child in node.children)
+    if node.name in ("sup", "sub") and text.strip():  # 2 to the 16th must not become 216
+        return ("^" if node.name == "sup" else "_") + (text if text.isalnum() else f"({text})")
+    if node.name == "a" and node.get("href") and node["href"] != text:
+        return f"{text} ({node['href']})"
+    if node.name in ("td", "th"):
+        return f"{text.strip()} | " if node.find_next_sibling(["td", "th"]) else text.strip()
+    if node.name == "li":
+        text = f"- {text.strip()}"
+    if node.name in BLOCKS:
+        return "\n" + (text if is_pre else text.strip(" ")) + "\n"
+    return text
+
+
+def plain_text(html):
+    return re.sub(r"\s*\n(\s*\n)*", "\n", _text(BeautifulSoup(html, "html.parser"))).strip("\n").rstrip()
+
+
+def text_of(element):
+    """Return the first text in an element of a quiz file"""
+    mattext = element.find(".//mattext") if element is not None else None
+    text = (mattext.text or "") if mattext is not None else ""
+    return " ".join(text.split()) if mattext is not None and mattext.get("texttype") == "text/plain" else plain_text(text)
+
+
+class FormQuiz:
+    """What is in the form of a quiz. meta is the assessment_meta.xml, qti the questions, and banks {id: question bank}"""
+
+    def __init__(self, meta, qti, banks):
+        self.title = " ".join(child_text(meta, "title").split()) or qti.find("assessment").get("title") or "Quiz"
+        self.html = child_text(meta, "description")
+        self.settings = {name: child_text(meta, name) for name in SETTINGS if child_text(meta, name)}
+        if "allowed_attempts" in self.settings:
+            self.settings["allowed_attempts"] = int(self.settings["allowed_attempts"])
+        self.shuffle = child_text(meta, "shuffle_answers") == "true"
+        self.dates = {name: self.date(meta, name) for name in ("unlock_at", "due_at", "lock_at")}
+        self.problems = {}  # what is wrong: the numbers of the questions
+        questions = list(self.questions(qti, banks))
+        self.count = sum(metadata(item, "question_type") != "text_only_question" for item, _ in questions)
+        self.points = sum(points for _, points in questions)
+        # Google only has whole points
+        self.scale = next((scale for scale in SCALES if all(
+            abs(points * scale - round(points * scale)) < 1e-6 for _, points in questions)), SCALES[-1])
+        self.items, self.number = [], 0
+        for item, points in questions:
+            self.add(item, round(points * self.scale))
+        self.description = "\n\n".join(text for text in (plain_text(self.html), DESCRIPTION, self.scale > 1 and (
+            f"Google only has whole points, so the points here are {self.scale} times what they are in the course.")) if text)
+
+    @staticmethod
+    def date(meta, name):
+        """a file has the dates in UTC, usually without saying so"""
+        date = child_text(meta, f"assignment/{name}") or child_text(meta, name)
+        return date and (date if re.search(r"(Z|[+-]\d\d:?\d\d)$", date) else f"{date}Z") or None
+
+    def questions(self, qti, banks):
+        """Yield (item, points)"""
+        root = qti.find("assessment/section")
+        for element in root if root is not None else []:
+            if element.tag == "item":
+                is_text = metadata(element, "question_type") == "text_only_question"
+                yield element, 0 if is_text else float(metadata(element, "points_possible") or 1)
+            elif element.tag == "section":
+                group = read_group(element, banks)
+                if group.items is None:
+                    warn(f"a group picks {group.pick} questions from the question bank {group.bank}, which is not in the file. they are missing")
+                    continue
+                if group.pick < len(group.items):
+                    warn(f"a group picks {group.pick} of {len(group.items)} questions for each student. a form can't do that, so "
+                         f"everybody gets the same questions: the first {group.pick}")
+                for item in group.items[:group.pick]:
+                    yield item, group.points
+
+    def problem(self, text):
+        self.problems.setdefault(text, []).append(self.number)
+
+    def add(self, item, points):
+        """Add a question to the form, or say why it is not there"""
+        kind = metadata(item, "question_type")
+        title, _, more = text_of(item.find("presentation")).partition("\n")
+        new = {"title": title, **({"description": more} if more else {})}
+        if kind == "text_only_question":
+            self.items.append({**new, "textItem": {}})
+            return
+        self.number += 1
+        shown = f"{title[:60]}, {format_points(points)} points"
+        if kind == "file_upload_question":
+            self.problem(f"a program can't make a question for files. add it to the form by hand: {shown}")
+            return
+        try:
+            question = self.question(item, kind, points)
+        except Unsupported as e:
+            self.problem(f"a form can't have {e}, so it is missing. add something for it by hand: {shown}")
+            return
+        if any("<img" in (mattext.text or "") and "data-equation-content" not in mattext.text
+               for mattext in item.findall("./presentation//mattext")):
+            self.problem("has an image, which is not in the form. add it by hand")
+        self.items.append({**new, "questionItem": {"question": question}})
+
+    def question(self, item, kind, points):
+        feedback = {f.get("ident"): text_of(f) for f in item.iter("itemfeedback")}
+        general, used, grading = feedback.get("general_fb"), {"general_fb"}, {"pointValue": points}
+        if kind in ("multiple_choice_question", "true_false_question", "multiple_answers_question"):
+            is_several = kind == "multiple_answers_question"
+            correct = correct_choices(item, is_several)
+            choices = self.choices(item)
+            question = {"choiceQuestion": {"type": "CHECKBOX" if is_several else "RADIO", "options": [{"value": text} for text in choices.values()],
+                                           "shuffle": self.shuffle and kind != "true_false_question"}}
+            answers = [text for id, text in choices.items() if id in correct]
+            for name, source in ("whenRight", "correct_fb"), ("whenWrong", "general_incorrect_fb"):
+                used.add(source)
+                text = "\n".join(filter(None, (feedback.get(source), general)))
+                if text:
+                    grading[name] = {"text": text}
+        elif kind in ("short_answer_question", "numerical_question"):
+            question, answers = {"textQuestion": {}}, []
+            if kind == "short_answer_question":
+                answers = short_answers(item)
+            else:
+                exact, low, high = numerical_answer(item)
+                if low == high:
+                    answers = [show_number(low)]
+                else:
+                    self.problem(f"Google can't grade a range of numbers, so you have to grade it in the form: {show_number(low)} to {show_number(high)}")
+        elif kind == "essay_question":
+            question, answers = {"textQuestion": {"paragraph": True}}, []
+            self.problem("you have to grade it in the form")
+        else:
+            raise Unsupported(f"a {kind}")
+        if answers:
+            grading["correctAnswers"] = {"answers": [{"value": answer} for answer in answers]}
+        if "textQuestion" in question and general:
+            if answers:
+                used.remove("general_fb")
+            else:
+                grading["generalFeedback"] = {"text": general}
+        if any(text and name not in used for name, text in feedback.items()):
+            self.problem("the feedback for an answer, or a part of it, is not in the form, because Google has no place for it")
+        return {**question, "grading": grading}
+
+    def choices(self, item):
+        """Return {identifier: text}. Google doesn't accept the same text twice"""
+        choices, seen = {}, set()
+        for label in item.findall("./presentation//response_label"):
+            lines = text_of(label) or "(empty)"
+            text = " ".join(lines.split("\n"))
+            if text != lines:
+                self.problem("an answer has more than one line, which a form can't have. they are in one now")
+            if text in seen:
+                self.problem("has the same answer more than once, or the difference was how it looks")
+            while text in seen:
+                text += "\u00a0"  # it doesn't show
+            seen.add(text)
+            choices[label.get("ident")] = text
+        return choices
+
+    def warn(self, meta, url):
+        """Say what the user has to do in the form, or can't have"""
+        for text, numbers in self.problems.items():
+            warn(f"question{'s' if len(numbers) > 1 else ''} {', '.join(map(str, numbers))}: {text}")
+        limits = [name for name, is_set in ((f"a time limit: it was {child_text(meta, 'time_limit')} minutes", child_text(meta, "time_limit")),
+                                            ("one question at a time", child_text(meta, "one_question_at_a_time") == "true"),
+                                            ("an access code", child_text(meta, "access_code"))) if is_set]
+        if limits:
+            warn(f"a form can't have {', or '.join(limits)}")
+        if child_text(meta, "show_correct_answers") == "false" or child_text(meta, "hide_results"):
+            warn("students must not see the right answers, but a program can't tell Google that. before the quiz opens, go to Settings "
+                 f"in {url}, and set Release grades to later, or turn off what they can see")
+        if self.scale > 1:
+            warn(f"Google only has whole points, so the points in the form are {self.scale} times what they are in the course")
+
+
+# files of canvas and text2qti
+
+def read_package(path):
+    """Return [(meta, qti)] and {id: question bank}"""
+    quizzes, banks = [], {}
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = set(z.namelist())
+            roots = {name: parse_xml(z.read(name)) for name in sorted(names) if name.endswith((".xml", ".xml.qti"))}
+    except (zipfile.BadZipFile, ET.ParseError, RuntimeError, NotImplementedError) as e:  # the last two: it has a password, or is packed in another way
+        raise CourseError(f"{path} is not a QTI file that can be read: {e}")
+    for name, root in roots.items():
+        if root.tag == "questestinterop":
+            banks.update({bank.get("ident"): root for bank in root.findall("objectbank")})
+    for name, root in roots.items():
+        if root.tag == "questestinterop" and root.find("assessment") is not None:
+            id = re.sub(r"\.xml(\.qti)?$", "", name.rpartition("/")[2])
+            directory = name.rpartition("/")[0]
+            meta = next((roots[place] for place in (f"{directory}/assessment_meta.xml", f"{id}/assessment_meta.xml") if place in roots), None)
+            # an export of a course has each quiz twice. this one doesn't have all of the questions
+            if name.endswith("/assessment_qti.xml") and f"non_cc_assessments/{directory}.xml.qti" in roots:
+                continue
+            quizzes.append((ET.Element("quiz") if meta is None else meta, root))
+    if not quizzes:
+        raise CourseError(f"there is no quiz in {path}. it has to be a QTI file, as canvas and text2qti make them")
+    return quizzes, banks
+
+
+def import_quizzes(course, path, remember):
+    """Make a form and an assignment of each quiz in a file. remember saves a setting of the course, or else calls a function"""
+    quizzes, banks = read_package(path)
+    quizzes = [(FormQuiz(meta, qti, banks), meta) for meta, qti in quizzes]
+    client, made = google.connect(["files"]), []
+
+    def delete():
+        for id, _ in made:
+            client.discard_form(id)
+    try:
+        for quiz, _ in quizzes:
+            made.append(client.create_quiz_form(f"{course.name}: {quiz.title}", quiz.description, quiz.items))
+        forms = dict(course.settings.get("forms") or {})
+        for (quiz, meta), (id, url) in zip(quizzes, made):
+            document = course.create_quiz({"title": quiz.title, "question_count": quiz.count, **quiz.settings})
+            assignment = course.create_assignment({
+                "name": quiz.title, "description": quiz.html, "submission_types": ["online_quiz"], "points_possible": quiz.points,
+                # canvas has no grades for these
+                "omit_from_final_grade": document.quiz_type in ("practice_quiz", "survey"), "quiz_id": document.id, **quiz.dates})
+            forms[assignment.id] = {"id": id, "url": url, "scale": quiz.scale}
+    except BaseException:
+        delete()
+        raise
+    remember(course, "forms", forms, delete)
+    for (quiz, meta), (id, _) in zip(quizzes, made):
+        info(f"made the quiz {quiz.title}: {google.edit_url(id)}")
+        quiz.warn(meta, google.edit_url(id))
+        info("nobody can answer it yet. publish it with update-assignment, and uncanvas-sak sync opens it when it is available")
+
+
+def sync_quizzes(course, dryrun):
+    """Open the forms of the quizzes that are available now, and close the others"""
+    quizzes = [a for a in course.get_assignments() if a.quiz_id and a.form]
+    if not quizzes:
+        return
+    client, site = google.connect(["files"]), Site(course, now())
+    for quiz in quizzes:
+        id = quiz.form["id"]
+        try:
+            is_published, is_open = client.form_state(id)
+        except google.GoogleError as e:
+            if e.status != 404:
+                raise
+            warn(f"the form of the quiz {quiz.name} is gone. if it is in the trash of your Google Drive, restore it")
+            continue
+        end = parse_utc(site.closes(quiz))
+        is_available = site.is_available(quiz)
+        if is_available and not (end and end <= site.now):
+            if not is_open:
+                if not dryrun:
+                    client.open_form(id)
+                info(f"{'would open' if dryrun else 'opened'} the quiz {quiz.name}")
+        elif is_open or is_published and not is_available:
+            if not dryrun:
+                client.set_form_state(id, is_available, False)  # after the end students can still see that there was one
+            info(f"{'would close' if dryrun else 'closed'} the quiz {quiz.name}")

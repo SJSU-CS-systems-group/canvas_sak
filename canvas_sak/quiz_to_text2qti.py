@@ -1,7 +1,6 @@
 """Converts the quizzes of a canvas export to the format of text2qti
 (https://github.com/gpoore/text2qti)"""
 
-import re
 from typing import NamedTuple
 
 from bs4 import BeautifulSoup
@@ -57,6 +56,68 @@ def distinct(text, seen):
     return text
 
 
+# what a question has, for every format that it is converted to
+
+def full_score(item):
+    """The conditionvar for a full score"""
+    for condition in item.iter("respcondition"):
+        score = child_text(condition, "setvar")
+        if score and float(score) == 100:
+            return condition.find("conditionvar")
+    raise Unsupported("a question without a correct answer")
+
+
+def correct_choices(item, multiple):
+    """Return the identifiers of the choices that are correct"""
+    choices = {label.get("ident") for label in item.findall("./presentation//response_label")}
+    condition = full_score(item)
+    negated = {id(v) for no in condition.iter("not") for v in no.iter("varequal")}
+    correct = {v.text for v in condition.iter("varequal") if id(v) not in negated} & choices
+    if len(choices) < 2 or not correct or (len(correct) > 1 and not multiple):
+        raise Unsupported(f"a question with {len(choices)} choices of which {len(correct)} are correct")
+    return correct
+
+
+def short_answers(item):
+    answers = [" ".join(v.text.split()) for v in full_score(item).iter("varequal") if (v.text or "").strip()]
+    if not answers:
+        raise Unsupported("a question without a correct answer")
+    return list(dict.fromkeys(answers))
+
+
+def show_number(number):
+    return f"{number:.10g}"
+
+
+def numerical_answer(item):
+    """Return the exact answer, which can be None, and the lowest and the highest one that is correct"""
+    condition = full_score(item)
+    exact = [float(v.text) for v in condition.iter("varequal")]
+    low = [float(v.text) for tag in ("vargte", "vargt") for v in condition.iter(tag)]
+    high = [float(v.text) for tag in ("varlte", "varlt") for v in condition.iter(tag)]
+    if len(exact) > 1 or len(low) > 1 or len(high) > 1 or len(low) != len(high) or not exact + low:
+        raise Unsupported("a numerical question with more than one answer")
+    return exact[0] if exact else None, (low or exact)[0], (high or exact)[0]
+
+
+class Group(NamedTuple):
+    pick: int
+    points: float
+    items: list  # None if they are in a question bank that is not there
+    bank: str
+
+
+def read_group(section, banks):
+    selection = section.find("selection_ordering/selection")
+    pick = int(float(child_text(selection, "selection_number") or 1)) if selection is not None else 1
+    points = float((section.findtext(".//points_per_item") or "1").strip())
+    items = section.findall("item")
+    bank = (section.findtext(".//sourcebank_ref") or "").strip()
+    if not items and bank:
+        items = list(banks[bank].iter("item")) if bank in banks else None
+    return Group(pick, points, items, bank)
+
+
 class QuizConverter:
     def __init__(self, resolve):
         self.resolve = resolve  # rewrites the links in html
@@ -80,21 +141,9 @@ class QuizConverter:
     def choices(self, item):
         return [(label.get("ident"), self.material(label)) for label in item.findall("./presentation//response_label")]
 
-    def correct(self, item):
-        """The conditionvar for a full score"""
-        for condition in item.iter("respcondition"):
-            score = child_text(condition, "setvar")
-            if score and float(score) == 100:
-                return condition.find("conditionvar")
-        raise Unsupported("a question without a correct answer")
-
     def choice_answers(self, item, feedback, multiple):
         choices = self.choices(item)
-        condition = self.correct(item)
-        negated = {id(v) for no in condition.iter("not") for v in no.iter("varequal")}
-        correct = {v.text for v in condition.iter("varequal") if id(v) not in negated} & {c[0] for c in choices}
-        if len(choices) < 2 or not correct or (len(correct) > 1 and not multiple):
-            raise Unsupported(f"a question with {len(choices)} choices of which {len(correct)} are correct")
+        correct = correct_choices(item, multiple)
         lines, seen = [], set()
         for i, (ident, text) in enumerate(choices):
             if multiple:
@@ -106,34 +155,18 @@ class QuizConverter:
                 lines.append(prefixed("... ", feedback[f"{ident}_fb"]))
         return lines
 
-    def short_answers(self, item):
-        answers = [" ".join(v.text.split()) for v in self.correct(item).iter("varequal") if (v.text or "").strip()]
-        if not answers:
-            raise Unsupported("a question without a correct answer")
-        return [f"* {answer}" for answer in dict.fromkeys(answers)]
-
     def numerical_answer(self, item):
-        condition = self.correct(item)
-        exact = [float(v.text) for v in condition.iter("varequal")]
-        low = [float(v.text) for tag in ("vargte", "vargt") for v in condition.iter(tag)]
-        high = [float(v.text) for tag in ("varlte", "varlt") for v in condition.iter(tag)]
-        if len(exact) > 1 or len(low) > 1 or len(high) > 1 or len(low) != len(high) or not exact + low:
-            raise Unsupported("a numerical question with more than one answer")
-        low, high = (low or exact)[0], (high or exact)[0]
+        exact, low, high = numerical_answer(item)
         if min(abs(low), abs(high)) < 1e-4:
             raise Unsupported("a numerical answer of 0")
-
-        def show(number):
-            return f"{number:.10g}"
-
-        if not exact:
-            return [f"= [{show(low)}, {show(high)}]"]
-        if low == high == exact[0] and exact[0].is_integer():
-            return [f"= {int(exact[0])}"]
-        margin = high - exact[0]
-        if abs((exact[0] - low) - margin) > 1e-9:
-            return [f"= [{show(low)}, {show(high)}]"]
-        return [f"= {show(exact[0])} +- {show(margin)}"]
+        if exact is None:
+            return [f"= [{show_number(low)}, {show_number(high)}]"]
+        if low == high == exact and exact.is_integer():
+            return [f"= {int(exact)}"]
+        margin = high - exact
+        if abs((exact - low) - margin) > 1e-9:
+            return [f"= [{show_number(low)}, {show_number(high)}]"]
+        return [f"= {show_number(exact)} +- {show_number(margin)}"]
 
     # -- questions
 
@@ -174,7 +207,7 @@ class QuizConverter:
         elif kind == "multiple_answers_question":
             lines += self.choice_answers(item, feedback, multiple=True)
         elif kind == "short_answer_question":
-            lines += self.short_answers(item)
+            lines += [f"* {answer}" for answer in short_answers(item)]
         elif kind == "numerical_question":
             lines += self.numerical_answer(item)
         elif kind == "essay_question":
@@ -215,17 +248,11 @@ class QuizConverter:
         return blocks, self.number - before
 
     def group(self, section, banks):
-        selection = section.find("selection_ordering/selection")
-        pick = int(float(child_text(selection, "selection_number") or 1)) if selection is not None else 1
-        points = float((section.findtext(".//points_per_item") or "1").strip())
-        items = section.findall("item")
-        bank = (section.findtext(".//sourcebank_ref") or "").strip()
-        if not items and bank:
-            if bank not in banks:
-                self.warnings.append(f"a group picks {pick} questions from question bank {bank}, "
-                                     "which the export does not have")
-                return [f"% pick {pick} from question bank {bank}, worth {format_points(points)} points each"]
-            items = list(banks[bank].iter("item"))
+        pick, points, items, bank = read_group(section, banks)
+        if items is None:
+            self.warnings.append(f"a group picks {pick} questions from question bank {bank}, "
+                                 "which the export does not have")
+            return [f"% pick {pick} from question bank {bank}, worth {format_points(points)} points each"]
         blocks, count = self.questions(items, points)
         if not count:
             return blocks

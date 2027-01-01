@@ -16,7 +16,7 @@ READY = {"announcement", "archive-inbox", "code-similarity", "collect-reference-
          "download-course-content", "download-submissions", "export-letter-grade", "export-to-md", "grade-submission",
          "help-me-setup", "list-courses", "list-due-dates", "list-grades", "list-students", "message-students", "rubrics",
          "set-course-image", "set-due-dates", "set-letter-grade", "settings-navigation", "todo", "update-assignment",
-         "update-assignment-groups", "upload-assignment-grades", "upload-course-content", "validate-course-setup"}
+         "update-assignment-groups", "upload-assignment-grades", "upload-course-content", "upload-qti-quiz", "validate-course-setup"}
 
 
 def not_yet(*args, **kwargs):
@@ -73,6 +73,12 @@ class Uncanvas:
     @staticmethod
     def delete_comment(submission, comment_id):
         submission.gradebook.delete_comment(submission.user_id, submission.assignment_id, comment_id)
+
+    @staticmethod
+    def import_qti(course, qti_file, wait, poll_interval):  # wait and poll_interval are only for compatibility with canvas
+        from canvas_sak.uncanvas.quizzes import import_quizzes
+        from canvas_sak.uncanvas.sync import remember
+        import_quizzes(course, qti_file, remember)
 
     @staticmethod
     def ignore_todo_item(item):

@@ -163,7 +163,8 @@ class FakeGoogle:
     def create_form(self, body, params):
         assert set(body["info"]) <= {"title", "documentTitle"}  # Google accepts nothing else here
         id = f"form{next(self.ids)}"
-        self.files[id] = {"title": body["info"]["title"], "published": False, "settings": {}, "items": [], "responses": [],
+        # everybody with the link can answer a new form
+        self.files[id] = {"title": body["info"]["title"], "published": True, "accepting": True, "settings": {}, "items": [], "responses": [],
                           "name": body["info"].get("documentTitle", "Untitled form"), "permissions": [  # a school can have a rule that adds the second one
                               {"id": "1", "type": "user", "role": "owner", "emailAddress": self.email},
                               {"id": "2", "type": "domain", "role": "reader", "domain": "school.edu"}]}
@@ -174,7 +175,11 @@ class FakeGoogle:
             (kind, change), = request.items()
             if kind == "createItem":
                 assert change["location"]["index"] == len(self.files[id]["items"])
-                change["item"]["questionItem"]["question"]["questionId"] = f"q{next(self.ids)}"
+                problem = self.check_item(change["item"])
+                if problem:
+                    return self.response(400, {"error": {"code": 400, "message": problem}})
+                if "questionItem" in change["item"]:
+                    change["item"]["questionItem"]["question"]["questionId"] = f"q{next(self.ids)}"
                 self.files[id]["items"].append(change["item"])
             elif kind == "updateFormInfo":
                 assert set(change["updateMask"].split(",")) == set(change["info"])
@@ -183,10 +188,30 @@ class FakeGoogle:
                 self.files[id]["settings"].update(request["updateSettings"]["settings"])
         return {}
 
+    @staticmethod
+    def check_item(item):
+        """Return what Google says about it, or None. this is what it really does"""
+        question = item.get("questionItem", {}).get("question", {})
+        choices, grading = question.get("choiceQuestion", {}), question.get("grading", {})
+        values = [option["value"] for option in choices.get("options", [])]
+        has_key = bool(grading.get("correctAnswers", {}).get("answers"))
+        if any("\n" in text for text in [item.get("title", ""), *values]):
+            return "Displayed text cannot contain newlines"
+        if len(set(values)) < len(values):
+            return "ChoiceQuestion.options cannot contain duplicate values"
+        if not isinstance(grading.get("pointValue", 0), int):
+            return "Invalid value at point_value (TYPE_INT32)"
+        if has_key and "generalFeedback" in grading:
+            return "General feedback may only be set for non-autograded questions."
+        if not choices and ("whenRight" in grading or "whenWrong" in grading):
+            return "Correct/incorrect answer feedback can only be set for multiple choice questions."
+
     def get_form(self, body, params, id):
         if id not in self.files:
             return self.response(404, {"error": {"message": "Requested entity was not found."}})
         return {"formId": id, "responderUri": f"https://docs.google.com/forms/d/e/{id}/viewform",
+                "publishSettings": {"publishState": {**({"isPublished": True} if self.files[id]["published"] else {}), **(
+                    {"isAcceptingResponses": True} if self.files[id]["accepting"] else {})}},
                 **({"items": self.files[id]["items"]} if self.files[id]["items"] else {})}
 
     def get_responses(self, body, params, id):
@@ -200,7 +225,7 @@ class FakeGoogle:
     def answer(self, id, email, time, *texts):
         """as a student does it. None is a question without an answer, and a list is what was chosen from several"""
         form = self.files[id]
-        assert form["published"] and any(p.get("view") == "published" and (
+        assert form["published"] and form["accepting"] and any(p.get("view") == "published" and (
             p["type"] == "anyone" or email.endswith("@" + p["domain"])) for p in form["permissions"])
         ids = [question["questionId"] for item in self.files[id]["items"] for question in (
             [item["questionItem"]["question"]] if "questionItem" in item else item.get("questionGroupItem", {}).get("questions", []))]
@@ -219,7 +244,7 @@ class FakeGoogle:
         """only for forms. nobody can answer the copy before it is published"""
         assert params == {"ignoreDefaultVisibility": "true"}
         new = f"form{next(self.ids)}"
-        self.files[new] = {**copy.deepcopy(self.files[id]), "published": False, "responses": [], "name": body["name"], "permissions": [
+        self.files[new] = {**copy.deepcopy(self.files[id]), "published": False, "accepting": False, "responses": [], "name": body["name"], "permissions": [
             {"id": "1", "type": "user", "role": "owner", "emailAddress": self.email}]}
         self.files[new]["parents"] = body.get("parents", self.files[id].get("parents", ["root"]))
         self.files[new]["appProperties"] = {**self.files[id].get("appProperties", {}), **body["appProperties"]}
@@ -251,7 +276,9 @@ class FakeGoogle:
         return SimpleNamespace(status_code=200, content=self.uploads[id], text="")
 
     def publish_form(self, body, params, id):
-        self.files[id]["published"] = body["publishSettings"]["publishState"]["isPublished"]
+        state = body["publishSettings"]["publishState"]
+        assert state["isPublished"] or not state["isAcceptingResponses"]
+        self.files[id].update(published=state["isPublished"], accepting=state["isAcceptingResponses"])
         return {}
 
     def create_sheet(self, body, params):
