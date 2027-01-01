@@ -1,6 +1,7 @@
 """Quizzes: each one is a Google form, and an assignment of the course. the questions are only in the form, because not
 everybody who can see the repo of a course may see the answers"""
 
+import posixpath
 import random
 import re
 import xml.etree.ElementTree as ET
@@ -21,9 +22,17 @@ BLOCKS = {"p", "div", "ul", "ol", "li", "table", "tr", "pre", "blockquote", "h1"
 # the settings that update-quiz shows
 SETTINGS = ("quiz_type", "allowed_attempts", "shuffle_answers", "show_correct_answers", "hide_results", "one_time_results")
 MAX_SCALE = 100
+MEDIA = ("iframe", "video", "audio", "object", "embed", "svg")
+# what text2qti changes in a title
+TYPOGRAPHY = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2013": "-", "\u2014": "-", "\u2026": "..."})
 
 
 # what the questions of a form can have: text with lines, and nothing else
+
+def is_link(tag):
+    """Whether it goes to something outside of canvas"""
+    return bool(re.match("(https?|mailto):", (tag.get("href") or "").strip()))
+
 
 def _text(node, is_pre=False):
     if isinstance(node, NavigableString):
@@ -39,7 +48,7 @@ def _text(node, is_pre=False):
     text = "".join(_text(child, is_pre) for child in node.children)
     if node.name in ("sup", "sub") and text.strip():  # 2 to the 16th must not become 216
         return ("^" if node.name == "sup" else "_") + (text if text.isalnum() else f"({text})")
-    if node.name == "a" and node.get("href") and node["href"] != text:
+    if node.name == "a" and is_link(node) and node["href"] != text:
         return f"{text} ({node['href']})"
     if node.name in ("td", "th"):
         return f"{text.strip()} | " if node.find_next_sibling(["td", "th"]) else text.strip()
@@ -51,7 +60,8 @@ def _text(node, is_pre=False):
 
 
 def plain_text(html):
-    return re.sub(r"\s*\n(\s*\n)*", "\n", _text(BeautifulSoup(html, "html.parser"))).strip("\n").rstrip()
+    text = re.sub("\r\n?", "\n", _text(BeautifulSoup(html, "html.parser")))
+    return re.sub(r"\s*\n(\s*\n)*", "\n", text).strip("\n").rstrip()
 
 
 def text_of(element):
@@ -61,18 +71,26 @@ def text_of(element):
     return " ".join(text.split()) if mattext is not None and mattext.get("texttype") == "text/plain" else plain_text(text)
 
 
-def has_image(item):
-    """Whether there is one that is not a formula, which text_of shows"""
-    return any(not image.get("data-equation-content") for mattext in item.iter("mattext")
-               for image in BeautifulSoup(mattext.text or "", "html.parser").find_all("img"))
+def lost_parts(soup):
+    """Return [(tag, what it is)] for what plain_text can't show. formulas are LaTeX there"""
+    return [(tag, "an image" if tag.name == "img" else "embedded media") for tag in soup.find_all(["img", *MEDIA])
+            if not tag.get("data-equation-content")] + [
+        (tag, "a link to something in canvas") for tag in soup.find_all("a", href=True) if not is_link(tag)]
+
+
+def same_title(title, other):
+    """Whether two titles are the same, except for how they are written"""
+    def simple(text):
+        return re.sub("-+", "-", " ".join(text.translate(TYPOGRAPHY).split())).casefold()
+    return simple(title) == simple(other)
 
 
 class FormQuiz:
     """What is in the form of a quiz. meta is the assessment_meta.xml, qti the questions, and banks {id: question bank}"""
 
     def __init__(self, meta, qti, banks):
-        self.title = " ".join((child_text(meta, "title") or qti.find("assessment").get("title") or "Quiz").split())
-        self.html, self.lost_images = self.read_description(child_text(meta, "description"))
+        self.title = " ".join((child_text(meta, "title") or qti.find("assessment").get("title") or "").split()) or "Quiz"
+        self.html, self.lost = self.read_description(child_text(meta, "description"))
         self.settings = {name: child_text(meta, name) for name in SETTINGS if child_text(meta, name)}
         if "allowed_attempts" in self.settings:
             self.settings["allowed_attempts"] = int(self.settings["allowed_attempts"])
@@ -96,16 +114,16 @@ class FormQuiz:
 
     @staticmethod
     def read_description(html):
-        """Return what the web site can show, and where its images are missing"""
-        soup, lost = BeautifulSoup(html, "html.parser"), set()
-        for image in soup.find_all("img"):
-            is_formula = bool(image.get("data-equation-content"))
-            is_online = bool(re.match("https?:", image.get("src") or ""))
-            if not is_formula:
-                lost.update(["not in the form"] if is_online else ["not in the form", "not on the web site"])
-            if is_formula or not is_online:
-                image.replace_with(_text(image))
-        return str(soup), sorted(lost)
+        """Return what the web site can show, and {what the form can't show: whether the site can}"""
+        soup, lost = BeautifulSoup(html, "html.parser"), {}
+        for tag, what in lost_parts(soup):
+            is_online = bool(re.match("https?:", tag.get("src") or ""))
+            lost[what] = lost.get(what, True) and is_online
+            if not is_online:
+                tag.replace_with(_text(tag))
+        for formula in soup.find_all("img", {"data-equation-content": True}):
+            formula.replace_with(_text(formula))
+        return str(soup), lost
 
     @staticmethod
     def date(meta, name):
@@ -148,8 +166,7 @@ class FormQuiz:
         new = {"title": title, **({"description": more} if more else {})}
         if self.is_text(item):
             self.items.append({**new, "textItem": {}})
-            if has_image(item):
-                self.problem("the text before it has an image, which is not in the form. add it by hand", self.number + 1)
+            self.add_lost(item, "the text before it has", self.number + 1)
             return
         self.number += 1
         shown_points = round(points * self.scale) / self.scale
@@ -165,9 +182,13 @@ class FormQuiz:
         except Unsupported as e:
             self.problem(f"a form can't have {e}, so it is missing. add something for it by hand: {shown}")
             return
-        if has_image(item):
-            self.problem("has an image, which is not in the form. add it by hand")
+        self.add_lost(item, "has", self.number)
         self.items.append({**new, "questionItem": {"question": question}})
+
+    def add_lost(self, item, text, number):
+        parts = [what for mattext in item.iter("mattext") for _, what in lost_parts(BeautifulSoup(mattext.text or "", "html.parser"))]
+        for what in dict.fromkeys(parts):
+            self.problem(f"{text} {what}, which is not in the form. add it by hand", number)
 
     def question(self, item, kind, points):
         feedback = {f.get("ident"): text_of(f) for f in item.iter("itemfeedback")}
@@ -195,7 +216,7 @@ class FormQuiz:
                 if low is None:
                     pass
                 elif low == high:
-                    answers = [str(int(low)), f"{low:.1f}"] if low.is_integer() else [f"{low:.15g}"]
+                    answers = [str(int(low)), f"{low:.1f}"] if low.is_integer() and abs(low) < 2 ** 53 else [f"{low:.15g}"]
                     self.problem(f"Google compares numbers as text, so only this is right: {' or '.join(answers)}. add others in the form")
                 else:
                     self.to_grade(f"Google can't grade a range of numbers: {show_number(low)} to {show_number(high)}")
@@ -248,8 +269,8 @@ class FormQuiz:
         for pick, points in self.missing:
             warn(f"{pick} questions of {format_points(points * self.scale)} points are missing, because they are not in the file, as the ones of "
                  "a question bank. add them to the form by hand")
-        if self.lost_images:
-            warn(f"the description has an image, which is {', and '.join(self.lost_images)}. add it by hand")
+        for what, is_online in self.lost.items():
+            warn(f"the description has {what}, which is not in the form{'' if is_online else ', and not on the web site'}. add it by hand")
         for text, numbers in self.problems.items():
             warn(f"question{'s' if len(numbers) > 1 else ''} {', '.join(map(str, numbers))}: {text}")
         limits = [name for name, is_set in ((f"a time limit: it was {child_text(meta, 'time_limit')} minutes", child_text(meta, "time_limit")),
@@ -257,7 +278,7 @@ class FormQuiz:
                                             ("an access code", child_text(meta, "access_code"))) if is_set]
         if limits:
             warn(f"a form can't have {', or '.join(limits)}")
-        attempts = self.settings.get("allowed_attempts", -1)
+        attempts = self.settings.get("allowed_attempts", 1)  # as in canvas
         if attempts > 0:
             warn(f"the quiz allows {attempts} attempt{'' if attempts == 1 else 's'}, but students can answer a form as often as they want"
                  + (f". to change that, turn on Limit to 1 response in the settings of {url}" if attempts == 1 else ""))
@@ -286,11 +307,12 @@ def read_package(path):
             banks.update({bank.get("ident"): bank for bank in root.findall("objectbank")})
     for name, root in roots.items():
         if root.tag == "questestinterop" and root.find("assessment") is not None:
-            id = re.sub(r"\.xml(\.qti)?$", "", name.rpartition("/")[2])
-            directory, slash, _ = name.rpartition("/")
-            meta = next((roots[place] for place in (f"{directory}{slash}assessment_meta.xml", f"{id}/assessment_meta.xml") if place in roots), None)
+            directory, file = posixpath.split(name)
+            above, directory_name = posixpath.split(directory)
+            places = posixpath.join(directory, "assessment_meta.xml"), posixpath.join(above, re.sub(r"\.xml(\.qti)?$", "", file), "assessment_meta.xml")
+            meta = next((roots[place] for place in places if place in roots), None)
             # an export of a course has each quiz twice. this one doesn't have all of the questions
-            if name.endswith("/assessment_qti.xml") and f"non_cc_assessments/{directory}.xml.qti" in roots:
+            if file == "assessment_qti.xml" and posixpath.join(above, "non_cc_assessments", f"{directory_name}.xml.qti") in roots:
                 continue
             quizzes.append((ET.Element("quiz") if meta is None else meta, root))
     if not quizzes:
@@ -314,7 +336,7 @@ def import_quizzes(course, path, remember):
         for (quiz, meta), (id, url) in zip(quizzes, made):
             params = {"title": quiz.title, "question_count": quiz.count, **quiz.settings}
             # upload-course-content makes an empty one for a module. without that module, the quiz could open before it
-            empty = next((q for q in course.get_quizzes() if q.title == quiz.title and not q.assignment), None)
+            empty = next((q for q in course.get_quizzes() if same_title(q.title, quiz.title) and not q.assignment), None)
             document = empty.edit(params) if empty else course.create_quiz(params)
             assignment = course.create_assignment({
                 "name": quiz.title, "description": quiz.html, "submission_types": ["online_quiz"], "points_possible": quiz.points,
@@ -329,11 +351,18 @@ def import_quizzes(course, path, remember):
         info(f"made the quiz {quiz.title}: {google.edit_url(id)}")
         quiz.warn(meta, google.edit_url(id))
         info("nobody can answer it yet. publish it with update-assignment, and uncanvas-sak sync opens it when it is available")
+    empty = [quiz.title for quiz in course.get_quizzes() if not quiz.assignment]
+    if empty:
+        warn(f"what a module calls {', or '.join(empty)} has no questions yet. if that is one of these quizzes, its title is different, so it "
+             "doesn't wait for the module")
 
 
 def sync_quizzes(course, dryrun):
     """Open the forms of the quizzes that are available now, and close the others"""
     quizzes = [a for a in course.get_assignments() if a.quiz_id and a.form]
+    for quiz in course.get_assignments():
+        if quiz.quiz_id and not quiz.form and quiz.published:
+            warn(f"the quiz {quiz.name} has no form. remove it from the repo of the course, and upload it again")
     if not quizzes:
         return
     client, site = google.connect(["files"]), Site(course, now())

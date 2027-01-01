@@ -1,6 +1,7 @@
 """Quizzes with uncanvas-sak: each one is a form of the fake Google"""
 # ruff: noqa: F811, the fixtures have the names of the parameters
 
+import html
 import json
 import os
 import subprocess
@@ -160,6 +161,36 @@ class TestUpload:
         # the next one with that title is another quiz, as in canvas
         assert upload(course, package(CHOICE))[0].quiz_id != stub.id
 
+    @pytest.mark.parametrize("there, title, is_same", [
+        ("Quiz 2 -- TCP", "Quiz 2 – TCP", True), ("Week 2:  Sockets", "Week 2: Sockets", True), ("the &quot;big&quot; one", "the “big” one", True),
+        ("Ann's quiz", "Ann’s Quiz", True), ("Week 1", "Week 11", False), ("C", "C++", False)])
+    def test_title_that_is_written_in_another_way(self, course, package, there, title, is_same):
+        """text2qti changes it. a module has the one that somebody typed"""
+        stub = course.create_quiz({"title": html.unescape(there), "description": ""})
+        assignment, output = upload(course, package(CHOICE, title=title))
+        assert (assignment.quiz_id == stub.id) == is_same and ("has no questions yet" in output) != is_same
+
+    @pytest.mark.parametrize("content, text", [
+        ('see <a href="$IMS-CC-FILEBASE$/data.csv">data.csv</a>', "a link to something in canvas"), ('see <a href="$WIKI_REFERENCE$/pages/a">a</a>', "a link to something in canvas"),
+        ('<iframe src="https://x.test/v"></iframe>', "embedded media"), ("<video src='x'></video>", "embedded media"),
+        ('see <a href="https://x.test/a">a</a> or <a href="mailto:a@x.test">b</a>', None)])
+    def test_links_and_media(self, fake, course, package, content, text):
+        assignment, output = upload(course, package(question("essay_question", f"<p>{content}</p>"), description=f"<p>{content}</p>"))
+        assert ("question 1: has " + text in output and "the description has " + text in output) if text else "which is not" not in output
+        assert "$" not in questions(fake, assignment)[0][0]
+
+    @pytest.mark.parametrize("top", ["", "quiz/"])
+    def test_quiz_that_is_there_twice(self, course, tmp_path, top):
+        """as in an export of a course. one of them doesn't have all of the questions"""
+        def qti(*items):
+            return f"<questestinterop><assessment title='A'><section>{''.join(items)}</section></assessment></questestinterop>"
+        with zipfile.ZipFile(tmp_path / "q.zip", "w") as z:
+            z.writestr(f"{top}g1/assessment_meta.xml", "<quiz><title>Real</title></quiz>")
+            z.writestr(f"{top}g1/assessment_qti.xml", qti(CHOICE))
+            z.writestr(f"{top}non_cc_assessments/g1.xml.qti", qti(CHOICE, CHOICE))
+        upload(course, str(tmp_path / "q.zip"))
+        assert [(quiz.title, quiz.question_count) for quiz in course.get_quizzes()] == [("Real", 2)]
+
     def test_all_right_answers(self, fake, course, package):
         """canvas writes them as more than one condition"""
         def several(kind, *conditions):
@@ -171,7 +202,7 @@ class TestUpload:
         keys = [[answer["value"] for answer in q["grading"].get("correctAnswers", {}).get("answers", [])] for _, q in questions(fake, assignment)]
         assert keys == [["dns", "domain name system"], []] and "question 2: you have to grade it in the form" in output
 
-    @pytest.mark.parametrize("answer, keys", [("17179869184", ["17179869184", "17179869184.0"]), ("3.14159265359", ["3.14159265359"]), ("-2", ["-2", "-2.0"])])
+    @pytest.mark.parametrize("answer, keys", [("17179869184", ["17179869184", "17179869184.0"]), ("3.14159265359", ["3.14159265359"]), ("-2", ["-2", "-2.0"]), ("6.022e23", ["6.022e+23"])])
     def test_long_numbers(self, fake, course, package, answer, keys):
         assignment, _ = upload(course, package(question("numerical_question", "<p>a</p>", condition=number(answer, answer, answer))))
         assert [key["value"] for key in questions(fake, assignment)[0][1]["grading"]["correctAnswers"]["answers"]] == keys
@@ -235,11 +266,11 @@ class TestUpload:
         assignment, output = upload(course, package(*(question("essay_question", "<p>a</p>", points=p) for p in ("0.3333", "1"))))
         assert assignment.form["scale"] == 100 and "question 1: 0.3333 points are 0.33 in the form" in output
 
-    @pytest.mark.parametrize("attempts, text", [("1", "allows 1 attempt, but"), ("3", "allows 3 attempts, but"), ("-1", None)])
+    @pytest.mark.parametrize("attempts, text", [("1", "allows 1 attempt, but"), ("3", "allows 3 attempts, but"), ("-1", None), ("", "allows 1 attempt, but")])
     def test_attempts(self, course, package, attempts, text):
         output = upload(course, package(CHOICE, allowed_attempts=attempts))[1]
         assert text in output if text else "attempt" not in output
-        assert course.get_quizzes()[0].allowed_attempts == int(attempts)
+        assert course.get_quizzes()[0].allowed_attempts == int(attempts or 1)
 
     def test_group_picks_at_random(self, fake, course, package):
         """a form can't pick others for each student, but the rest of a group must have a chance"""
@@ -346,14 +377,14 @@ class TestUpload:
         assert [title for title, _ in questions(fake, assignment)] == ["How many bits has a port?", "Pi?", "Why?"] and assignment.points_possible == 4
 
 
-@pytest.mark.parametrize("html, text", [
+@pytest.mark.parametrize("content, text", [
     ("<p>a  b</p>\n<p>c<br>d</p>", "a b\nc\nd"), ("<p>run</p><pre>if x:\n    y()\n</pre><p>now</p>", "run\nif x:\n    y()\nnow"),
-    ("2<sup>16</sup> and x<sub>i</sub> and 2<sup>n+1</sup>", "2^16 and x_i and 2^(n+1)"), ("<ul><li>a</li><li>b</li></ul>", "- a\n- b"),
+    ("2<sup>16</sup> and x<sub>i</sub> and 2<sup>n+1</sup>", "2^16 and x_i and 2^(n+1)"), ("<ul><li>a</li><li>b</li></ul>", "- a\n- b"), ("<pre>a&#13;b&#13;\nc</pre>", "a\nb\nc"),
     ('<img class="equation_image" data-equation-content="\\frac{1}{2}" alt="LaTeX: x">', "\\frac{1}{2}"), ('<img data-equation-content="V" alt="">', "V"), ("a &lt; b &amp;&amp; c", "a < b && c"),
     ('see <a href="https://x.test/a">this</a>', "see this (https://x.test/a)"), ("a<!-- b -->c", "ac"),
     ("<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>", "a | b\nc | d"), ("", "")])
-def test_plain_text(html, text):
-    assert plain_text(html) == text
+def test_plain_text(content, text):
+    assert plain_text(content) == text
 
 
 class TestSync:
@@ -432,6 +463,11 @@ class TestSync:
         fill(course, ROSTER, [["Dan Dee"]], 5)  # without an email
         result = run(sync, course, "--no-dryrun")
         assert result.exit_code == 1 and "closed the quiz Week 1" in result.output and state(fake, quiz) == "closed"
+
+    def test_form_that_is_not_in_the_settings(self, course, quiz):
+        quiz.edit({"published": True})
+        del course.settings["forms"][quiz.id]
+        assert "the quiz Week 1 has no form" in self.sync(course)
 
     def test_gone(self, fake, course, quiz):
         """the other parts of sync still work"""
