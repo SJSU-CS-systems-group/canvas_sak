@@ -27,6 +27,7 @@ except ImportError:  # windows
     fcntl = None
     import msvcrt
 
+MADE_BY = "# made by uncanvas-sak, which also changes it"
 TOPIC = "uncanvas-course"
 COURSES = os.path.join(click.get_app_dir("uncanvas-sak"), "courses")
 WORKFLOW = ".github/workflows/site.yml"
@@ -38,6 +39,10 @@ class GitHubError(CourseError):
     def __init__(self, message, status=None):
         super().__init__(message)
         self.status = status
+
+
+class PushError(CourseError):
+    """GitHub didn't take a change, but what was read from the course is right"""
 
 
 # GitHub
@@ -241,17 +246,38 @@ class Checkout:
         # the user can have settings that ignore files, or don't show new ones
         return self.is_open and bool(git(self.directory, "status", "--porcelain", "--ignored", "--untracked-files=normal"))
 
+    def site_version(self):
+        """Return what the workflow installs to build the web site, or None if there is none that uncanvas-sak made. it is not
+        a setting of the course, because not everybody who can change those can change what GitHub runs"""
+        workflow = os.path.join(self.open(), WORKFLOW)
+        text = read_file(workflow) if os.path.exists(workflow) else ""
+        installs = text.startswith(MADE_BY) and re.search(r'^ +PACKAGE: (".*")\s*$', text, re.MULTILINE)
+        try:
+            return json.loads(installs[1]) if installs else None
+        except ValueError:  # somebody changed it by hand
+            return None
+
+    def set_site_version(self, course, install):
+        write_file(os.path.join(self.directory, WORKFLOW), site_workflow(course, self.branch, install))
+
+    def push_site_version(self, course, install, message):
+        """Push only this change. if GitHub doesn't take it, the next push must not have it"""
+        before = git(self.directory, "rev-parse", "HEAD").strip()
+        self.set_site_version(course, install)
+        try:
+            self.save(course, message)
+        except PushError:
+            git(self.directory, "reset", "--hard", before)
+            raise
+
     def save(self, course, message):
         """Push what was changed. returns whether there was something"""
         if not self.is_changed():
             return False
-        workflow = os.path.join(self.directory, WORKFLOW)
-        if os.path.exists(workflow):
-            # what it installs is not a setting of the course, because not everybody who can change those can change
-            # what GitHub runs
-            installs = re.search(r"^ +PACKAGE: (\".*\")$", read_file(workflow), re.MULTILINE)
-            if installs:
-                write_file(workflow, site_workflow(course, self.branch, json.loads(installs[1])))
+        if os.path.exists(os.path.join(self.directory, WORKFLOW)):
+            installed = self.site_version()
+            if installed:
+                self.set_site_version(course, installed)  # it also has the dates of the course
             else:
                 warn(f"{WORKFLOW} is not the one that uncanvas-sak made, so it is left as it is. what has a date can "
                      "appear late")
@@ -273,8 +299,8 @@ class Checkout:
             if "fetch first" in e.message or "non-fast-forward" in e.message:
                 raise CourseError(f"somebody else changed {self.name} at the same time, so nothing was saved. run it again")
             if "`workflow` scope" in e.message:
-                raise CourseError(f"nothing was saved. {scope_advice('workflow')}")
-            raise CourseError(f"nothing was saved. {e.message}")
+                raise PushError(f"nothing was saved. {scope_advice('workflow')}")
+            raise PushError(f"nothing was saved. {e.message}")
 
 
 # the workflow that makes the site
@@ -306,7 +332,7 @@ def schedules(course):
 def site_workflow(course, branch, install):
     """install is what pip installs to build the site"""
     crons = "".join(f"    - cron: {json.dumps(cron)}\n      timezone: {json.dumps(course.time_zone)}\n" for cron in schedules(course))
-    return f"""# made by uncanvas-sak, which also changes it
+    return f"""{MADE_BY}
 name: site
 on:
   push:

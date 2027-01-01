@@ -1,8 +1,72 @@
+import re
+
 from canvas_sak.core import *
+from canvas_sak.uncanvas.create_course import this_version
 from canvas_sak.uncanvas.due_calendar import create_calendar, update_calendar
-from canvas_sak.uncanvas import google
+from canvas_sak.uncanvas import google, repo
 from canvas_sak.uncanvas.student_sheets import StudentSheets
 from canvas_sak.uncanvas.submissions import sync_forms
+
+PROJECT = "SJSU-CS-systems-group/canvas_sak"
+
+
+def commit_of(version):
+    """Return the repo on GitHub and the commit of what this_version returns. a release has none. None if it is another thing"""
+    if version == "canvas-sak[site]":
+        return PROJECT, None
+    found = re.fullmatch(r"canvas-sak\[site\] @ git\+https://github\.com/([^/@]+/[^/@]+?)(?:\.git)?/?@([0-9a-f]{40})", version or "")
+    return found and found.groups()
+
+
+def commit_date(name, commit):
+    """Return the date, or an empty text if the commit is gone, so that GitHub can't install it"""
+    try:
+        return repo.call("GET", f"/repos/{name}/commits/{commit}")["commit"]["committer"]["date"]
+    except repo.GitHubError as e:
+        if e.status in (404, 422):
+            return ""
+        raise
+
+
+def is_older(name, commit, other):
+    """Return whether a commit is older than another one in the same repo"""
+    try:
+        status = repo.call("GET", f"/repos/{name}/compare/{other}...{commit}")["status"]
+    except repo.GitHubError as e:
+        if e.status != 404:
+            raise
+        status = "gone"
+    if status in ("diverged", "gone"):  # one is of a branch, which can have been merged as another commit, or is gone
+        return commit_date(name, commit) < commit_date(name, other)
+    return status == "behind"
+
+
+def update_site(course, dryrun):
+    """Let GitHub build the web site with the version of uncanvas-sak that the user has. what somebody else chose stays: a
+    branch, or another repo"""
+    installed, mine = course.checkout.site_version(), this_version()
+    if installed == mine:
+        return
+    (there_name, there), (name, commit) = commit_of(installed) or (None, None), commit_of(mine) or (None, None)
+    if not there_name or not name or there_name.lower() != name.lower():
+        return
+    if there and there == commit:  # the address can be written in more than one way
+        return
+    # a release has no commit
+    if commit and not commit_date(name, commit):
+        warn("GitHub doesn't have your version of uncanvas-sak any more, so it can't build the web site with it. update yours")
+        return
+    if there and commit and is_older(name, commit, there):
+        warn("the web site is built with a newer version of uncanvas-sak than yours, so update yours")
+        return
+    if not dryrun:
+        try:
+            course.checkout.push_site_version(course, mine, "uncanvas-sak sync")
+        except repo.PushError as e:  # not everybody who can change a course can change what GitHub runs
+            warn(f"the web site is still built with another version of uncanvas-sak than yours: {e.message}")
+            return
+    info("would build the web site with your version of uncanvas-sak" if dryrun else
+         "the web site is built with your version of uncanvas-sak from now on. that takes a few minutes")
 
 
 def remember(course, name, value, delete):
@@ -49,8 +113,10 @@ def sync(course, share, dryrun):
     """update what is at Google from the course and the roster, and make what isn't there yet.
 
     the gradebook is a sheet that only you can see. the students are in its Roster tab: add them there, and run this again.
-    the calendar has what is due, and everybody can see it. it is safe to run this as often as you want."""
+    the calendar has what is due, and everybody can see it. the web site is built with your version of uncanvas-sak.
+    it is safe to run this as often as you want."""
     course = get_course(get_canvas_object(), course, is_active=False)
+    update_site(course, dryrun)  # comes first, because it works without Google
     gradebook = course.gradebook
     if not gradebook.id and dryrun:
         info(f"would make a gradebook for {course.name}")

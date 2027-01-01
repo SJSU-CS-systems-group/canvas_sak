@@ -87,6 +87,12 @@ assignment:
 
 run `sync` after you changed something by hand, or added an assignment. it is safe to run it at any time.
 
+also run it after you updated `uncanvas-sak`: github builds the web site of a course with a fixed version, and `sync`
+changes that to yours. it doesn't go back to an older one, and it leaves a branch that you chose with
+`create-course --install`, or another repo than the one that yours is from. if your github login can't change workflows,
+`sync` says how to allow it. if `uncanvas-sak` is installed from a directory on your computer, github can't use it, so nothing
+changes.
+
 ### what the students see
 
 ```bash

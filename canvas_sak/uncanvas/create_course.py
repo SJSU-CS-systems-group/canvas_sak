@@ -137,7 +137,7 @@ def create_course(name, org, repo_name, start, end, time_zone, sections, install
         course.settings["site"] = pages["html_url"]
         course.save_settings()
         write_file(os.path.join(directory, "README.md"), README.format(name=course.name, site=pages["html_url"]))
-        write_file(os.path.join(directory, repo.WORKFLOW), repo.site_workflow(course, checkout.branch, install))
+        checkout.set_site_version(course, install)
         checkout.push("uncanvas-sak create-course")
     info(f"{course.name} is ready. {pages['html_url']} is there in a few minutes")
     if not course.settings.get("gradebook"):
