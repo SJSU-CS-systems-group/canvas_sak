@@ -337,6 +337,10 @@ class Assignment(Document):
         return parse_utc(self.due_at)
 
     @property
+    def quiz(self):
+        return self.quiz_id and next((quiz for quiz in self.course.get_quizzes() if quiz.id == self.quiz_id), None)
+
+    @property
     def discussion(self):
         """the Discussion that is graded with it, or None"""
         return next((topic for topic in self.course.get_discussion_topics() if topic.assignment_id == self.id), None)
@@ -368,9 +372,11 @@ class Assignment(Document):
         if to_bool(params.get("peer_reviews")):
             warn(f"{self.name}: there are no peer reviews without canvas")
         super().update(params)
-        for quiz in self.course.get_quizzes() if self.quiz_id else []:
-            if quiz.id == self.quiz_id and (quiz.title, quiz.published) != (self.name, self.published):
-                quiz.update({"title": self.name, "published": self.published})
+        other = self.quiz or self.discussion
+        if other and (other.title, other.published) != (self.name, self.published):
+            other.update({"title": self.name, "published": self.published})
+        if self.discussion and "description" in params:
+            self.discussion.update({"message": self.description})
 
     def create_override(self, assignment_override):
         section = next(s for s in self.course.get_sections() if s.id == assignment_override["course_section_id"])
@@ -737,6 +743,9 @@ class Course:
             for quiz in self.get_quizzes():  # somebody can change only one of the two files. the one of the assignment counts
                 quiz.title = quiz.assignment.name if quiz.assignment else quiz.title
                 quiz.published = bool(quiz.assignment and quiz.assignment.published)
+            for topic in self.get_discussion_topics():
+                if topic.assignment:
+                    topic.title, topic.published = topic.assignment.name, topic.assignment.published
             self.get_modules(), self.get_rubrics(), self.get_files()
 
     def _path(self, path):

@@ -11,7 +11,7 @@ from email.utils import parseaddr
 from html import escape
 from urllib.parse import urljoin
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString
 
 from canvas_sak.core import info, warn
 from canvas_sak.md2fhtml import html2mdstr
@@ -22,7 +22,10 @@ from canvas_sak.uncanvas.site import Site, page_owner
 
 # says which discussion a message starts
 HEADER = "X-Uncanvas-Discussion"
+# in the description of a group: the course that it is for
+MARK = "uncanvas-sak course "
 OUTSIDE = "outside the organization"
+MANAGERS = {"OWNER", "MANAGER"}
 SETTINGS = """a program can't change the settings of a group. so open {url}
 and change these now, before you run this again, which posts the discussions:
   - Who can view conversations: only the members of the group
@@ -44,14 +47,36 @@ def default_address(course, client):
     return f"{name}-discussions@{client.email.partition('@')[2]}"
 
 
-def find_unused_group(client, address):
-    """Return the group with this address if the user made it and nobody else is in it, or None if there is none"""
+def description_of(course):
+    """Return the description of the group, which says whose it is"""
+    return f"discussions of {course.name}. {MARK}{course.id}"
+
+
+def taken(address):
+    return CourseError(f"there is a group {address} already, and it is for something else. only who is in the Roster would stay in it. choose another "
+                       "address with --group")
+
+
+def find_unused_group(course, client, address):
+    """Return the group with this address, if it is for this course: somebody made it by hand, or the answer of Google got lost.
+    None if there is none"""
     id = client.find_group_or_none(address)
     if not id:
         return None
-    if [email for email, _ in client.members(id).values()] != [client.email.lower()]:
-        raise CourseError(f"there is a group {address} already, and others are in it. they would be removed, because only who is in the "
-                          "Roster stays. choose another address with --group")
+    me = client.email.lower()
+    try:
+        there = dict(client.members(id).values())
+    except google.GoogleError as e:
+        if e.status != 403:
+            raise
+        raise taken(address)
+    if any(roles == {"MEMBER"} for email, roles in there.items() if email != me):
+        raise taken(address)
+    if not there.get(me, set()).intersection(MANAGERS):
+        raise CourseError(f"you have to be an owner or manager of the group {address}")
+    other = re.search(re.escape(MARK) + r"(\d+)", client.describe_group(id))
+    if other and int(other[1]) != course.id:
+        raise CourseError(f"the group {address} is the one of another course. choose another address with --group")
     return id
 
 
@@ -59,7 +84,7 @@ def make_group(course, client, address, dryrun, remember):
     address = (address or default_address(course, client)).lower()
     if not EMAIL.fullmatch(address):
         raise CourseError(f"{address} is not an address for a group. it looks like {default_address(course, client)}")
-    id = find_unused_group(client, address)
+    id = find_unused_group(course, client, address)
     what = f"the group {address} for the discussions"
     if dryrun:
         info(f"would use {what}" if id else f"would make {what}")
@@ -67,21 +92,28 @@ def make_group(course, client, address, dryrun, remember):
             info("everybody at your school can see that it is there. use --group to choose another address")
         return
     if id:
+        client.change_group(id, description_of(course))
         remember(course, "group", {"address": address, "id": id}, lambda: None)
         info(f"use {what}")
     else:
-        id = client.create_group(address, f"{course.name} discussions", client.customer()) or client.find_group(address)
+        try:
+            id = client.create_group(address, f"{course.name} discussions", client.customer(), description_of(course))
+        except google.GoogleError as e:
+            if e.status == 409:  # before that, Google didn't say that there is one
+                raise taken(address)
+            raise
+        id = id or client.find_group(address)
         remember(course, "group", {"address": address, "id": id}, lambda: client.delete_group(address, id))
         info(f"made {what}")
     warn(SETTINGS.format(url=group_url(address) + "/settings"))
 
 
 def update_members(course, client, group, dryrun):
-    """Let everybody in the roster be in the group, and nobody else but who manages it"""
+    """Let everybody in the roster be in the group, and nobody else but who manages it. returns whether somebody gets what is posted"""
     people = course.gradebook.people() if course.settings.get("gradebook") else {}
     if not people:  # then there is a warning already
-        return
-    there = client.members(group["id"])
+        return False
+    me, there = client.email.lower(), client.members(group["id"])
     names = {email: name for name, (email, _) in there.items()}
     missing, refused, stay = [], [], set()
     for id, person in people.items():
@@ -91,7 +123,7 @@ def update_members(course, client, group, dryrun):
             stay.add(name)
         else:
             missing.append(person.email)
-    extra = {name: email for name, (email, roles) in there.items() if name not in stay and roles == {"MEMBER"}}
+    extra = {name: email for name, (email, roles) in there.items() if name not in stay and roles == {"MEMBER"} and email != me}
     added = []
     for email in missing:
         try:
@@ -114,6 +146,7 @@ def update_members(course, client, group, dryrun):
     if refused:
         warn(f"the group doesn't take {', '.join(refused)}, because they are not from your school. turn on Allow external members in "
              f"{group_url(group['address'])}/settings, or use their address at your school in the Roster, and run this again")
+    return bool(added or stay.difference([names.get(me)]))
 
 
 # what is posted
@@ -129,8 +162,8 @@ def key_of(topic):
 
 def is_open(site, topic):
     """Whether somebody can answer now"""
-    ends = [topic.lock_at, topic.assignment and site.closes(topic.assignment)]
-    return site.is_available(topic) and not any(end and site.is_past(end) for end in ends)
+    end = site.closes(topic.assignment) if topic.assignment else topic.lock_at
+    return site.is_available(topic) and not (end and site.is_past(end))
 
 
 def compose(site, topic, address):
@@ -141,7 +174,7 @@ def compose(site, topic, address):
         for name in "href", "src":
             if tag.get(name):
                 tag[name] = urljoin(page.html_url, tag[name])
-    due = topic.assignment and topic.assignment.due_at
+    due = topic.assignment and not any("due_at" in dates for dates in topic.assignment.overrides) and topic.assignment.due_at
     due = f", and it is due {show_date(due, site.course.zone)}" if due else ""
     html = (f"{soup}\n<hr><p>answer this mail to post something. everybody in {escape(site.course.name)} gets it. the discussion is also at "
             f'<a href="{escape(page.html_url)}">{escape(page.html_url)}</a>{due}</p>')
@@ -161,12 +194,14 @@ def find_posted(client, address, topic):
     return None
 
 
-def post_discussions(course, client, group, topics, dryrun, remember):
+def post_discussions(course, client, group, has_readers, dryrun, remember):
     site = Site(course, now())
-    for topic in topics:
+    new = [topic for topic in course.get_discussion_topics() if topic.id not in (course.settings.get("threads") or {}) and is_open(site, topic)]
+    if new and not has_readers:  # who gets in later doesn't get the mail
+        info(f"{', '.join(topic.title for topic in new)}: this is posted when somebody is in the group")
+        return
+    for topic in new:
         threads = course.settings.get("threads") or {}
-        if topic.id in threads or not is_open(site, topic):
-            continue
         if not dryrun:
             id, date = find_posted(client, group["address"], topic) or (None, None)
             if not id:
@@ -182,20 +217,19 @@ def sync_discussions(course, address, dryrun, remember):
     group = course.settings.get("group")
     if group and address and address.lower() != group["address"]:
         raise CourseError(f"{course.name} has the group {group['address']} already")
-    topics = [topic for topic in course.get_discussion_topics() if topic.published]
-    if not group and not topics:
+    if not group and not any(topic.published for topic in course.get_discussion_topics()):
         return
     client = google.connect(["groups", "gmail"])
     if not group:
         make_group(course, client, address, dryrun, remember)
         return
     try:
-        update_members(course, client, group, dryrun)
+        has_readers = update_members(course, client, group, dryrun)
     except google.GoogleError as e:
         if e.status in (403, 404) and not client.find_group_or_none(group["address"]):
             raise CourseError(f"the group {group['address']} is gone. remove group and threads from course.yml to get a new one")
         raise
-    post_discussions(course, client, group, topics, dryrun, remember)
+    post_discussions(course, client, group, has_readers, dryrun, remember)
 
 
 # what the students wrote
@@ -226,14 +260,31 @@ def texts(payload, kind):
         yield from texts(part, kind)
 
 
+# what programs put around signatures, and around the text that somebody answers. inside of a gmail_quote there can be answers
+NOT_THEIRS = (".gmail_attr, .moz-cite-prefix, .yahoo_quoted, .protonmail_quote, #appendonsend ~ *, [id*=divRplyFwdMsg], [id*=divRplyFwdMsg] ~ *, "
+              ".gmail_signature, .gmail_signature_prefix, .moz-signature, #Signature, [id*=ms-outlook-mobile-signature], style, script, title")
+BLOCKS = ["blockquote", "div", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "li", "ol", "p", "pre", "table", "tr", "ul"]
 # what Google puts at the end, in any language: it has the address to leave the group
-FOOTER = re.compile(r"(?:<p></p>\s*)?(?:^|(?<=[\n>]))-- ?(?:<br ?/?>)?\s*\n(?:(?!\n-- ?(?:<br ?/?>)?\s*\n).)*\+unsubscribe@.*", re.DOTALL)
-# what programs put around the text that somebody answers, and signatures. inside of a gmail_quote there can be answers
-QUOTES = ("blockquote[type=cite], blockquote.gmail_quote, .gmail_attr, .moz-cite-prefix, .yahoo_quoted, .protonmail_quote, "
-          "#appendonsend ~ *, [id*=divRplyFwdMsg], [id*=divRplyFwdMsg] ~ *, .gmail_signature, .gmail_signature_prefix, .moz-signature, #Signature, "
-          "[id*=ms-outlook-mobile-signature], style, script")
-# the same in plain text: everything after this is not theirs
+FOOTER = re.compile(r"^-- ?\n(?:(?!^-- ?\n).)*\+unsubscribe@.*", re.DOTALL | re.MULTILINE)
+# everything after one of these is not theirs: a signature, and what Outlook answers
 REST = re.compile(r"^(?:-- |-{2,} ?Original Message ?-{2,}|_{10,}|From: .+\n(?:Sent|Date): .+)$.*", re.DOTALL | re.MULTILINE)
+
+
+def to_lines(html):
+    """Return the html of a mail as plain text, where quotes have a > as in a plain text mail"""
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup.select(NOT_THEIRS):
+        tag.extract()
+    for text in soup.find_all(string=lambda text: type(text) is NavigableString):  # and no comment
+        text.replace_with(re.sub(r"\s+", " ", text))
+    for tag in soup.select("blockquote[type=cite], blockquote.gmail_quote"):
+        tag.replace_with("\n>\n")
+    for tag in soup.find_all("br"):
+        tag.replace_with("\n")
+    for tag in soup.find_all(BLOCKS):
+        tag.insert_before("\n")
+        tag.insert_after("\n")
+    return "\n".join(line.lstrip() for line in soup.get_text().split("\n"))
 
 
 def without_quotes(text):
@@ -260,16 +311,7 @@ def without_quotes(text):
 def own_text(payload):
     """Return the html of what somebody wrote in a message, without what it answers"""
     html = "\n".join(texts(payload, "text/html"))
-    if html:
-        soup = BeautifulSoup(html, "html.parser")
-        for tag in soup.select(QUOTES):
-            tag.extract()
-        for bold in soup.find_all("b", string=re.compile(r"^\s*From:\s*$")):  # of Outlook. everything after that is not theirs
-            if re.search(r"\b(?:Sent|Date):", bold.parent.get_text(" ")):
-                for rest in bold.parent.find_all_next(string=True):
-                    rest.extract()
-        return FOOTER.sub("", str(soup))
-    text = "\n".join(texts(payload, "text/plain")).replace("\r\n", "\n")
+    text = to_lines(html) if html else "\n".join(texts(payload, "text/plain")).replace("\r\n", "\n")
     return escape(without_quotes(REST.sub("", FOOTER.sub("", text))))
 
 

@@ -546,7 +546,13 @@ class Google:
                 return result
         raise GoogleError(f"{what} was not finished after {WAIT} seconds", uncertain=True)
 
-    def create_group(self, address, name, customer):
+    def describe_group(self, group):
+        return self.call("GET", f"{IDENTITY}/{group}").get("description", "")
+
+    def change_group(self, group, description):
+        self.call("PATCH", f"{IDENTITY}/{group}", {"description": description}, updateMask="description")
+
+    def create_group(self, address, name, customer, description=""):
         """Returns the resource name of the group, or None if Google didn't say it. customer is what customer() returns"""
         def is_there():
             try:
@@ -556,7 +562,8 @@ class Google:
 
         try:
             operation = self.call("POST", f"{IDENTITY}/groups", {
-                "parent": customer, "groupKey": {"id": address}, "displayName": name, "labels": {GROUP_LABEL: ""}},
+                "parent": customer, "groupKey": {"id": address}, "displayName": name, "labels": {GROUP_LABEL: ""},
+                "description": description},
                 initialGroupConfig="WITH_INITIAL_OWNER")
         except GoogleError as e:
             if e.status == 403 and not e.disabled and not google_config().get("customer"):

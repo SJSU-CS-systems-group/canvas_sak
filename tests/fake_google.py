@@ -139,6 +139,8 @@ class FakeGoogle:
         self.existing_groups = dict(self.groups)
         self.members = {name: {} for name in self.groups}  # name of a group: {id of the member: (email, [roles])}
         self.allows_outside = True  # whether groups can have members from outside the school
+        self.hidden_groups = []  # the ones that the user can't see
+        self.private_members = set()  # names of groups that don't show who is in them
         self.removing = None  # what Google answers if it doesn't remove a member, or not yet
         self.aliases = {}  # another address: the one that Google shows
         self.mails = []  # what is in Gmail because of a group: {"id", "threadId", "labelIds", "internalDate", "payload"}
@@ -356,6 +358,8 @@ class FakeGoogle:
 
     def create_group(self, body, params):
         assert params == {"initialGroupConfig": "WITH_INITIAL_OWNER"}
+        if any(group["groupKey"] == body["groupKey"] for group in [*self.groups.values(), *self.hidden_groups]):
+            return self.response(409, {"error": {"code": 409, "message": "Error(2014): Entity already exists"}})
         if body["parent"] != "customers/C01":
             return self.response(403, {"error": {"code": 403, "message": f"not a domain of {body['parent']}"}})
         if "create" in self.operation_error:
@@ -392,12 +396,17 @@ class FakeGoogle:
         # Google doesn't say which of the two it is
         return self.response(403, {"error": {"code": 403, "message": f"Permission denied for resource {address} (or it may not exist)."}})
 
+    def change_group(self, body, params, id):
+        assert params == {"updateMask": "description"} and list(body) == ["description"]
+        self.groups[f"groups/{id}"].update(body)
+        return {"done": True, "response": {}}
+
     def find_member(self, group, email):
         email = self.aliases.get(email.lower(), email.lower())
         return next((id for id, (other, _) in self.members[f"groups/{group}"].items() if other.lower() == email), None)
 
     def get_members(self, body, params, group):
-        if f"groups/{group}" not in self.groups:
+        if f"groups/{group}" not in self.groups or f"groups/{group}" in self.private_members:
             return self.response(403, {"error": {"code": 403, "message": "Permission denied for membership resource (or it may not exist)."}})
         return self.page([{"name": f"groups/{group}/memberships/{id}", "preferredMemberKey": {"id": email}, "roles": [{"name": role} for role in roles]}
                           for id, (email, roles) in self.members[f"groups/{group}"].items()], "memberships", params)
@@ -683,6 +692,7 @@ class FakeGoogle:
         r"DELETE https://cloudidentity.googleapis.com/v1/groups/([^/]+)/memberships/([^/]+)": remove_member,
         r"GET https://gmail.googleapis.com/gmail/v1/users/me/messages/([^/]+)": get_message,
         r"GET https://cloudidentity.googleapis.com/v1/groups/([^/]+)": get_group,
+        r"PATCH https://cloudidentity.googleapis.com/v1/groups/([^/]+)": change_group,
         r"GET https://cloudidentity.googleapis.com/v1/groups:lookup": lookup_group,
         r"POST https://cloudidentity.googleapis.com/v1/groups": create_group,
         r"DELETE https://cloudidentity.googleapis.com/v1/groups/([^/]+)": delete_group,

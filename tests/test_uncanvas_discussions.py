@@ -2,20 +2,23 @@
 # ruff: noqa: F811, the fixtures have the names of the parameters
 
 import datetime
+import os
 import re
 
 import pytest
 from bs4 import BeautifulSoup
 
 from canvas_sak.commands.grade_discussion import grade_discussion
+from canvas_sak.commands.update_assignment import update_assignment
 from canvas_sak.uncanvas import google
 from canvas_sak.uncanvas.course import now, to_utc
-from canvas_sak.uncanvas.discussions import own_text
+from canvas_sak.uncanvas.discussions import decode, own_text
 from canvas_sak.uncanvas.gradebook import ROSTER
 from canvas_sak.uncanvas.site import build_site
 from canvas_sak.uncanvas.sync import sync
 from tests.fake_google import payload_of
-from tests.test_uncanvas_gradebook import command, course, fake, fill, run, scores  # noqa: F401, two are fixtures
+from tests.local_course import LocalCourse
+from tests.test_uncanvas_gradebook import ROSTER_ROWS, command, course, fake, fill, run, scores  # noqa: F401, two are fixtures
 
 GROUP = "cs-1-discussions@school.edu"
 ANN, BOB, CY, TESS = "Ann@school.test", "bob@school.test", "cy@school.test", "tess@school.test"
@@ -112,6 +115,44 @@ class TestGroup:
             assert result.exit_code == 1 and f"there is a group {GROUP} already" in result.output and "--group" in result.output
         assert "friend@school.edu" in members(fake)
 
+    def test_group_that_is_hidden(self, fake, course):
+        """Google then says that there is none, until somebody wants to make it"""
+        course.create_discussion_topic(title="Week 1", message="x")
+        fake.hidden_groups = [{"groupKey": {"id": GROUP}}]
+        result = run(sync, course, "--no-dryrun")
+        assert result.exit_code == 1 and f"there is a group {GROUP} already" in result.output and "--group" in result.output
+
+    def test_group_that_does_not_show_who_is_in_it(self, fake, course):
+        course.create_discussion_topic(title="Week 1", message="x")
+        fake.private_members = {google.connect(["groups"]).create_group(GROUP, "x", "customers/C01")}
+        for args in (), ("--no-dryrun",):
+            result = run(sync, course, *args)
+            assert result.exit_code == 1 and f"there is a group {GROUP} already" in result.output and "--group" in result.output
+
+    def test_group_of_another_course(self, fake, course, tmp_path):
+        """it can have the same name in another organization. each would remove the students of the other"""
+        course.create_discussion_topic(title="Week 1", message="x")
+        update(course)
+        other = LocalCourse(8, tmp_path / "other")
+        other.checkout = course.checkout
+        other.saved = []
+        other.create_discussion_topic(title="Week 1", message="x")
+        result = run(sync, other, "--no-dryrun")
+        assert result.exit_code == 1 and "another course" in result.output and "--group" in result.output
+        assert "group" not in other.reopen().settings
+
+    @pytest.mark.parametrize("roles, is_fine", [(["OWNER", "MEMBER"], True), (["MANAGER", "MEMBER"], True), (["MEMBER"], False)])
+    def test_group_from_the_school(self, fake, course, roles, is_fine):
+        """somebody else manages it too"""
+        course.create_discussion_topic(title="Week 1", message="x")
+        group = google.connect(["groups"]).create_group(GROUP, "x", "customers/C01")
+        fake.members[group] = {"1": ("it@school.edu", ["OWNER", "MEMBER"]), "2": ("Prof@school.edu", roles)}
+        result = run(sync, course, "--no-dryrun")
+        assert (result.exit_code == 0) == is_fine and is_fine or "you have to be an owner or manager" in result.output
+        if is_fine:
+            update(course)
+            assert members(fake) == {"it@school.edu", "Prof@school.edu", ANN, BOB, CY, TESS}
+
     def test_group_that_was_made_by_hand(self, fake, course):
         """for a school where only some people can make one, or if the answer of Google got lost"""
         course.create_discussion_topic(title="Week 1", message="x")
@@ -171,6 +212,25 @@ class TestMembers:
         result = run(sync, course, "--no-dryrun")
         assert "no students yet" in result.output and members(fake) == before
 
+    @pytest.mark.parametrize("is_empty", [True, False])
+    def test_nobody_to_post_to(self, fake, course, is_empty):
+        """who gets in later doesn't get the mail"""
+        course.create_discussion_topic(title="Week 1", message="x")
+        update(course)
+        if is_empty:
+            fill(course, ROSTER, [[None] * 6] * 4)
+        else:
+            fake.allows_outside = False
+        for args in (), ("--no-dryrun",):
+            result = run(sync, course, *args)
+            # the preview can't know who Google doesn't take
+            assert result.exit_code == 0 and ("when somebody is in the group" in result.output or not is_empty and not args)
+        assert not fake.mails
+        fake.allows_outside = True
+        fill(course, ROSTER, ROSTER_ROWS)
+        update(course)
+        assert len(fake.mails) == 1
+
     def test_other_address(self, fake, course, discuss):
         """Google can show another address of the same person"""
         fake.aliases = {ANN.lower(): "ann.ames@school.test"}
@@ -208,10 +268,42 @@ class TestPosts:
         headers = {h["name"]: h["value"] for h in mail["payload"]["headers"]}
         assert headers["To"] == headers["Reply-To"] == GROUP and headers["Subject"] == "Week 1: Käse & co"
         topic, = course.get_discussion_topics()
-        for text in map(own_text.__globals__["decode"], mail["payload"]["parts"]):
+        for text in map(decode, mail["payload"]["parts"]):
             assert "broke" in text and "SECRET" not in text and "pages/other" not in text
             assert "https://pages.test/course7/pages/notes.html" in text and topic.html_url in text
         assert list(course.reopen().settings["threads"]) == [topic.id]
+
+    def test_due_dates(self, fake, course, discuss):
+        """a section can have its own"""
+        discuss("One", due_at="2026-09-05T18:00:00Z")
+        topic = course.create_discussion_topic(title="Two", message="x", assignment={"due_at": at(3)})
+        course.get_assignment(topic.assignment_id).create_override({"course_section_id": course.get_sections()[0].id, "due_at": at(9)})
+        update(course)
+        one, two = (decode(mail["payload"]["parts"][0]) for mail in fake.mails)
+        assert "due Sep 5, 2026, 11:00 AM" in one and "due" not in two
+
+    def test_dates_of_the_last_semester(self, fake, course, discuss):
+        """set-due-dates only changes the ones of the assignment"""
+        discuss("Other")
+        course.create_discussion_topic(title="Week 1", message="x", delayed_post_at=at(-9000), lock_at=at(-8000), assignment={"due_at": at(5)})
+        update(course)
+        assert len(fake.mails) == 2
+
+    def test_published_with_its_assignment(self, fake, course, discuss):
+        """there is no command to change a discussion"""
+        discuss("Other")
+        course.create_discussion_topic(title="Week 1", message="x", published=False, assignment={"points_possible": 2})
+        update(course)
+        assert len(fake.mails) == 1 and run(update_assignment, course, "Week 1", "--published").exit_code == 0
+        update(course)
+        assert len(fake.mails) == 2
+        # also if somebody does it on GitHub
+        path = os.path.join(course.directory, course.get_discussion_topics()[1].assignment.path)
+        with open(path) as fd:
+            text = fd.read()
+        with open(path, "w") as fd:
+            fd.write(text.replace("published: true", "published: false"))
+        assert not course.reopen().get_discussion_topics()[1].published
 
     @pytest.mark.parametrize("settings", [
         {"delayed_post_at": at(5)}, {"published": False}, {"lock_at": at(-5)}, {"assignment": {"unlock_at": at(5)}},
@@ -411,6 +503,9 @@ class TestOwnText:
         '<div>mine</div><div id="ms-outlook-mobile-signature">QUOTED</div><hr><div id="divRplyFwdMsg">QUOTED</div><div>QUOTED</div>',
         '<div class="WordSection1"><p>mine</p><div><div style="border-top:solid"><p><b>From:</b> Ann<br><b>Sent:</b> QUOTED</p></div></div>'
         '<p>QUOTED</p>QUOTED</div>QUOTED',
+        '<div dir="ltr">mine</div><div dir="ltr"><br>On Jan 1, 2027, at 3:04 PM, Ann Ames &lt;<a href="mailto:a@school.test">a@school.test</a>&gt;\n'
+        'wrote:<br><br></div><blockquote type="cite">QUOTED</blockquote>',
+        '<div>mine<br>On Fri, Jan 1, 2027 Ann wrote:<br><blockquote class="gmail_quote">QUOTED</blockquote></div>',
         '<style>QUOTED</style><div>mine</div><p></p>\n\n-- <br />\nYou received this message because QUOTED<br />\nTo unsubscribe <a href="mailto:cs-1+unsubscribe@school.edu">cs-1+unsubscribe@school.edu</a>.<br />\n'])
     def test_html(self, html):
         assert self.read("QUOTED", html) == "mine"
