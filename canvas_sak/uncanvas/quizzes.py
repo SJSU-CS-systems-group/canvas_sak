@@ -324,14 +324,16 @@ def explain(quiz, changes):
     if "quiz_type" in changes:
         if quiz.is_graded != (assignment.grading_type != "not_graded"):
             assignment.edit({"grading_type": "points" if quiz.is_graded else "not_graded"})
+        has_no_points = False
         if quiz.quiz_type == "assignment":
             try:
-                if not has_points(google.connect(["files"]).read_questions(assignment.form["id"])):
-                    warn_points(quiz)
+                has_no_points = not has_points(google.connect(["files"]).read_questions(assignment.form["id"]))
             except google.GoogleError as e:
                 if e.status != 404:
                     raise
                 warn_gone_form(quiz.title)
+        if has_no_points:
+            warn_points(quiz)
         elif quiz.is_graded and not assignment.points_possible:
             warn(f"{quiz.title} has no points yet. give it some with update-assignment --points")
     if "allowed_attempts" in changes:

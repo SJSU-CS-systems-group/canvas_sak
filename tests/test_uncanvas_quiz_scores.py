@@ -457,6 +457,13 @@ class TestUpdateQuiz:
         update(course)
         assert quiz.grading_type == "points" and column(course)["Ann"] == 3
 
+    def test_quiz_without_points(self, course, make):
+        """the questions have some, but it would not count for anything"""
+        quiz = make(SHORT, quiz_type="practice_quiz")
+        quiz.edit({"points_possible": None})
+        result = run(update_quiz, course, "Week", "--quiz-type", "assignment")
+        assert result.exit_code == 0 and "has no points yet. give it some with update-assignment --points" in result.output
+
     def test_survey_without_points(self, course, make):
         quiz = make(SHORT, quiz_type="survey")
         output = run(update_quiz, course, "Week", "--quiz-type", "assignment").output
