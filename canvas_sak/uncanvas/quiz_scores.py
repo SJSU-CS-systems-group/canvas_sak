@@ -23,17 +23,21 @@ class QuizSubmission:
         entries = self.gradebook.entries(QUIZ_SCORES, COLUMNS, user_id, self.assignment.id)
         self.entry = {name: entries[0][name] for name in COLUMNS} if entries else dict.fromkeys(COLUMNS)
         self.fudge_points = self.entry["Fudge points"] or 0
+        if not isinstance(self.fudge_points, (int, float)):
+            raise CourseError(f"row {entries[0]['Row']} of Quiz scores in the gradebook has Fudge points that are not a number: {self.fudge_points}")
+        # Google keeps the answers to questions that were deleted
+        self.answers = [{id: answer for id, answer in response.get("answers", {}).items() if id in questions} for response in responses]
         self.score = self.read_score(questions)
 
     def read_score(self, questions):
         """Return the score, or None if somebody has to grade it first"""
         if self.quiz.quiz_type == "graded_survey":  # everybody who answers gets all of the points
             return self.assignment.points_possible or 0
-        responses = self.responses[-1:] if self.quiz.scoring_policy == "keep_latest" else self.responses
-        if any(needs_grading(questions.get(id), answer) for response in responses for id, answer in response.get("answers", {}).items()):
+        answers = self.answers[-1:] if self.quiz.scoring_policy == "keep_latest" else self.answers
+        if any(needs_grading(questions[id], answer) for response in answers for id, answer in response.items()):
             return None
         # Google leaves out a score of 0
-        scores = [response.get("totalScore", 0) / self.assignment.form.get("scale", 1) for response in responses]
+        scores = [response.get("totalScore", 0) / self.assignment.form.get("scale", 1) for response in self.responses]
         return round(POLICIES.get(self.quiz.scoring_policy, max)(scores), 2)
 
     @property
@@ -74,7 +78,7 @@ class QuizSubmission:
         """for the command quiz. Google only has what was handed in, and not when each question was answered"""
         # the answers of canvas are html
         return [SimpleNamespace(event_type="question_answered", event_data=[
-            {"quiz_question_id": int(id, 16), "answer": html.escape(text_of(answer))} for id, answer in self.responses[-1].get("answers", {}).items()])]
+            {"quiz_question_id": int(id, 16), "answer": html.escape(text_of(answer))} for id, answer in self.answers[-1].items()])]
 
 
 def text_of(answer):
@@ -84,7 +88,7 @@ def text_of(answer):
 
 def needs_grading(question, answer):
     """Whether nobody gave points for an answer that Google can't grade. it says the same about 0 points, but not if there is feedback"""
-    return bool(question and question.points and not question.has_key and not {"score", "feedback"}.intersection(answer.get("grade", {})))
+    return bool(question.points and not question.has_key and not {"score", "feedback"}.intersection(answer.get("grade", {})))
 
 
 def form_id(quiz):
@@ -130,7 +134,7 @@ def sync_scores(course, dryrun):
     is_outdated = False
     for quiz in course.get_quizzes():
         assignment = quiz.assignment
-        if not (assignment and assignment.form and assignment.published and quiz.is_graded):
+        if not (assignment and assignment.form and assignment.published and assignment.grading_type != "not_graded"):
             continue
         try:
             submissions = read_submissions(quiz)

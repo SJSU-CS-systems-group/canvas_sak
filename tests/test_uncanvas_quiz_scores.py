@@ -176,6 +176,21 @@ class TestSync:
         sheet = next(fake.sheets[id][1].table() for id, file in fake.files.items() if file["name"].endswith("grades of Ann Ames"))
         assert any("Week 1" in row and 2 in row for row in sheet)
 
+    def test_mistake_in_the_fudge_points(self, fake, course, make):
+        quiz = make(CHOICE)
+        fake.answer(quiz.form["id"], ANN, "2026-09-02T10:00:00Z", RIGHT)
+        update(course)
+        course.tab(QUIZ_SCORES).cells[1, course.tab(QUIZ_SCORES).table()[0].index("Fudge points")] = "one"
+        result = run(sync, course, "--no-dryrun")
+        assert result.exit_code == 1 and "row 2 of Quiz scores in the gradebook has Fudge points that are not a number: one" in result.output
+
+    def test_grading_type(self, fake, course, make):
+        """somebody decides that it doesn't count, with update-assignment"""
+        quiz = make(CHOICE)
+        quiz.edit({"grading_type": "not_graded"})
+        fake.answer(quiz.form["id"], ANN, "2026-09-02T10:00:00Z", RIGHT)
+        assert "scores of" not in update(course) and column(course)["Ann"] is None
+
     def test_not_published_any_more(self, fake, course, make):
         quiz = make(CHOICE)
         fake.answer(quiz.form["id"], ANN, "2026-09-02T10:00:00Z", RIGHT)
@@ -243,6 +258,14 @@ class TestQuiz:
         assert "    1 00:00 Ann Ames sockets" in result.output and "    2 00:00 Ann Ames x, z" in result.output
         assert "    3 00:00 Ann Ames second line" in result.output and "first" not in result.output and "Bob" not in result.output
         assert "1 00:00 Bob Bell bind Which call makes a socket?" in run(quiz_command, course, "Week", "--show-question").output
+
+    def test_question_that_was_deleted(self, fake, course, make):
+        """Google still has the answers to it"""
+        quiz = make(CHOICE, ESSAY)
+        fake.answer(quiz.form["id"], ANN, "2026-09-02T10:00:00Z", RIGHT, "why")
+        del form_of(fake, quiz)["items"][0]
+        result = run(quiz_command, course, "Week")
+        assert result.exit_code == 0 and "    1 00:00 Ann Ames why" in result.output and RIGHT not in result.output
 
     def test_nobody(self, course, make):
         make(CHOICE)
