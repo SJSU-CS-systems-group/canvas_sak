@@ -143,6 +143,7 @@ class FakeGoogle:
         self.private_members = set()  # names of groups that don't show who is in them
         self.removing = None  # what Google answers if it doesn't remove a member, or not yet
         self.aliases = {}  # another address: the one that Google shows
+        self.parts = {}  # id: the content of a part of a mail that is too long to be in it
         self.mails = []  # what is in Gmail because of a group: {"id", "threadId", "labelIds", "internalDate", "payload"}
 
     def request(self, method, url, json=None, params=None, timeout=None):
@@ -618,6 +619,15 @@ class FakeGoogle:
         self.add_mail(message, time, list(labels))
         return len(self.mails) - 1
 
+    def keep(self, data):
+        """Return the id of a part that is not in the message itself"""
+        self.parts[str(len(self.parts))] = data
+        return str(len(self.parts) - 1)
+
+    def get_part(self, body, params, message, id):
+        assert any(mail["id"] == message for mail in self.mails)
+        return {"size": 9, "data": self.parts[id]}
+
     def get_message(self, body, params, id):
         mail = next(mail for mail in self.mails if mail["id"] == id)
         assert params == {"format": "metadata", "metadataHeaders": "Message-ID"}
@@ -691,6 +701,7 @@ class FakeGoogle:
         r"GET https://cloudidentity.googleapis.com/v1/groups/([^/]+)/memberships:lookup": lookup_member,
         r"DELETE https://cloudidentity.googleapis.com/v1/groups/([^/]+)/memberships/([^/]+)": remove_member,
         r"GET https://gmail.googleapis.com/gmail/v1/users/me/messages/([^/]+)": get_message,
+        r"GET https://gmail.googleapis.com/gmail/v1/users/me/messages/([^/]+)/attachments/([^/]+)": get_part,
         r"GET https://cloudidentity.googleapis.com/v1/groups/([^/]+)": get_group,
         r"PATCH https://cloudidentity.googleapis.com/v1/groups/([^/]+)": change_group,
         r"GET https://cloudidentity.googleapis.com/v1/groups:lookup": lookup_group,

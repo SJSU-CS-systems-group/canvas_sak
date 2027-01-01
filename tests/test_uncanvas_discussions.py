@@ -425,6 +425,17 @@ class TestGrades:
         command(course, grade_discussion, "Week", "--no-dryrun")
         assert grades(course) == {"Ann": 1, "Bob": 1, "=Cy(1)": 0}
 
+    def test_long_text(self, fake, course, discuss):
+        """Gmail only says where it is"""
+        discuss()
+        fake.reply(ANN, at(-2), TEXT, html=f"<p>{TEXT}</p>")
+        fake.reply(BOB, at(-2), TEXT)
+        for mail in fake.mails[1:]:
+            for part in mail["payload"].get("parts") or [mail["payload"]]:
+                part["body"] = {"attachmentId": fake.keep(part["body"]["data"]), "size": 9}
+        command(course, grade_discussion, "Week", "--no-dryrun")
+        assert grades(course) == {"Ann": 1, "Bob": 1, "=Cy(1)": 0}
+
     def test_unknown_address(self, fake, course, discuss):
         discuss()
         fake.reply("ann@gmail.test", at(-2), TEXT)
@@ -476,6 +487,13 @@ class TestOwnText:
         "mine\n________________________________\nFrom: Ann\nSent: Friday\nQUOTED\n", "mine\r\n\r\nFrom: Ann\r\nSent: Friday\r\nQUOTED\r\n"])
     def test_text(self, text):
         assert self.read(text.format(QUOTE=QUOTE, FOOTER=FOOTER)) == "mine"
+
+    @pytest.mark.parametrize("text", [
+        "cable 42\nOn Friday Ann wrote:\n> QUOTED\n", "cable 42\nAnn <ann@school.test> writes:\n> QUOTED\n",
+        "From: here to there\ncable 42\n\nFrom: Ann\nSent: Friday\nQUOTED\n"])
+    def test_text_that_looks_like_an_introduction(self, text):
+        own = self.read(text)
+        assert "cable 42" in own and "QUOTED" not in own and "Ann" not in own
 
     @pytest.mark.parametrize("name", ["old.eml", None])
     def test_attached_mail(self, name):

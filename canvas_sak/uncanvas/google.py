@@ -600,7 +600,16 @@ class Google:
             {"includeSpamTrash": "true"} if everywhere else {}))]
 
     def read_messages(self, thread):
-        return self.call("GET", f"{GMAIL}/threads/{thread}", result="messages", format="full")
+        messages = self.call("GET", f"{GMAIL}/threads/{thread}", result="messages", format="full")
+        for message in messages:
+            parts = [message["payload"]]
+            for part in parts:
+                parts += part.get("parts", [])
+                body = part.get("body", {})
+                # a long text is not in the message
+                if part.get("mimeType", "").startswith("text/") and not part.get("filename") and "attachmentId" in body and "data" not in body:
+                    body["data"] = self.call("GET", f"{GMAIL}/messages/{message['id']}/attachments/{body['attachmentId']}", result="data")
+        return messages
 
     def read_thread(self, id):
         """Return the subject, and when the last message came, in milliseconds"""
