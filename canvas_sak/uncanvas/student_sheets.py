@@ -31,13 +31,14 @@ def digest(rows):
     return hashlib.sha256(json.dumps(rows).encode()).hexdigest()
 
 
-def due_date(assignment, person):
-    """Return the due date of a student, as canvas chooses it: the latest one of their sections that have their own, which
-    can be None for never. the general one is only for those without"""
+def date_for(assignment, person, name):
+    """Return the due_at or lock_at of a student, as canvas chooses it: the latest one of their sections that have their
+    own, which can be None for never. the general one is only for those without"""
     sections = {enrollment["course_section_id"] for enrollment in person.enrollments
                 if enrollment["type"] == "StudentEnrollment"}
-    dates = [override["due_at"] for override in assignment.overrides
-             if "due_at" in override and override.get("course_section_id") and override["course_section_id"] in sections] or [assignment.due_at]
+    dates = [override[name] for override in assignment.overrides
+             if name in override and override.get("course_section_id") and override["course_section_id"] in sections] or [
+             getattr(assignment, name)]
     return max(dates) if all(dates) else None
 
 
@@ -85,7 +86,7 @@ class StudentSheets:
             if not self.gradebook.counts(assignment):
                 group = f"{group} (not in the score)".strip()
             for submission in assignment.get_submissions():
-                due = due_date(assignment, students[submission.user_id])
+                due = date_for(assignment, students[submission.user_id], "due_at")
                 is_number = submission.score is not None and assignment.grading_type not in ("percent", "pass_fail")
                 contents[submission.user_id].append([
                     assignment.name, group, due and show_date(due, self.course.zone), assignment.points_possible,

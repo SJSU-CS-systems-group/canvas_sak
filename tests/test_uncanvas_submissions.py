@@ -1,12 +1,19 @@
 """What students hand in with uncanvas-sak. GitHub and Google are fakes, the repos are real ones in a directory"""
 
+import datetime
+import io
+import zipfile
+from types import SimpleNamespace
+
 import pytest
 
 pytest.importorskip("gh_class_sak")
 
-from gh_class_sak import meta_store  # noqa: E402
+from gh_class_sak import github_api, meta_store  # noqa: E402
 
-from canvas_sak.uncanvas import repo  # noqa: E402
+from canvas_sak.commands.code_similarity import code_similarity  # noqa: E402
+from canvas_sak.commands.download_submissions import download_submissions  # noqa: E402
+from canvas_sak.uncanvas import repo, submissions  # noqa: E402
 from canvas_sak.uncanvas.gradebook import ROSTER  # noqa: E402
 from canvas_sak.uncanvas.sync import sync  # noqa: E402
 from tests.fake_github import FakeGitHub, git  # noqa: E402
@@ -125,3 +132,102 @@ class TestSync:
         records.write({"course_7/classroom.ini": "[CLASSROOM]\nprotection = maybe\n"})
         result = run(sync, course, "--no-dryrun")
         assert "protection must be one of" in result.output and result.exit_code == 0
+
+
+def zipped(**files):
+    """as GitHub does it: everything is in a directory"""
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as z:
+        for name, text in files.items():
+            z.writestr(f"school-repo-1234/{name}.py", text)
+    return data.getvalue()
+
+
+@pytest.fixture
+def repos(records, monkeypatch):
+    """Ann and Bob have a repo for Lab 1, and a team has one for the midterm. there is a push each day"""
+    records.write({"course_7/lab-1.tsv": "ann ann@school.test/a https://github.com/school/c7-lab-1-ann 1\n"
+                                         "bob bob@school.test/b https://github.com/school/c7-lab-1-bob 2\ncy cy@school.test/ - -\n",
+                   "course_7/midterm.tsv": "team ann@school.test/a,bob@school.test/b https://github.com/school/c7-midterm-team 3\n"})
+    repos = {id: SimpleNamespace(id=id, name=name, full_name=f"school/{name}", private=True, default_branch="main",
+                                 url=f"https://api.github.com/repos/school/{name}", get_commits=lambda until: [])
+             for id, name in ((1, "c7-lab-1-ann"), (2, "c7-lab-1-bob"), (3, "c7-midterm-team"))}
+    for r in repos.values():
+        r.pushes = [SimpleNamespace(timestamp=datetime.datetime(2026, 2, day, 12, tzinfo=datetime.timezone.utc), after=f"{r.id}day{day}")
+                    for day in range(9, 0, -1)]
+    asked = []
+
+    def get(url, headers, **kwargs):
+        assert headers == {"Authorization": "Bearer t"}
+        asked.append(url)
+        return SimpleNamespace(status_code=200, content=zipped(main=url))
+    monkeypatch.setattr(submissions, "find_repo", repos.get)
+    monkeypatch.setattr(github_api, "branch_pushes", lambda repo, branch: repo.pushes)
+    monkeypatch.setattr(submissions.requests, "get", get)
+    repos["asked"] = asked
+    return repos
+
+
+class TestDownload:
+    def download(self, course, tmp_path, monkeypatch, *args):  # noqa: F811
+        """Return {student: commit}"""
+        monkeypatch.chdir(tmp_path)
+        result = run(download_submissions, course, *(args or ("Lab 1",)), "--no-dryrun")
+        assert result.exit_code == 0, result.output
+        self.output = result.output
+        found = {}
+        for path in tmp_path.glob("*/*/submission1.zip"):
+            z = zipfile.ZipFile(path)
+            found[path.parent.name] = z.read(z.namelist()[0]).decode().rpartition("/")[2]
+        return found
+
+    @pytest.mark.parametrize("dates, ann, bob", [
+        ({}, "1day9", "2day9"),
+        ({"due_at": "2026-02-05T08:00:00Z"}, "1day4", "2day4"),
+        ({"due_at": "2026-02-05T08:00:00Z", "lock_at": "2026-02-07T12:00:00Z"}, "1day7", "2day7"),
+        ({"due_at": "2026-02-05T08:00:00Z", "overrides": [{"course_section_id": "B", "due_at": "2026-02-03T08:00:00Z"}]}, "1day4", "2day2"),
+        ({"due_at": "2026-02-05T08:00:00Z", "overrides": [{"course_section_id": "B", "due_at": None}]}, "1day4", "2day9")])
+    def test_what_was_there_at_the_deadline(self, course, repos, tmp_path, monkeypatch, dates, ann, bob):  # noqa: F811
+        b = course.get_sections()[1].id
+        for override in dates.get("overrides", []):
+            override["course_section_id"] = b
+        course.get_assignments()[0].edit(dates)
+        assert self.download(course, tmp_path, monkeypatch) == {"Ann_Ames": ann, "Bob_Bell": bob}
+
+    def test_teams(self, course, repos, tmp_path, monkeypatch):  # noqa: F811
+        """everybody in it handed in the same. the one with more time counts"""
+        course.get_assignments()[1].edit({"due_at": "2026-02-05T08:00:00Z", "overrides": [
+            {"course_section_id": course.get_sections()[1].id, "due_at": "2026-02-06T08:00:00Z"}]})
+        assert self.download(course, tmp_path, monkeypatch, "Midterm") == {"Ann_Ames": "3day5", "Bob_Bell": "3day5"}
+
+    def test_nothing_before_the_deadline(self, course, repos, tmp_path, monkeypatch):  # noqa: F811
+        course.get_assignments()[0].edit({"due_at": "2026-01-05T08:00:00Z"})
+        assert self.download(course, tmp_path, monkeypatch) == {} and not repos["asked"]
+
+    def test_a_repo_that_is_gone(self, course, repos, tmp_path, monkeypatch):  # noqa: F811
+        del repos[1]
+        assert self.download(course, tmp_path, monkeypatch) == {"Bob_Bell": "2day9"}
+        assert "the repo of ann is gone" in self.output
+
+    def test_no_times_of_pushes(self, course, repos, tmp_path, monkeypatch):  # noqa: F811
+        """then the dates of the commits are all there is"""
+        repos[1].pushes = []
+        repos[1].get_commits = lambda until: [SimpleNamespace(sha="1commit"), SimpleNamespace(sha="older")]
+        assert self.download(course, tmp_path, monkeypatch)["Ann_Ames"] == "1commit"
+        assert "c7-lab-1-ann" in self.output and "students can change" in self.output
+
+    def test_students_with_the_same_name(self, course, repos, tmp_path, monkeypatch):  # noqa: F811
+        course.tab(ROSTER).cells[2, 0] = "Ann Ames"
+        assert sorted(self.download(course, tmp_path, monkeypatch).values()) == ["1day9", "2day9"]
+
+    def test_no_records(self, course, github, tmp_path, monkeypatch):  # noqa: F811
+        monkeypatch.chdir(tmp_path)
+        result = run(download_submissions, course, "Lab 1", "--no-dryrun")
+        assert result.exit_code == 1 and "gh-class-sak course init" in result.output
+
+    def test_code_similarity(self, course, repos, tmp_path, monkeypatch):  # noqa: F811
+        (tmp_path / "config.ini").write_text("[MOSS]\nuserid = 1\n")
+        monkeypatch.setitem(code_similarity.callback.__globals__, "config_ini", str(tmp_path / "config.ini"))
+        result = run(code_similarity, course, "Lab 1", "py")
+        assert result.exit_code == 0, result.output
+        assert "Ann_Ames/school-repo-1234/main.py" in result.output and "would upload 2 files to MOSS" in result.output

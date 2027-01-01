@@ -246,6 +246,14 @@ class Submission:
     def submission_comments(self):
         return self.gradebook.comments(self.user_id, self.assignment_id)
 
+    @property
+    def attachments(self):
+        """what the student handed in"""
+        from canvas_sak.uncanvas.submissions import handed_in
+        if self.assignment_id not in self.gradebook.handed_in:
+            self.gradebook.handed_in[self.assignment_id] = handed_in(self.assignment)
+        return self.gradebook.handed_in[self.assignment_id].get(self.user_id, [])
+
     @cached_property
     def rubric_assessment(self):
         return self.gradebook.rubric_scores(self.user_id, self.assignment_id)
@@ -273,6 +281,7 @@ class Gradebook:
         self.new_rubric_scores = {}  # (email, assignment id, criterion id): {"points", "comments"}
         self._google = self._tables = None
         self._entries = {}  # the rows that entries() found in the tables
+        self.handed_in = {}  # assignment id: {email: [attachments]}
 
     # Google
 

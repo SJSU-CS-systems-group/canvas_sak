@@ -12,8 +12,8 @@ from canvas_sak.host import use_host
 from canvas_sak.uncanvas.setup import check_setup
 
 # the commands that work. the others need the parts that are in Google
-READY = {"announcement", "archive-inbox", "collect-reference-info", "derive-assignment-score", "download-course-content",
-         "export-letter-grade", "export-to-md", "help-me-setup", "list-courses", "list-due-dates", "list-grades",
+READY = {"announcement", "archive-inbox", "code-similarity", "collect-reference-info", "derive-assignment-score",
+         "download-course-content", "download-submissions", "export-letter-grade", "export-to-md", "help-me-setup", "list-courses", "list-due-dates", "list-grades",
          "list-students", "message-students", "rubrics", "set-course-image", "set-due-dates", "set-letter-grade", "settings-navigation",
          "todo", "update-assignment", "update-assignment-groups", "upload-assignment-grades", "upload-course-content",
          "validate-course-setup"}
@@ -53,6 +53,16 @@ class Uncanvas:
     @staticmethod
     def fetch_group_scores(canvas, course):  # canvas-sak needs the parameter canvas, this does not
         return course.gradebook.group_scores()
+
+    @staticmethod
+    def fetch_submissions(canvas, assignment):  # canvas-sak needs the parameter canvas, this does not
+        from canvas_sak.uncanvas.submissions import fetch_submissions
+        return fetch_submissions(assignment)
+
+    @staticmethod
+    def fetch_attachment(url):
+        from canvas_sak.uncanvas.submissions import fetch_attachment
+        return fetch_attachment(url)
 
     @staticmethod
     def ignore_todo_item(item):

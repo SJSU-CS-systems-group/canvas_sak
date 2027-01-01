@@ -6,10 +6,14 @@ makes the repos."""
 
 import os
 import re
+from types import SimpleNamespace
 
-from canvas_sak.core import info, warn
+import requests
+
+from canvas_sak.core import error, info, warn
 from canvas_sak.uncanvas import repo
-from canvas_sak.uncanvas.course import CourseError, write_file
+from canvas_sak.uncanvas.course import CourseError, now, parse_utc, write_file
+from canvas_sak.uncanvas.student_sheets import date_for
 
 HANDED_IN = {"online_upload", "online_url", "online_text_entry"}
 
@@ -48,6 +52,12 @@ class Records:
         except (RuntimeError, ValueError, self.store.ConfigParserError) as e:
             raise CourseError(f"the records of gh-class-sak for {self.name} in {self.org} can't be read: {e}")
         return self.data is not None
+
+    @property
+    def advice(self):
+        """what to do if there are none"""
+        return ("gh-class-sak doesn't know the course yet. tell it with: "
+                f'gh-class-sak course init "{self.course.name}" --org {self.org}')
 
     def find(self, assignment):
         """Return the name that an assignment has there, or None"""
@@ -105,8 +115,7 @@ def sync_records(course, dryrun):
         return
     records = Records(course)
     if not records.open():
-        info(f"students can hand in {len(assignments)} assignments with GitHub, but gh-class-sak doesn't know the course yet. "
-             f'tell it with: gh-class-sak course init "{course.name}" --org {records.org}')
+        info(f"students can hand in {len(assignments)} assignments with GitHub, but {records.advice}")
         return
     students = list(course.gradebook.students().values())
     changed = {}
@@ -125,3 +134,84 @@ def sync_records(course, dryrun):
     if changed and not dryrun:
         records.save(changed)
         info(f"make the repos with: gh-class-sak sync {records.name} --org {records.org} --apply")
+
+
+def find_repo(id):
+    """Return the repo with an id, whatever its name is now, or None"""
+    from gh_class_sak.core import get_github
+    from gh_class_sak.github_api import get_repo_by_id
+    return get_repo_by_id(get_github(), id)
+
+
+def commit_at(student_repo, when):
+    """Return the commit that a repo had at a time, or None"""
+    from gh_class_sak.github_api import pushed_before
+    from github import GithubException
+    try:
+        pushed = pushed_before(student_repo, when)
+        if pushed:
+            return pushed[0] or None
+        commit = next(iter(student_repo.get_commits(until=when)), None)
+    except RuntimeError as e:
+        raise CourseError(f"{student_repo.full_name}: {e}")
+    except GithubException as e:
+        if e.status == 409:  # it is empty
+            return None
+        raise CourseError(f"{student_repo.full_name}: {e}")
+    if commit:
+        warn(f"GitHub doesn't know when somebody pushed to {student_repo.full_name}, so it is the last commit with a date before "
+             "the deadline. students can change that date")
+    return commit and commit.sha
+
+
+def deadline(assignment, people):
+    """Return when people could hand in something for the last time, or None. in a team the one with the most time counts"""
+    dates = [date_for(assignment, person, "lock_at") or date_for(assignment, person, "due_at") for person in people]
+    return max(dates) if all(dates) else None
+
+
+def handed_in(assignment):
+    """Return {email: [attachment]} of who handed in something: their repo as it was at the deadline"""
+    records = Records(assignment.course)
+    if not records.open():
+        raise CourseError(records.advice)
+    name = records.find(assignment)
+    if not name:
+        raise CourseError(f"gh-class-sak has no repos for {assignment.name}. it has: "
+                          f"{', '.join(records.data['assignments']) or 'nothing'}")
+    teams = {}
+    for person in assignment.course.gradebook.students().values():
+        there = records.place(records.data["assignments"][name], person)
+        if there and there[0]["repo_id"]:
+            teams.setdefault(there[0]["repo_id"], (there[0]["name"], []))[1].append(person)
+    found = {}
+    for id, (row, people) in teams.items():
+        student_repo = find_repo(id)
+        if not student_repo:
+            warn(f"the repo of {row} is gone")
+            continue
+        date = deadline(assignment, people)
+        sha = commit_at(student_repo, parse_utc(date) if date else now())
+        if sha:
+            for person in people:
+                found[person.id] = [SimpleNamespace(filename=f"{student_repo.name}.zip", url=f"{student_repo.url}/zipball/{sha}")]
+    return found
+
+
+def fetch_submissions(assignment):
+    """Return what download-submissions needs"""
+    names = {id: person.name for id, person in assignment.course.gradebook.students().items()}
+    several = {name for name in names.values() if list(names.values()).count(name) > 1}
+    return [{"name": f"{names[s.user_id]} {s.user_id}" if names[s.user_id] in several else names[s.user_id],
+             "attachments": [{"url": a.url, "displayName": a.filename} for a in s.attachments],
+             "comments": [{"comment": comment["comment"], "attachments": []} for comment in s.submission_comments]}
+            for s in assignment.get_submissions()]
+
+
+def fetch_attachment(url):
+    """Return the content, or None if it can't be fetched"""
+    response = requests.get(url, headers={"Authorization": f"Bearer {repo.token()}"}, timeout=300)
+    if response.status_code != 200:
+        error(f"error {response.status_code} fetching {url}")
+        return None
+    return response.content
