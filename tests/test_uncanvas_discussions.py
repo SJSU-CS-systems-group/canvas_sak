@@ -157,6 +157,17 @@ class TestGroup:
             update(course)
             assert members(fake) == {"it@school.edu", "Prof@school.edu", ANN, BOB, CY, TESS}
 
+    @pytest.mark.parametrize("is_error", [True, False])
+    def test_group_that_can_not_be_marked(self, fake, course, is_error):
+        """without the mark another course could use it too"""
+        course.create_discussion_topic(title="Week 1", message="x")
+        group = google.connect(["groups"]).create_group(GROUP, "x", "customers/C01")
+        fake.members[group] = {"2": ("prof@school.edu", ["OWNER", "MEMBER"])}
+        fake.changing = {"error": {"code": 9, "message": "not now"}} if is_error else {"name": "operations/1"}
+        result = run(sync, course, "--no-dryrun")
+        assert result.exit_code == 1 and ("not now" if is_error else "not finished") in result.output
+        assert "group" not in course.reopen().settings
+
     def test_group_of_another_teacher(self, fake, course):
         """who has no students in it yet"""
         course.create_discussion_topic(title="Week 1", message="x")
@@ -471,6 +482,18 @@ class TestGrades:
             mail["payload"]["headers"].append({"name": "In-Reply-To", "value": other["message_id"]})
         command(course, grade_discussion, "Week", "--no-dryrun")
         assert grades(course) == {"Ann": 1, "Bob": 1, "=Cy(1)": 1}
+
+    def test_titles_with_brackets(self, fake, course, discuss):
+        """they look like what a group puts in front of the subject"""
+        for title in "[Week 1] Reflection", "[Week 2] Reflection", "Reflection":
+            discuss(title)
+        for email, number, subject in ((ANN, 0, "Re: [cs-1] [Week 1] Reflection"), (BOB, 1, "[Week 2]  reflection"),
+                                       (CY, 2, "AW: [cs-1] Re: Reflection")):
+            fake.reply(email, at(-2), TEXT, number=number, subject=subject, is_linked=False)
+        output = command(course, grade_discussion, "Reflection", "--no-dryrun").output
+        assert "more than one" not in output
+        assert [grades(course, title) for title in ("[Week 1] Reflection", "[Week 2] Reflection", "Reflection")] == [
+            {"Ann": 1, "Bob": 0, "=Cy(1)": 0}, {"Ann": 0, "Bob": 1, "=Cy(1)": 0}, {"Ann": 0, "Bob": 0, "=Cy(1)": 1}]
 
     def test_new_title(self, fake, course, discuss):
         """what was posted still has the old one"""

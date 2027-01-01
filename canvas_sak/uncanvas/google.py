@@ -550,7 +550,8 @@ class Google:
         return self.call("GET", f"{IDENTITY}/{group}").get("description", "")
 
     def change_group(self, group, description):
-        self.call("PATCH", f"{IDENTITY}/{group}", {"description": description}, updateMask="description")
+        operation = self.call("PATCH", f"{IDENTITY}/{group}", {"description": description}, updateMask="description")
+        self.finish(operation, "changing the description of the group", lambda: {} if self.describe_group(group) == description else None)
 
     def create_group(self, address, name, customer, description=""):
         """Returns the resource name of the group, or None if Google didn't say it. customer is what customer() returns"""

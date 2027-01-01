@@ -329,9 +329,12 @@ def own_text(payload):
     return escape(without_quotes(REST.sub("", FOOTER.sub("", text))))
 
 
-def simple_subject(subject):
-    """Return it without what programs, and groups, put in front of it"""
-    return " ".join(re.sub(r"^(?:\s*(?:(?:re|aw|sv|antw|fwd?|wg)(?:\[\d+\])?\s*:|\[[^\]]*\]))+", "", subject, flags=re.IGNORECASE).split()).lower()
+def titles_in(subject):
+    """Yield what can be the title of the discussion: without more and more of what programs, and groups, put in front of it"""
+    subject, longer = " ".join(subject.split()).lower(), None
+    while subject != longer:
+        yield subject
+        longer, subject = subject, re.sub(r"^(?:(?:re|aw|sv|antw|fwd?|wg)(?:\[\d+\])? ?:|\[[^\]]*\]) ?", "", subject)
 
 
 def ids_in(headers, *names):
@@ -343,6 +346,9 @@ def find_topics(messages, threads):
     """Yield each message with its headers, and the ids of the discussions that it can be part of: the one of what it answers, or else
     what has the same subject"""
     known = {thread["message"]: {id} for id, thread in threads.items()}
+    titles = {}
+    for id, thread in threads.items():
+        titles.setdefault(next(titles_in(thread["subject"])), set()).add(id)
     waiting = {}
     for message in sorted(messages, key=date_of):
         headers = headers_of(message)
@@ -356,9 +362,8 @@ def find_topics(messages, threads):
             known[id] = set()  # if it answers itself
             headers = waiting[id][1]
             # some only say which message they answer, and not where that one belongs
-            subject = simple_subject(headers.get("subject", ""))
-            known[id] = set().union(*map(topics_of, ids_in(headers, "references", "in-reply-to"))) or {
-                id for id, thread in threads.items() if simple_subject(thread["subject"]) == subject}
+            known[id] = set().union(*map(topics_of, ids_in(headers, "references", "in-reply-to"))) or next(
+                (titles[title] for title in titles_in(headers.get("subject", "")) if title in titles), set())
         return known.get(id, set())
 
     for id, (message, headers) in waiting.items():

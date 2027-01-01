@@ -141,6 +141,7 @@ class FakeGoogle:
         self.allows_outside = True  # whether groups can have members from outside the school
         self.hidden_groups = []  # the ones that the user can't see
         self.private_members = set()  # names of groups that don't show who is in them
+        self.changing = None  # what Google answers if it doesn't change a group, or not yet
         self.removing = None  # what Google answers if it doesn't remove a member, or not yet
         self.aliases = {}  # another address: the one that Google shows
         self.parts = {}  # id: the content of a part of a mail that is too long to be in it
@@ -399,6 +400,8 @@ class FakeGoogle:
 
     def change_group(self, body, params, id):
         assert params == {"updateMask": "description"} and list(body) == ["description"]
+        if self.changing:
+            return self.changing
         self.groups[f"groups/{id}"].update(body)
         return {"done": True, "response": {}}
 
