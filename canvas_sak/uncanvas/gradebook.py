@@ -16,7 +16,7 @@ from canvas_sak.xml_util import format_points
 ROSTER, GRADES, COMMENTS, RUBRIC_SCORES = 1, 2, 3, 4
 CURRENT, FINAL = "Current score", "Final score"
 # number of each tab: its name, and its first columns
-TABS = {ROSTER: ("Roster", ["Name", "Email", "Login", "Student ID", "Section", "Role", "GitHub"]),
+TABS = {ROSTER: ("Roster", ["Name", "Email", "Login", "Student ID", "Section", "Role"]),
         GRADES: ("Grades", ["Name", "Email", "Section", CURRENT, FINAL]),
         COMMENTS: ("Comments", ["Email", "Assignment ID", "Assignment", "Author", "Date", "Comment"]),
         RUBRIC_SCORES: ("Rubric scores", ["Email", "Assignment ID", "Assignment", "Criterion ID", "Criterion", "Points", "Comment"])}
@@ -26,8 +26,6 @@ LABELS = {IDS: "Assignment ID", GROUPS: "Group", COUNTS: "Counts in group", POIN
 FIRST_STUDENT = 5
 
 EMAIL = re.compile(r"[^@\s,;:<>\"()]+@[^@\s,;:<>\"()]+")
-# a link to the repo of somebody is not the account of the student
-GITHUB = re.compile(r"(?:(?:https?://)?(?:www\.)?github\.com/|@)?([a-z\d](?:[a-z\d_-]*[a-z\d])?)/?", re.IGNORECASE)
 ROLES = {name.lower(): type for type, name in ENROLLMENT_TYPE_NAMES.items()}
 
 
@@ -97,19 +95,13 @@ class Table:
                               f"{self.errors[row, column]}")
         return self.cells.get((row, column))
 
-    def find(self, name):
-        """Return the number of a column, or None"""
+    def column(self, name):
         for column in range(self.width):
             if self.number == GRADES and isinstance(self.cells.get((IDS, column)), int):
                 continue  # an assignment can have any name
             if text(self.cells.get((0, column))).lower() == name.lower():
                 return column
-
-    def column(self, name):
-        column = self.find(name)
-        if column is None:
-            raise CourseError(f"{self.title} in the gradebook has no column {name}")
-        return column
+        raise CourseError(f"{self.title} in the gradebook has no column {name}")
 
     def rows(self, names):
         """Yield (row, [the texts in the columns with these names]) for what is below the names"""
@@ -215,8 +207,7 @@ class Person(SimpleNamespace):
         return f"{self.name} ({self.id})"
 
     def get_profile(self, include=()):  # include is only for compatibility with canvas
-        return {"name": self.name, "primary_email": self.email,
-                "links": [{"title": "GitHub", "url": f"https://github.com/{self.github}"}] if self.github else []}
+        return {"name": self.name, "primary_email": self.email, "links": []}
 
 
 def todo_items(course):
@@ -350,9 +341,7 @@ class Gradebook:
         """Return {email: Person} of the roster. somebody who is in two sections is there twice"""
         people = {}
         sections = {section.name: section.id for section in self.course.get_sections()}
-        table = (tables or self.tables)[ROSTER]
-        github = table.find("GitHub")  # older gradebooks get it with the next sync
-        for row, (name, email, login, sis, section, role) in table.rows(TABS[ROSTER][1][:6]):
+        for row, (name, email, login, sis, section, role) in (tables or self.tables)[ROSTER].rows(TABS[ROSTER][1]):
             if not EMAIL.fullmatch(email):  # two in one cell would send the mail for one student to both
                 raise CourseError(f"row {row + 1} of the Roster in the gradebook has no email that works: {email or 'it is empty'}")
             if role and role.lower() not in ROLES:
@@ -360,12 +349,7 @@ class Gradebook:
                                   f"it has to be {', '.join(ENROLLMENT_TYPE_NAMES.values())}, or empty for a student")
             id = email.lower()
             person = people.setdefault(id, Person(id=id, name=name or email, email=email, login_id=login or email,
-                                                  sis_user_id=sis or None, github=None, enrollments=[]))
-            typed = github is not None and text(table.get(row, github))
-            if typed and GITHUB.fullmatch(typed):
-                person.github = person.github or GITHUB.fullmatch(typed)[1]
-            elif typed:
-                self.course.warn_once(f"{column_name(github)}{row + 1} in the Roster is not the name of a GitHub account: {typed}")
+                                                  sis_user_id=sis or None, enrollments=[]))
             person.enrollments.append({"type": ROLES[role.lower() or "student"], "section": section,
                                        "course_section_id": sections.get(section, section) or None})
         return people
@@ -511,8 +495,6 @@ class Gradebook:
         before = len(rows), len(columns)
         for row, label in LABELS.items():
             table.put(row, table.column("Name"), label)  # somebody can have moved it
-        if tables[ROSTER].find("GitHub") is None:
-            tables[ROSTER].put(0, tables[ROSTER].width, "GitHub")
         assignments = {a.id: a for a in self.course.get_assignments()}
         place = max(table.width, len(TABS[GRADES][1]))
         for a in sorted(assignments.values(), key=lambda a: (a.due_at or "9", a.id)):
@@ -550,7 +532,7 @@ class Gradebook:
         for row in rows.values():
             for name in CURRENT, FINAL:
                 table.put(row, table.column(name), total(row, spans, weights, name == FINAL) if spans else None)
-        return (len(rows) - before[0], len(columns) - before[1]) if table.changes or tables[ROSTER].changes else None
+        return (len(rows) - before[0], len(columns) - before[1]) if table.changes else None
 
     def is_changed(self):
         return bool(self.new_grades or self.new_comments or self.new_rubric_scores or self.deleted_comments)

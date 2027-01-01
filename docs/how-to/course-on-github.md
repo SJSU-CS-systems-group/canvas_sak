@@ -69,7 +69,6 @@ run it again. a row has:
   paste them from another sheet, use "paste special" > "values only", so that they keep a 0 at the start
 - `Section`: the name of a section of the course. somebody in two sections has two rows
 - `Role`: `Student`, `TA`, `Instructor`, `Designer`, or `Observer`. empty is a student
-- `GitHub`: the name of their github account, or a link to it. only assignments that are handed in with github need it
 
 the grade commands work as with canvas: `list-students`, `list-grades`, `upload-assignment-grades`,
 `derive-assignment-score`, `set-letter-grade`, `export-letter-grade`, and `collect-reference-info`.
@@ -104,29 +103,22 @@ in the `Comments` tab**.
 
 ### what the students hand in
 
-students hand in their work in repos on github, which [gh-class-sak](https://github.com/breed/gh-class-sak) makes. it is
-for the published assignments with the submission type `online_upload`, `online_url`, or `online_text_entry`.
+`sync` makes a google form for each published assignment with the submission type `online_upload`, `online_url`, or
+`online_text_entry`. the web site links to it from the day when the assignment is available. the forms are in your
+google drive.
 
-```bash
-gh-class-sak course init "CS 146 Spring 2027" --org my-org --apply       # once
-uncanvas-sak sync "CS 146 Spring 2027" --no-dryrun                       # adds the students to the assignments
-gh-class-sak sync cs_146_spring_2027 --org my-org --apply                 # makes the repos, and invites the students
-```
+- students sign in with google, and it has to be the email that they have in the `Roster`
+- they can hand in more than once. the last one before the `until` date counts, or before the `due` date if there is
+  no `until`. a section can have its own dates. it is the time when google got it
+- **a form can't take files yet.** for `online_upload` it asks for a link to the work
 
-- a student needs their account in the `GitHub` column of the `Roster`. `sync` lists who has none
-- `sync` finds a student who already has a repo by their email or their github account, whatever the row is called. it
-  never removes anybody. teams are made with `gh-class-sak`, and `sync` lists who is in none
-- `Lab 1`, `lab-1`, and `lab1` are the same assignment. if `gh-class-sak` has the course in another org or under another
-  name, put `classroom: ORG/NAME` in `course.yml`
+the commands for it:
 
-what counts is what was in the repo at the `until` date, or at the `due` date if there is none, or at the one of their
-section. it is the time when github got it. a student can change the date of a commit, but not that one.
-
-- `download-submissions` downloads each repo as a zip file, and the comments
-- `code-similarity` compares the files in them
-- `grade-submission` puts the grade and the comment in the gradebook, and the comment in an issue in the repo of the
-  student too, so that github tells them. the grade is never in the issue. a team doesn't get one, because all of them
-  could read it. use `--sisid` to say who it is. `--attachment` doesn't work: put a link in the message
+- `download-submissions` writes the answers to text files, and the comments. it lists who handed in too late, and who
+  used an email that is not in the `Roster`, because that doesn't count
+- `code-similarity` compares the answers
+- `grade-submission` puts the grade and the comment in the gradebook, and the student sees them in their own sheet. use
+  `--sisid` to say who it is. `--attachment` doesn't work: put a link in the message
 
 ### calendar
 
@@ -183,7 +175,7 @@ anymore, which uses about 30 minutes a month of what your organization has for g
 
 - students are not notified of announcements yet
 - there are no peer reviews, and no external tools
-- students hand in work only with github, and a comment can't have a file attached
+- students can't hand in files yet, only links and text, and a comment can't have a file attached
 - an assignment with letter grades or a GPA scale is not part of the totals
 - only the account that made the gradebook can use the commands for grades, also if you share the sheet
   with somebody

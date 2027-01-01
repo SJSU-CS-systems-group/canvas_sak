@@ -23,7 +23,7 @@ from canvas_sak.commands.message_students import message_students
 from canvas_sak.commands.set_letter_grade import set_letter_grade
 from canvas_sak.commands.todo import todo
 from canvas_sak.commands.upload_assignment_grades import upload_assignment_grades
-from canvas_sak.uncanvas import google, repo
+from canvas_sak.uncanvas import google
 from canvas_sak.uncanvas.course import CourseError, now, read_yaml
 from canvas_sak.uncanvas.gradebook import (COMMENTS, COUNTS, FIRST_STUDENT, GRADES, IDS, POINTS, ROSTER, RUBRIC_SCORES,
                                            Gradebook, column_name, to_grade, to_value, total)
@@ -43,10 +43,6 @@ ROSTER_ROWS = [["Ann Ames", "Ann@school.test", "ann", "012345678", "Section A", 
                ["Tess Tate", "tess@school.test", "tess", "", "Section A", "TA"]]
 
 
-def nothing_there(method, path, body=None):
-    raise repo.GitHubError("Not Found", 404)
-
-
 @pytest.fixture
 def fake(monkeypatch):
     fake = FakeGoogle()
@@ -59,11 +55,10 @@ def fake(monkeypatch):
 
 
 @pytest.fixture
-def course(fake, tmp_path, monkeypatch):
+def course(fake, tmp_path):
     """has a gradebook with the students above, and two assignments"""
-    monkeypatch.setattr(repo, "call", nothing_there)
     course = LocalCourse(7, tmp_path / "course", groups=("Labs", "Exams"), sections=["Section A", "Section B"])
-    course.checkout = SimpleNamespace(name="school/course-7", save=lambda course, message: saved.append(message))
+    course.checkout = SimpleNamespace(save=lambda course, message: saved.append(message))
     course.saved = saved = []
     labs, exams = course.get_assignment_groups()
     for name, group, points in ("Lab 1", labs, 10), ("Midterm", exams, 50):
@@ -149,7 +144,7 @@ class TestSync:
         assert [tab.title for tab in fake.sheets[id].values()] == ["Roster", "Grades", "Comments", "Rubric scores"]
         assert fake.text_tabs == {(id, ROSTER)}
         assert fake.locales == {id: "en_US"}  # in others the formulas need ; instead of ,
-        assert fake.sheets[id][ROSTER].table() == [["Name", "Email", "Login", "Student ID", "Section", "Role", "GitHub"]]
+        assert fake.sheets[id][ROSTER].table() == [["Name", "Email", "Login", "Student ID", "Section", "Role"]]
 
     def test_grades(self, course):
         table = course.tab(GRADES).table()
@@ -715,7 +710,7 @@ class TestRoster:
         course.tab(ROSTER).cells.clear()
         fill(course, ROSTER, [["pronouns", *reversed(rows[0])], *(["they", *reversed(row)] for row in rows[1:])], 0)
         assert "ann\tAnn Ames\n" in run(list_students, course, "--id").output
-        fill(course, ROSTER, [["other"] * 8], 0)
+        fill(course, ROSTER, [["other"] * 7], 0)
         assert "no column Name" in run(list_students, course).output
 
     def test_no_gradebook(self, fake, tmp_path):
@@ -842,23 +837,6 @@ class TestGrades:
         assert rows[0] == ["Email", "Assignment ID", "Assignment", "Author", "Date", "Comment"]
         assert [(row[0], row[2], row[3], row[5]) for row in rows[1:]] == [
             ("ann@school.test", "Best", "prof@school.edu", "change-score new: 90.0")] * 2
-
-    @pytest.mark.parametrize("typed, name", [
-        ("ann-gh", "ann-gh"), ("@ann-gh", "ann-gh"), ("https://github.com/ann-gh/", "ann-gh"), ("GitHub.com/ann_school", "ann_school"),
-        ("", None), ("https://github.com/prof/lab1", None), ("ann gh", None), ("ann@school.test", None), (1234, "1234")])
-    def test_github_names(self, course, typed, name):
-        course.tab(ROSTER).cells[1, 6] = typed
-        result = run(list_students, course, "--link", "github")
-        assert result.output.splitlines()[-4:][0] == f"Ann Ames\t\t{f'GitHub=https://github.com/{name}' if name else ''}"
-        assert ("G2 in the Roster" in result.output) == bool(typed and not name)
-
-    def test_a_gradebook_without_github_names(self, course):
-        """as older versions made it"""
-        del course.tab(ROSTER).cells[0, 6]
-        assert run(list_students, course).exit_code == 0
-        assert "would update the gradebook" in run(sync, course).output
-        assert run(sync, course, "--no-dryrun").exit_code == 0 and course.tab(ROSTER).cells[0, 6] == "GitHub"
-        assert "the gradebook is up to date" in run(sync, course).output
 
     def test_rubric_with_other_criteria(self, course):
         """a criterion keeps its id, because the scores are found by it. a new one doesn't get the scores of another"""

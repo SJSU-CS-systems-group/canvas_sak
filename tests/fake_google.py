@@ -161,13 +161,43 @@ class FakeGoogle:
     def create_form(self, body, params):
         assert list(body["info"]) == ["title"]  # Google accepts nothing else here
         id = f"form{next(self.ids)}"
-        self.files[id] = {"title": body["info"]["title"], "published": False, "settings": {}}
+        self.files[id] = {"title": body["info"]["title"], "published": False, "settings": {}, "items": [], "responses": [],
+                          "name": body["info"]["title"], "permissions": []}
         return {"formId": id, "responderUri": f"https://docs.google.com/forms/d/e/{id}/viewform"}
 
     def update_form(self, body, params, id):
         for request in body["requests"]:
-            self.files[id]["settings"].update(request["updateSettings"]["settings"])
+            (kind, change), = request.items()
+            if kind == "createItem":
+                assert change["location"]["index"] == len(self.files[id]["items"])
+                change["item"]["questionItem"]["question"]["questionId"] = f"q{next(self.ids)}"
+                self.files[id]["items"].append(change["item"])
+            elif kind == "updateFormInfo":
+                self.files[id].update(change["info"])
+            else:
+                self.files[id]["settings"].update(request["updateSettings"]["settings"])
         return {}
+
+    def get_form(self, body, params, id):
+        if id not in self.files:
+            return self.response(404, {"error": {"message": "Requested entity was not found."}})
+        return {"formId": id, "items": self.files[id]["items"]}
+
+    def get_responses(self, body, params, id):
+        """two on each page"""
+        if id not in self.files:
+            return self.response(404, {"error": {"message": "Requested entity was not found."}})
+        start = int(params.get("pageToken", 0))
+        page = {"responses": self.files[id]["responses"][start:start + 2]}
+        return {**page, "nextPageToken": str(start + 2)} if len(self.files[id]["responses"]) > start + 2 else page if page["responses"] else {}
+
+    def answer(self, id, email, time, *texts):
+        """as a student does it. None is a question without an answer"""
+        ids = [item["questionItem"]["question"]["questionId"] for item in self.files[id]["items"]]
+        self.files[id]["responses"].append({
+            "responseId": f"r{next(self.ids)}", "respondentEmail": email, "createTime": time, "lastSubmittedTime": time,
+            "answers": {question: {"questionId": question, "textAnswers": {"answers": [{"value": text}]}}
+                        for question, text in zip(ids, texts) if text is not None}})
 
     def publish_form(self, body, params, id):
         self.files[id]["published"] = body["publishSettings"]["publishState"]["isPublished"]
@@ -387,6 +417,8 @@ class FakeGoogle:
         r"DELETE https://www.googleapis.com/drive/v3/files/([^/]+)": delete_file,
         r"POST https://forms.googleapis.com/v1/forms": create_form,
         r"POST https://forms.googleapis.com/v1/forms/([^/:]+):batchUpdate": update_form,
+        r"GET https://forms.googleapis.com/v1/forms/([^/:]+)/responses": get_responses,
+        r"GET https://forms.googleapis.com/v1/forms/([^/:]+)": get_form,
         r"POST https://forms.googleapis.com/v1/forms/([^/:]+):setPublishSettings": publish_form,
         r"POST https://sheets.googleapis.com/v4/spreadsheets": create_sheet,
         r"GET https://sheets.googleapis.com/v4/spreadsheets/([^/:]+)": read_sheet,

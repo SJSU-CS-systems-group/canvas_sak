@@ -236,10 +236,31 @@ class Google:
         return self.call("POST", FORMS, {"info": {"title": title}}, result="formId")
 
     def make_quiz(self, form_id):
-        """Turn a form into a quiz that knows who answered it, and open it"""
+        self.open_form(form_id, {"updateSettings": {"settings": {"quizSettings": {"isQuiz": True}}, "updateMask": "quizSettings.isQuiz"}})
+
+    def create_submission_form(self, title, description, questions):
+        """questions are [(title, whether there is space for more than a line)]. returns the id, and the link for students"""
+        form = self.call("POST", FORMS, {"info": {"title": title}})
+        try:
+            self.open_form(form["formId"], {"updateFormInfo": {"info": {"description": description}, "updateMask": "description"}}, *(
+                {"createItem": {"location": {"index": index}, "item": {"title": question, "questionItem": {"question": {
+                    "required": len(questions) == 1, "textQuestion": {"paragraph": is_long}}}}}}
+                for index, (question, is_long) in enumerate(questions)))
+        except BaseException:
+            self.delete_file(form["formId"])
+            raise
+        return form["formId"], form["responderUri"]
+
+    def read_form(self, form_id):
+        """Return the questions as {id: title}, and the responses"""
+        items = self.call("GET", f"{FORMS}/{form_id}").get("items", [])
+        return ({item["questionItem"]["question"]["questionId"]: item.get("title", "") for item in items if "questionItem" in item},
+                self.list(f"{FORMS}/{form_id}/responses", "responses"))
+
+    def open_form(self, form_id, *requests):
+        """Change a form, so that it also knows who answered it, and publish it"""
         self.call("POST", f"{FORMS}/{form_id}:batchUpdate", {"requests": [{"updateSettings": {
-            "settings": {"quizSettings": {"isQuiz": True}, "emailCollectionType": "VERIFIED"},
-            "updateMask": "quizSettings.isQuiz,emailCollectionType"}}]})
+            "settings": {"emailCollectionType": "VERIFIED"}, "updateMask": "emailCollectionType"}}, *requests]})
         self.call("POST", f"{FORMS}/{form_id}:setPublishSettings", {
             "publishSettings": {"publishState": {"isPublished": True, "isAcceptingResponses": True}}})
 

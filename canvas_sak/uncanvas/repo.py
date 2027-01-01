@@ -401,20 +401,9 @@ class Client:
                 if course.settings.get("calendar"):
                     self.follow("the calendar", update_calendar, course)
             if course.gradebook.is_changed():
-                feedback = list(course.gradebook.new_comments), list(course.gradebook.deleted_comments)
                 course.gradebook.save()
                 info("saved the gradebook")
-                if any(feedback):
-                    self.post_feedback(course, *feedback)
                 self.follow("some sheets of the students", StudentSheets(course.gradebook).refresh)
-
-    @staticmethod
-    def post_feedback(course, *feedback):
-        from canvas_sak.uncanvas.submissions import post_feedback
-        try:
-            post_feedback(course, *feedback)
-        except click.ClickException as e:
-            warn(f"the comments are in the gradebook, but not all of them are in the repos of the students. {e.format_message()}")
 
     @staticmethod
     def follow(what, update, *args):

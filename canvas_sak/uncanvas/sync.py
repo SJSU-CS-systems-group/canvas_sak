@@ -2,17 +2,19 @@ from canvas_sak.core import *
 from canvas_sak.uncanvas.due_calendar import create_calendar, update_calendar
 from canvas_sak.uncanvas import google
 from canvas_sak.uncanvas.student_sheets import StudentSheets
-from canvas_sak.uncanvas.submissions import sync_records
+from canvas_sak.uncanvas.submissions import sync_forms
 
 
-def remember(course, name, id, delete):
-    """Keep the id of something new at Google in the repo"""
+def remember(course, name, value, delete):
+    """Keep what is new at Google in the repo: value has its id"""
+    before = course.settings.get(name)
     try:
-        course.settings[name] = id
+        course.settings[name] = value
         course.save_settings()
         course.checkout.save(course, "uncanvas-sak sync")
     except BaseException:  # nobody would find it again
-        delete(id)
+        course.settings[name] = before
+        delete()
         raise
 
 
@@ -53,22 +55,20 @@ def sync(course, share, dryrun):
     if not gradebook.id and dryrun:
         info(f"would make a gradebook for {course.name}")
     elif not gradebook.id:
-        remember(course, "gradebook", gradebook.create(), lambda id: gradebook.call("delete_file", id))
+        id = gradebook.create()
+        remember(course, "gradebook", id, lambda: gradebook.call("delete_file", id))
         info(f"made the gradebook: {gradebook.url}")
     if gradebook.id:
         is_outdated = sync_gradebook(gradebook, dryrun)
         StudentSheets(gradebook).sync(share, dryrun, is_outdated)
+    sync_forms(course, dryrun, remember)
     # comes last, because grades don't need it
     if not course.settings.get("calendar") and dryrun:
         info(f"would make a calendar for {course.name} that everybody can see")
     elif not course.settings.get("calendar"):
-        remember(course, "calendar", create_calendar(course), lambda id: google.connect(["calendar"]).delete_calendar(id))
+        calendar = create_calendar(course)
+        remember(course, "calendar", calendar, lambda: google.connect(["calendar"]).delete_calendar(calendar))
         info("made the calendar. the web site has a link to it in a few minutes")
     update_calendar(course, dryrun)
-    if gradebook.id:
-        try:
-            sync_records(course, dryrun)
-        except click.ClickException as e:
-            warn(f"the students were not added to the records of gh-class-sak. {e.format_message()}")
     if dryrun:
         dryrun_warn()
