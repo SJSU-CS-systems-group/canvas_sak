@@ -43,10 +43,12 @@ def code_similarity(course_name, language, assignment_name, dryrun, pause, multi
                     udir = f"{tempdir}/{unique_name(despace(usermap[sub.user_id]), used)}"
                     os.makedirs(udir)
                     bar.update(1, usermap[sub.user_id])
+                    used_files = set()
                     for attachment in sub.attachments:
-                        aname = f"{udir}/{despace(attachment.filename)}"
+                        name = despace(attachment.filename)
                         if getattr(attachment, "is_typed", False):  # in a form of uncanvas-sak, so it has no name of its own
-                            aname = f"{os.path.splitext(aname)[0]}.{language}"
+                            name = f"{os.path.splitext(name)[0]}.{language}"
+                        aname = f"{udir}/{unique_name(name, used_files)}"
                         content = fetch_attachment(attachment.url)
                         if content is None:
                             continue

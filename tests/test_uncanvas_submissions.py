@@ -340,6 +340,14 @@ class TestFiles:
         assert "would upload 4 files to MOSS" in result.output, result.output
         assert {name for name in re.findall(r"/Ann_Ames/([^']*)'", result.output)} == {"main.c", "main-2.c", "util.c", "a_b.c"}
 
+    def test_similarity_of_a_file_named_like_an_answer(self, fake, course, essay, moss):
+        both = course.create_assignment({"name": "Both", "submission_types": ["online_upload", "online_text_entry"], "published": True})
+        run(sync, course, "--no-dryrun")
+        fake.answer(course.settings["forms"][both.id]["id"], "ann@school.test", "2026-02-01T08:00:00Z",
+                    [fake.upload("answer - Ann Ames.c", b"int a;")], "int b;")
+        result = run(code_similarity, course, "Both", "c")
+        assert "would upload 2 files to MOSS" in result.output, result.output
+
     def test_login_without_it(self, fake, course, essay, tmp_path, monkeypatch):
         fake.credentials.scopes = fake.credentials.scopes[:-1]
         monkeypatch.chdir(tmp_path)
