@@ -72,7 +72,7 @@ class FormQuiz:
 
     def __init__(self, meta, qti, banks):
         self.title = " ".join((child_text(meta, "title") or qti.find("assessment").get("title") or "Quiz").split())
-        self.html, self.has_image = self.read_description(child_text(meta, "description"))
+        self.html, self.lost_images = self.read_description(child_text(meta, "description"))
         self.settings = {name: child_text(meta, name) for name in SETTINGS if child_text(meta, name)}
         if "allowed_attempts" in self.settings:
             self.settings["allowed_attempts"] = int(self.settings["allowed_attempts"])
@@ -96,14 +96,16 @@ class FormQuiz:
 
     @staticmethod
     def read_description(html):
-        """Return what the web site can show, and whether it has an image that is missing there"""
-        soup, is_missing = BeautifulSoup(html, "html.parser"), False
+        """Return what the web site can show, and where its images are missing"""
+        soup, lost = BeautifulSoup(html, "html.parser"), set()
         for image in soup.find_all("img"):
             is_formula = bool(image.get("data-equation-content"))
-            if is_formula or not re.match("https?:", image.get("src") or ""):
-                is_missing = is_missing or not is_formula
+            is_online = bool(re.match("https?:", image.get("src") or ""))
+            if not is_formula:
+                lost.update(["not in the form"] if is_online else ["not in the form", "not on the web site"])
+            if is_formula or not is_online:
                 image.replace_with(_text(image))
-        return str(soup), is_missing
+        return str(soup), sorted(lost)
 
     @staticmethod
     def date(meta, name):
@@ -246,8 +248,8 @@ class FormQuiz:
         for pick, points in self.missing:
             warn(f"{pick} questions of {format_points(points * self.scale)} points are missing, because they are not in the file, as the ones of "
                  "a question bank. add them to the form by hand")
-        if self.has_image:
-            warn("the description has an image, which is not on the web site and not in the form")
+        if self.lost_images:
+            warn(f"the description has an image, which is {', and '.join(self.lost_images)}. add it by hand")
         for text, numbers in self.problems.items():
             warn(f"question{'s' if len(numbers) > 1 else ''} {', '.join(map(str, numbers))}: {text}")
         limits = [name for name, is_set in ((f"a time limit: it was {child_text(meta, 'time_limit')} minutes", child_text(meta, "time_limit")),

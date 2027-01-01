@@ -200,6 +200,14 @@ class TestUpload:
         assert assignment.description == '<p>use [image: a map] and <img src="https://x.test/b.png"/> if n &gt; 0</p>'
         assert "use [image: a map] and [image] if n > 0" in form_of(fake, assignment)["description"] and "the description has an image" in output
 
+    @pytest.mark.parametrize("image, text", [
+        ('src="https://x.test/b.png"', "the description has an image, which is not in the form"),
+        ('src="$IMS-CC-FILEBASE$/a.png"', "the description has an image, which is not in the form, and not on the web site"),
+        ('data-equation-content="n"', None)])
+    def test_image_in_the_description(self, course, package, image, text):
+        lines = upload(course, package(CHOICE, description=f"<p>a <img {image}></p>"))[1].splitlines()
+        assert [line.split(". ")[0] for line in lines if "image" in line] == ([text] if text else [])
+
     def test_bank_that_is_not_there(self, course, package):
         """canvas leaves it out of the file of a quiz"""
         assignment, output = upload(course, package(CHOICE, (
