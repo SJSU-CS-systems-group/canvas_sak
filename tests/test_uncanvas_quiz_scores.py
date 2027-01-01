@@ -39,8 +39,10 @@ def update(course, *args):
     assert not course.gradebook.is_changed()
     result = command(course, sync, "--no-dryrun", *args)
     assert result.exit_code == 0, result.output
-    for would, did in ("would put", "put"), ("would take back", "took back"):
-        assert re.findall(f"{would} \\d+ scores of", preview.output) == [line.replace(did, would, 1) for line in re.findall(f"{did} \\d+ scores of", result.output)]
+    for would, did in ("would put", "put"), ("would take back", "took back"), ("would note", "noted"):
+        pattern = r"\b{} (?:new answers of )?\d+ \w+ (?:of|to)\b"
+        assert re.findall(pattern.format(would), preview.output) == [
+            line.replace(did, would, 1) for line in re.findall(pattern.format(did), result.output)]
     return result.output
 
 
@@ -247,13 +249,34 @@ class TestSync:
         sheet = next(fake.sheets[id][1].table() for id, file in fake.files.items() if file["name"].endswith("grades of Ann Ames"))
         assert any("Week 1" in row and 2 in row for row in sheet)
 
-    def test_mistake_in_the_fudge_points(self, fake, course, make):
+    def test_formula_that_somebody_typed(self, fake, course, make):
+        """also if it gives the same number, or nothing"""
+        quiz = make(SHORT)
+        for email in ANN, BOB:
+            fake.answer(quiz.form["id"], email, "2026-09-02T10:00:00Z", "DNS")
+            fake.grade(quiz.form["id"], email, 0, 2)
+        update(course)
+        place = course.tab(GRADES).table()[0].index("Week 1")
+        formulas = {(5, place): {"formulaValue": "=1+1", "value": 2}, (6, place): {"formulaValue": '=""', "value": ""}}
+        course.tab(GRADES).cells.update(formulas)
+        for email in ANN, BOB:
+            fake.grade(quiz.form["id"], email, 0, 3)
+        assert "changed by hand" in update(course) and {cell: course.tab(GRADES).cells[cell] for cell in formulas} == formulas
+
+    def test_preview_of_an_answer_without_a_score(self, fake, course, make):
+        quiz = make(ESSAY)
+        fake.answer(quiz.form["id"], ANN, "2026-09-02T10:00:00Z", "why")
+        assert "would note new answers of 1 students to Week 1" in run(sync, course).output
+        assert "noted new answers of 1 students to Week 1" in update(course) and "new answers" not in update(course)
+
+    @pytest.mark.parametrize("value", ["one", True])
+    def test_mistake_in_the_fudge_points(self, fake, course, make, value):
         quiz = make(CHOICE)
         fake.answer(quiz.form["id"], ANN, "2026-09-02T10:00:00Z", RIGHT)
         update(course)
-        course.tab(QUIZ_SCORES).cells[1, course.tab(QUIZ_SCORES).table()[0].index("Fudge points")] = "one"
+        course.tab(QUIZ_SCORES).cells[1, course.tab(QUIZ_SCORES).table()[0].index("Fudge points")] = value
         result = run(sync, course, "--no-dryrun")
-        assert result.exit_code == 1 and "row 2 of Quiz scores in the gradebook has Fudge points that are not a number: one" in result.output
+        assert result.exit_code == 1 and f"row 2 of Quiz scores in the gradebook has Fudge points that are not a number: {value}" in result.output
 
     def test_grading_type(self, fake, course, make):
         """somebody decides that it doesn't count, with update-assignment"""
@@ -309,6 +332,17 @@ class TestFudgePoints:
         fake.grade(quiz.form["id"], ANN, 0, 2)
         update(course)
         assert column(course)["Ann"] == 3
+
+    @pytest.mark.parametrize("changes", [{"published": False}, {"grading_type": "not_graded"}])
+    def test_quiz_that_does_not_count(self, fake, course, make, changes):
+        quiz = make(SHORT)
+        fake.answer(quiz.form["id"], BOB, "2026-09-02T10:00:00Z", "domain name system")
+        quiz.edit(changes)
+        output = command(course, set_fudge_points, "Week", "1", "--no-dryrun").output
+        assert column(course)["Bob"] is None and rows(course)[BOB, "Fudge points"] == 1 and "not published, or not graded" in output
+        quiz.edit({"published": True, "grading_type": "points"})
+        update(course)
+        assert column(course)["Bob"] == 4
 
     def test_grade_that_was_changed_by_hand(self, fake, course, make):
         quiz = make(SHORT)

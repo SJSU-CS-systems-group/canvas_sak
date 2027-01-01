@@ -434,6 +434,11 @@ class Gradebook:
         column = self.columns(tables).get(assignment_id)
         return {email: tables[GRADES].get(row, column) for email, row in self.student_rows(tables).items()}
 
+    def formulas(self, assignment_id):
+        """Return the emails of the students whose grade is a formula. the tool itself doesn't write one"""
+        column = self.columns(self.tables).get(assignment_id)
+        return {email for email, row in self.student_rows(self.tables).items() if isinstance(self.tables[GRADES].entered.get((row, column)), Formula)}
+
     def student_rows(self, tables):
         """as rows, without who left the course"""
         students = self.students(tables)

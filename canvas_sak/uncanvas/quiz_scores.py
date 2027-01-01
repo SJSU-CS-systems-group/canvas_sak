@@ -14,16 +14,18 @@ POLICIES = {"keep_highest": max, "keep_latest": lambda scores: scores[-1], "keep
 
 
 class QuizSubmission:
-    """What a student got for a quiz. responses are the ones that count, with the last one at the end"""
+    """What a student got for a quiz. responses are the ones that count, with the last one at the end. in_gradebook is the grade
+    that is there now"""
 
-    def __init__(self, quiz, user_id, responses, questions):
+    def __init__(self, quiz, user_id, responses, questions, in_gradebook, is_formula):
         self.quiz, self.assignment, self.user_id = quiz, quiz.assignment, user_id
+        self.in_gradebook, self.is_formula = in_gradebook, is_formula
         self.responses, self.attempt = responses, len(responses)
         self.gradebook = quiz.course.gradebook
         entries = self.gradebook.entries(QUIZ_SCORES, COLUMNS, user_id, self.assignment.id)
         self.entry = {name: entries[0][name] for name in COLUMNS} if entries else dict.fromkeys(COLUMNS)
         self.fudge_points = self.entry["Fudge points"] or 0
-        if not isinstance(self.fudge_points, (int, float)):
+        if type(self.fudge_points) not in (int, float):  # a bool is an int too
             raise CourseError(f"row {entries[0]['Row']} of Quiz scores in the gradebook has Fudge points that are not a number: {self.fudge_points}")
         # Google keeps the answers to questions that were deleted
         self.answers = [{id: answer for id, answer in response.get("answers", {}).items() if id in questions} for response in responses]
@@ -49,44 +51,52 @@ class QuizSubmission:
         return None if None in scores or not scores else round(POLICIES[policy](scores), 2)
 
     @property
-    def in_gradebook(self):
-        return self.gradebook.grades(self.assignment.id).get(self.user_id)
-
-    @property
     def grade(self):
         return None if self.score is None else round(self.score + self.fudge_points, 2)
 
     @property
     def is_by_hand(self):
         """Whether somebody typed the grade in the gradebook, so that it must not be replaced"""
-        return self.in_gradebook not in (None, self.entry["Grade"])
+        return self.is_formula or self.in_gradebook not in (None, self.entry["Grade"])
 
     @property
     def is_new(self):
         """Whether the gradebook needs the grade. if it is None, the one that is there doesn't count any more"""
-        return self.grade != self.in_gradebook and not self.is_by_hand
+        return self.grade != self.in_gradebook and not self.is_by_hand and counts(self.assignment)
+
+    @property
+    def new_entry(self):
+        """Return what the tab Quiz scores should have"""
+        written = self.grade if counts(self.assignment) and not self.is_by_hand else self.entry["Grade"]
+        return dict(zip(COLUMNS, (self.attempt, self.responses[-1]["lastSubmittedTime"], self.score, self.fudge_points, written)))
 
     def put(self):
         """Put it in what the gradebook saves"""
         key = self.user_id, self.assignment.id
-        written = self.entry["Grade"] if self.is_by_hand else self.grade
-        entry = dict(zip(COLUMNS, (self.attempt, self.responses[-1]["lastSubmittedTime"], self.score, self.fudge_points, written)))
         if self.is_new:
             self.gradebook.new_grades[key] = self.grade
-        if entry != self.entry:
-            self.gradebook.new_quiz_scores[key] = entry
+        if self.new_entry != self.entry:
+            self.gradebook.new_quiz_scores[key] = self.new_entry
 
     def update_score_and_comments(self, quiz_submissions):
         """for set-fudge-points. there is only one element, because the points are for the quiz, and not for one attempt"""
         self.fudge_points = quiz_submissions[0]["fudge_points"]
         self.put()
         warn_by_hand([self])
+        if not counts(self.assignment):
+            self.quiz.course.warn_once(f"{self.quiz.title} is not published, or not graded, so the fudge points are only in the tab Quiz scores of the "
+                                       "gradebook")
 
     def get_submission_events(self):
         """for the command quiz. Google only has what was handed in, and not when each question was answered"""
         # the answers of canvas are html
         return [SimpleNamespace(event_type="question_answered", event_data=[
             {"quiz_question_id": int(id, 16), "answer": html.escape(text_of(answer))} for id, answer in self.answers[-1].items()])]
+
+
+def counts(assignment):
+    """Whether its scores get into the gradebook"""
+    return assignment.published and assignment.grading_type != "not_graded"
 
 
 def text_of(answer):
@@ -128,11 +138,13 @@ def read_submissions(quiz):
     if not responses:
         return []
     questions, found, too_many = client.read_questions(id), [], []
+    gradebook = quiz.course.gradebook
+    grades, formulas = gradebook.grades(quiz.assignment.id), gradebook.formulas(quiz.assignment.id)
     for email, answers in counting_responses(quiz.assignment, responses).items():
         if 0 < quiz.allowed_attempts < len(answers):
             too_many.append(email)
             answers = answers[:quiz.allowed_attempts]
-        found.append(QuizSubmission(quiz, email, answers, questions))
+        found.append(QuizSubmission(quiz, email, answers, questions, grades.get(email), email in formulas))
     if too_many:
         warn(f"{', '.join(sorted(too_many))} answered {quiz.title} more often than the {quiz.allowed_attempts} times that are allowed. only the "
              "first ones count")
@@ -162,7 +174,7 @@ def sync_scores(course, dryrun):
     is_outdated = False
     for quiz in course.get_quizzes():
         assignment = quiz.assignment
-        if not (assignment and assignment.form and assignment.published and assignment.grading_type != "not_graded"):
+        if not (assignment and assignment.form and counts(assignment)):
             continue
         try:
             submissions = read_submissions(quiz)
@@ -176,6 +188,9 @@ def sync_scores(course, dryrun):
             info(f"{'would put' if dryrun else 'put'} {len(new) - gone} scores of {quiz.title} in the gradebook")
         if gone:
             info(f"{'would take back' if dryrun else 'took back'} {gone} scores of {quiz.title}, because there is an answer that nobody graded yet")
+        others = sum(submission.new_entry != submission.entry and not submission.is_new for submission in submissions)
+        if others:
+            info(f"{'would note' if dryrun else 'noted'} new answers of {others} students to {quiz.title} in the tab Quiz scores. their grades stay the same")
         waiting = [submission.user_id for submission in submissions if submission.is_waiting]
         if waiting:
             warn(f"somebody has to grade the answers to {quiz.title} of {', '.join(sorted(waiting))} in {google.edit_url(assignment.form['id'])}#responses, "
