@@ -457,6 +457,36 @@ class TestGrades:
         assert grades(course) == {"Ann": 1, "Bob": 1, "=Cy(1)": 1}
         assert len(course.get_discussion_topics()[0].entries) == 3
 
+    def test_answer_that_is_there_before_what_it_answers(self, fake, course, discuss):
+        discuss()
+        fake.reply(CY, at(-2), TEXT, subject="my question")
+        fake.reply(BOB, at(-2.5), TEXT, number=1, subject="another one")
+        fake.reply(ANN, at(-3), TEXT, number=2, subject="and mine")
+        one, two = (fake.mails[fake.reply(TESS, at(-2), TEXT, subject="x", is_linked=False)] for _ in range(2))
+        for mail, other in (one, two), (two, one):  # which can't be, but must not go on forever
+            mail["payload"]["headers"].append({"name": "In-Reply-To", "value": other["message_id"]})
+        command(course, grade_discussion, "Week", "--no-dryrun")
+        assert grades(course) == {"Ann": 1, "Bob": 1, "=Cy(1)": 1}
+
+    def test_new_title(self, fake, course, discuss):
+        """what was posted still has the old one"""
+        topic = discuss()
+        fake.reply(ANN, at(-2), TEXT, is_linked=False)
+        topic.assignment.edit({"name": "Introductions"})
+        command(course, grade_discussion, "Intro", "--no-dryrun")
+        assert grades(course, "Introductions")["Ann"] == 1
+
+    def test_to_the_instructor_and_the_group(self, fake, course, discuss):
+        """Gmail only keeps one of the two, which can be the one that didn't come through the group"""
+        discuss()
+        for email, name in (ANN, "Cc"), (BOB, "To"):
+            fake.reply(email, at(-2), TEXT, is_direct=True)
+            fake.mails[-1]["payload"]["headers"] += [{"name": name, "value": f"x@school.test, Class <{GROUP.upper()}>"}]
+        fake.reply(CY, at(-2), TEXT, is_direct=True)
+        output = command(course, grade_discussion, "Week", "--no-dryrun").output
+        assert grades(course) == {"Ann": 1, "Bob": 1, "=Cy(1)": 0}
+        assert "only to you" in output and CY in output and ANN not in output and BOB not in output
+
     def test_long_text(self, fake, course, discuss):
         """Gmail only says where it is"""
         discuss()

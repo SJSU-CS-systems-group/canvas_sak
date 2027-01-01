@@ -8,7 +8,7 @@ import datetime
 import itertools
 import re
 from email.message import Message
-from email.utils import parseaddr
+from email.utils import getaddresses, parseaddr
 from html import escape
 from urllib.parse import urljoin
 
@@ -208,7 +208,7 @@ def post_discussions(course, client, group, has_readers, dryrun, remember):
             if not id:
                 date = to_utc(now())
                 id = client.message_id(client.send_mail(compose(site, topic, group["address"])))
-            remember(course, "threads", {**threads, topic.id: {"message": id, "posted": date}}, lambda: None)
+            remember(course, "threads", {**threads, topic.id: {"message": id, "posted": date, "subject": title_of(topic)}}, lambda: None)
         info(f"{'would post' if dryrun else 'posted'} the discussion {topic.title}")
 
 
@@ -334,18 +334,28 @@ def simple_subject(subject):
     return " ".join(re.sub(r"^(?:\s*(?:(?:re|aw|sv|antw|fwd?|wg)(?:\[\d+\])?\s*:|\[[^\]]*\]))+", "", subject, flags=re.IGNORECASE).split()).lower()
 
 
-def find_topics(course, messages, threads):
+def find_topics(messages, threads):
     """Yield each message with its headers, and the ids of the discussions that it can be part of: the one of what it answers, or else
     what has the same subject"""
-    titles = {topic.id: simple_subject(topic.title) for topic in course.get_discussion_topics() if topic.id in threads}
     known = {thread["message"]: {id} for id, thread in threads.items()}
-    for message in sorted(messages, key=date_of):  # some only say which message they answer, and not where that one belongs
+    waiting = {}
+    for message in sorted(messages, key=date_of):
         headers = headers_of(message)
-        subject = simple_subject(headers.get("subject", ""))
-        answers = re.findall(r"<[^<>\s]+>", f"{headers.get('references', '')} {headers.get('in-reply-to', '')}")
-        topics = set().union(*(known.get(answer, ()) for answer in answers)) or {id for id, title in titles.items() if title == subject}
-        known.setdefault(headers.get("message-id"), topics)
-        yield message, headers, topics
+        waiting.setdefault(headers.get("message-id", message["id"]), (message, headers))
+
+    def topics_of(id):
+        if id not in known and id in waiting:
+            known[id] = set()  # if it answers itself
+            headers = waiting[id][1]
+            # some only say which message they answer, and not where that one belongs
+            answers = re.findall(r"<[^<>\s]+>", f"{headers.get('references', '')} {headers.get('in-reply-to', '')}")
+            subject = simple_subject(headers.get("subject", ""))
+            known[id] = set().union(*map(topics_of, answers)) or {
+                id for id, thread in threads.items() if simple_subject(thread["subject"]) == subject}
+        return known.get(id, set())
+
+    for id, (message, headers) in waiting.items():
+        yield message, headers, topics_of(id)
 
 
 def read_entries(topic):
@@ -364,10 +374,12 @@ def read_entries(topic):
         if id not in course.mails:
             course.mails[id] = client.read_messages(id)
         messages += course.mails[id]
-    for message, headers, topics in find_topics(course, messages, threads):
+    for message, headers, topics in find_topics(messages, threads):
         if "SENT" in message.get("labelIds", []) or topic.id not in topics:
             continue
-        if f"{name}.{domain}" not in headers.get("list-id", "").lower():
+        # Gmail only keeps one of two copies, which can be the one that didn't come through the group
+        to = {address.lower() for _, address in getaddresses([headers.get("to", ""), headers.get("cc", "")])}
+        if f"{name}.{domain}" not in headers.get("list-id", "").lower() and group["address"] not in to:
             direct.add(parseaddr(headers.get("from", ""))[1].lower())
             continue
         # From can have the address of the group
