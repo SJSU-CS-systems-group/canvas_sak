@@ -1,6 +1,7 @@
 import re
 
 from canvas_sak.core import *
+from canvas_sak.uncanvas.course import CourseError
 from canvas_sak.uncanvas.create_course import this_version
 from canvas_sak.uncanvas.due_calendar import create_calendar, update_calendar
 from canvas_sak.uncanvas import google, repo
@@ -50,6 +51,8 @@ def update_site(course, dryrun):
     (there_name, there), (name, commit) = commit_of(installed) or (None, None), commit_of(mine) or (None, None)
     if not there_name or not name or there_name.lower() != name.lower():
         return
+    if there and there == commit:  # the address can be written in more than one way
+        return
     # a release has no commit
     if commit and not commit_date(name, commit):
         warn("GitHub doesn't have your version of uncanvas-sak any more, so it can't build the web site with it. update yours")
@@ -58,8 +61,13 @@ def update_site(course, dryrun):
         warn("the web site is built with a newer version of uncanvas-sak than yours, so update yours")
         return
     if not dryrun:
-        course.checkout.set_site_version(course, mine)
-        course.checkout.save(course, "uncanvas-sak sync")
+        try:
+            course.checkout.push_site_version(course, mine, "uncanvas-sak sync")
+        except repo.ChangedError:
+            raise
+        except CourseError as e:  # not everybody who can change a course can change what GitHub runs
+            warn(f"the web site is still built with another version of uncanvas-sak than yours: {e.message}")
+            return
     info("would build the web site with your version of uncanvas-sak" if dryrun else
          "the web site is built with your version of uncanvas-sak from now on. that takes a few minutes")
 

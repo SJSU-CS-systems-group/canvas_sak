@@ -12,7 +12,7 @@ from canvas_sak.uncanvas import create_course, google, repo
 from canvas_sak.uncanvas.repo import WORKFLOW
 from canvas_sak.uncanvas.sync import PROJECT
 from tests.test_uncanvas_gradebook import fake  # noqa: F401, a fixture
-from tests.test_uncanvas_repo import CREATE, github, somebody, uncanvas  # noqa: F401, two are fixtures
+from tests.test_uncanvas_repo import CREATE, github, push, somebody, uncanvas  # noqa: F401, two are fixtures
 
 RELEASE = "canvas-sak[site]"
 OLD, NEW, GONE = ("a" * 40), ("b" * 40), ("c" * 40)
@@ -99,7 +99,9 @@ def test_what_somebody_chose(uncanvas, site, there, mine):
     assert code == 0 and "version" not in output and installed() == there
 
 
-@pytest.mark.parametrize("workflow", ["name: mine\n", None])
+@pytest.mark.parametrize("workflow", [
+    "name: mine\n", None, 'jobs:\n  site:\n    env:\n      PACKAGE: "canvas-sak[site]"\n',
+    '# made by uncanvas-sak, which also changes it\nenv:\n  PACKAGE: "canvas-sak[site]" # not "main"\n'])
 def test_own_workflow(github, uncanvas, site, tmp_path, workflow):
     site(version(OLD), version(NEW))
 
@@ -108,6 +110,54 @@ def test_own_workflow(github, uncanvas, site, tmp_path, workflow):
     somebody(github, tmp_path, "school/cs-1", change)
     code, output = uncanvas("sync", "CS 1", "--no-dryrun")
     assert code == 0 and "your version" not in output and github.text("school/cs-1", WORKFLOW) == workflow
+
+
+def test_line_ends_of_windows(github, uncanvas, site, tmp_path):
+    installed = site(version(OLD), version(NEW))
+
+    def change(directory):
+        (directory / WORKFLOW).write_bytes((directory / WORKFLOW).read_bytes().replace(b"\n", b"\r\n"))
+    somebody(github, tmp_path, "school/cs-1", change)
+    assert uncanvas("sync", "CS 1", "--no-dryrun")[0] == 0 and installed() == version(NEW)
+
+
+def test_same_version(uncanvas, site):
+    """with another address"""
+    installed = site(version(NEW), version(NEW, f"{PROJECT.lower()}.git"))
+    code, output = uncanvas("sync", "CS 1", "--no-dryrun")
+    assert code == 0 and "version" not in output and installed() == version(NEW)
+
+
+def test_not_allowed_to_change_the_workflow(github, uncanvas, site, fake):
+    """as with the login that gh makes if nobody asks for more. the rest of sync must still work"""
+    installed = site(version(OLD), version(NEW))
+    hook = github.path("school/cs-1") / "hooks" / "pre-receive"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("""#!/bin/sh
+read old new ref
+if git diff --name-only $old $new | grep -q workflows; then
+    echo 'refusing to allow an OAuth App to create or update workflow without `workflow` scope' >&2
+    exit 1
+fi
+""")
+    hook.chmod(0o755)
+    code, output = uncanvas("sync", "CS 1", "--no-dryrun")
+    assert code == 0 and "gh auth refresh -h github.com -s workflow" in output and installed() == version(OLD)
+    assert "from now on" not in output
+    (gradebook,) = fake.files
+    assert f"gradebook: {gradebook}" in github.text("school/cs-1")
+
+
+def test_change_at_the_same_time(github, uncanvas, site, fake, monkeypatch, tmp_path):
+    """then the settings that sync has are old, so it must not go on with them"""
+    installed = site(version(OLD), version(NEW))
+
+    def this_version():  # sync has read the course already
+        push(github, tmp_path, "school/cs-1", {"pages/new.md": "x"})
+        return version(NEW)
+    monkeypatch.setattr("canvas_sak.uncanvas.sync.this_version", this_version)
+    code, output = uncanvas("sync", "CS 1", "--no-dryrun")
+    assert code == 1 and "somebody else changed" in output and not fake.files and installed() == version(OLD)
 
 
 def test_without_google(uncanvas, site, monkeypatch):

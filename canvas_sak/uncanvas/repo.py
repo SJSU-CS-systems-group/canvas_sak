@@ -27,6 +27,7 @@ except ImportError:  # windows
     fcntl = None
     import msvcrt
 
+MADE_BY = "# made by uncanvas-sak, which also changes it"
 TOPIC = "uncanvas-course"
 COURSES = os.path.join(click.get_app_dir("uncanvas-sak"), "courses")
 WORKFLOW = ".github/workflows/site.yml"
@@ -38,6 +39,10 @@ class GitHubError(CourseError):
     def __init__(self, message, status=None):
         super().__init__(message)
         self.status = status
+
+
+class ChangedError(CourseError):
+    """Somebody else changed the course at the same time, so what was read from it is old"""
 
 
 # GitHub
@@ -245,11 +250,22 @@ class Checkout:
         """Return what the workflow installs to build the web site, or None if there is none that uncanvas-sak made. it is not
         a setting of the course, because not everybody who can change those can change what GitHub runs"""
         workflow = os.path.join(self.open(), WORKFLOW)
-        installs = os.path.exists(workflow) and re.search(r"^ +PACKAGE: (\".*\")$", read_file(workflow), re.MULTILINE)
+        text = read_file(workflow) if os.path.exists(workflow) else ""
+        installs = text.startswith(MADE_BY) and re.search(r'^ +PACKAGE: ("(?:[^"\\\n]|\\.)*")\s*$', text, re.MULTILINE)
         return json.loads(installs[1]) if installs else None
 
     def set_site_version(self, course, install):
         write_file(os.path.join(self.directory, WORKFLOW), site_workflow(course, self.branch, install))
+
+    def push_site_version(self, course, install, message):
+        """Push only this change. if that doesn't work, the next push must not have it"""
+        before = git(self.directory, "rev-parse", "HEAD").strip()
+        self.set_site_version(course, install)
+        try:
+            self.save(course, message)
+        except CourseError:
+            git(self.directory, "reset", "--hard", before)
+            raise
 
     def save(self, course, message):
         """Push what was changed. returns whether there was something"""
@@ -278,7 +294,7 @@ class Checkout:
             git(self.directory, "push", "--", self.url, f"HEAD:refs/heads/{self.branch}")
         except CourseError as e:
             if "fetch first" in e.message or "non-fast-forward" in e.message:
-                raise CourseError(f"somebody else changed {self.name} at the same time, so nothing was saved. run it again")
+                raise ChangedError(f"somebody else changed {self.name} at the same time, so nothing was saved. run it again")
             if "`workflow` scope" in e.message:
                 raise CourseError(f"nothing was saved. {scope_advice('workflow')}")
             raise CourseError(f"nothing was saved. {e.message}")
@@ -313,7 +329,7 @@ def schedules(course):
 def site_workflow(course, branch, install):
     """install is what pip installs to build the site"""
     crons = "".join(f"    - cron: {json.dumps(cron)}\n      timezone: {json.dumps(course.time_zone)}\n" for cron in schedules(course))
-    return f"""# made by uncanvas-sak, which also changes it
+    return f"""{MADE_BY}
 name: site
 on:
   push:
