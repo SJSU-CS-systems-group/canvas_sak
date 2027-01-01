@@ -2,6 +2,7 @@
 
 import csv
 import random
+import re
 import shutil
 import subprocess
 from types import SimpleNamespace
@@ -98,6 +99,13 @@ def scores(course):
     return {row[0]: dict(zip(names[3:], row[3:])) for row in rows}
 
 
+def scores_by_name(course):
+    """as scores, with the columns in any order"""
+    names, *rows = [row for number, row in enumerate(course.tab(GRADES).table()) if number == 0 or number >= FIRST_STUDENT]
+    return {row[names.index("Name")]: {name: value for name, value in zip(names, row) if name not in ("Name", "Email", "Section")}
+            for row in rows}
+
+
 def student_sheets(fake):
     """Return {name of the student: what is in their sheet}"""
     return {file["name"].partition(" grades of ")[2]: fake.sheets[id][1].table() for id, file in fake.files.items()
@@ -178,6 +186,37 @@ class TestSync:
             "Ann Ames": (9, None, None), "Bob Bell": (7, "hm", None), "=Cy(1)": (None, None, None)}
         post(course, "Lab 2", {"ann": 4})
         assert scores(course)["Ann Ames"]["Lab 2"] == 4
+
+    @pytest.mark.parametrize("order", [[5, 0, 1, 2, 3, 4, 6], [0, 1, 2, 3, 5, 4, 6], [5, 3, 6, 4, 2, 1, 0]])
+    def test_columns_in_any_order(self, course, order):
+        """also an assignment in the first column, and a total between two assignments"""
+        post(course, "Lab 1", {"ann": 9})
+        post(course, "Midterm", {"ann": 50})
+        grades = course.tab(GRADES)
+        old = dict(grades.cells)
+        grades.cells = {(row, order.index(column)): value for (row, column), value in old.items()}
+        for _ in range(2):  # what the first one breaks can be seen in the second
+            assert run(sync, course, "--no-dryrun").exit_code == 0
+        grades = course.tab(GRADES)
+        names = [old[0, column] for column in order]
+        assert grades.table()[0] == names
+        assert scores_by_name(course)["Ann Ames"] == {"Lab 1": 9, "Midterm": 50, "Current score": 98.33, "Final score": 98.33}
+        ids = {a.name: a.id for a in course.get_assignments()}
+        assert {names[c]: v for c, v in enumerate(grades.table()[IDS]) if isinstance(v, int)} == ids
+        for name in "Current score", "Final score":
+            formula = grades.cells[FIRST_STUDENT, names.index(name)]["formulaValue"]
+            own = {names.index("Current score"), names.index("Final score")}
+            for first, last in re.findall(r"\$([A-Z])\$?\d+:\$([A-Z])\$?\d+", formula):
+                assert not own & set(range(ord(first) - 65, ord(last) - 64)), formula  # it would need itself
+
+    def test_only_work_that_has_no_weight(self, course):
+        """as canvas, which then has no score, even if nothing with a weight is published yet"""
+        labs, exams = course.get_assignment_groups()
+        labs.edit(group_weight=0)
+        exams.edit(group_weight=100)
+        next(a for a in course.get_assignments() if a.name == "Midterm").edit({"published": False})
+        post(course, "Lab 1", {"ann": 9})
+        assert f"={exams.id})" in course.tab(GRADES).cells[FIRST_STUDENT, 3]["formulaValue"]
 
     def test_assignments(self, course):
         """only what students can see gets a column, and what has one keeps it"""
@@ -344,6 +383,10 @@ class TestStudentSheets:
         assert ann == [["Lab 1", "Labs", "Jan 31, 2027, 11:59 PM", 10, None, "style: 3.5/4 ok\ntests: 6/6", None],
                        ["Midterm", "Exams (not in the score)", None, 50, "80%", None, None]]
         assert bob[0][2] == "Feb 2, 2027, 11:59 PM"
+        lab.get_override(lab.overrides[0]["id"]).edit({"due_at": None})  # no deadline for that section
+        run(sync, course, "--no-dryrun")
+        ann, bob = (student_sheets(fake)[name][4:] for name in ("Ann Ames", "Bob Bell"))
+        assert (ann[0][0], ann[0][2]) == ("Lab 1", "Jan 31, 2027, 11:59 PM") and (bob[0][0], bob[0][2]) == ("Lab 1", None)
 
 
 class TestCalendar:
@@ -715,7 +758,7 @@ def test_formulas(tmp_path, weighted):
         for _ in range(chance.randint(1, 6)):
             group = chance.choice(list(groups))
             assignments.append(chance.choice([None, *[(group, groups[group], chance.choice([0, 5, 10, 12.5]))] * 4]))
-        # formulas look for the header at the top of the sheet, so this moves them
+        # formulas have the header at the top of the sheet, so they are moved
         top = len(rows)
         header = [[None] * (5 + len(assignments)) for _ in range(FIRST_STUDENT)]
         for column, assignment in enumerate(assignments, 5):
@@ -725,19 +768,13 @@ def test_formulas(tmp_path, weighted):
         rows += header
         for _ in range(4):
             scores = [chance.choice([None, None, "A-", 0, *(round(chance.uniform(0, 12), 1) for _ in range(5))]) for _ in assignments]
-            weights = {a[0]: a[1] or 0 for a in assignments if a}
-            totals = []
-            for is_final in False, True:
-                formula = total(len(rows) - top, 5, 4 + len(assignments), weights, is_final)
-                for name in (COUNTS, POINTS, len(rows) - top):  # the rows, from the last one
-                    dollar = "" if name == len(rows) - top else "$"
-                    for column in {column_name(5), column_name(4 + len(assignments))}:
-                        formula = formula.replace(f"${column}{dollar}{name + 1}:", f"${column}{dollar}@{name + top + 1}:")
-                        for end in ",)*=><+":
-                            formula = formula.replace(f":${column}{dollar}{name + 1}{end}", f":${column}{dollar}@{name + top + 1}{end}")
-                totals.append(formula.replace("@", ""))
+            last = 4 + len(assignments)
+            split = chance.randint(5, last)  # as if there was a total between them
+            spans = [(5, last)] if split == last else [(5, split), (split + 1, last)]
+            totals = [re.sub(r"(\$[A-Z]+\$?)(\d+)", lambda m: f"{m[1]}{int(m[2]) + top}", total(
+                len(rows) - top, spans, {id: weight or 0 for id, weight in groups.items()}, is_final)) for is_final in (False, True)]
             rows.append([None, None, None, *totals, *scores])
-            expected.append((len(rows) - 1, canvas_scores(assignments, scores), assignments, scores))
+            expected.append((len(rows) - 1, canvas_scores(assignments, scores, any(groups.values())), assignments, scores))
     calculated = calculate(tmp_path, rows)
     assert len(expected) == 240 and len({tuple(totals) for _, totals, *_ in expected}) > 100
     for row, totals, assignments, scores in expected:

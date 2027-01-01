@@ -13,16 +13,17 @@ from types import SimpleNamespace
 from urllib.parse import unquote
 
 
-def canvas_scores(assignments, scores):
+def canvas_scores(assignments, scores, is_weighted=None):
     """Return the current and the final score as canvas calculates them. assignments has (group, weight of the group,
-    points) or None for one that doesn't count, and scores has None for what isn't graded"""
+    points) or None for one that doesn't count, and scores has None for what isn't graded. is_weighted is whether a group
+    has a weight, if that can be one without assignments"""
     result = []
     for entries in ([(a, s) for a, s in zip(assignments, scores) if a and isinstance(s, (int, float))],
                     [(a, s if isinstance(s, (int, float)) else 0) for a, s in zip(assignments, scores) if a]):
         weights = {group: weight or 0 for (group, weight, _), _ in entries}
         sums = {group: (sum(s for a, s in entries if a[0] == group), sum(a[2] for a, _ in entries if a[0] == group))
                 for group in weights}
-        if any(a and a[1] for a in assignments):
+        if is_weighted or any(a and a[1] for a in assignments):
             sums = {group: sum_ for group, sum_ in sums.items() if sum_[1]}
             whole = sum(weights[group] for group in sums)
             total = sum(weights[group] * score / points for group, (score, points) in sums.items())

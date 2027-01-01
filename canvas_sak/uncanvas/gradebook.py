@@ -131,27 +131,31 @@ class Table:
         return needed
 
 
-def total(row, first, last, weights, is_final):
-    """Return the formula for the total of a student, as canvas calculates it. weights has the groups: {id: weight}.
-    first and last are the columns of the assignments"""
-    def cells(row, dollar="$"):
-        return f"${column_name(first)}{dollar}{row + 1}:${column_name(last)}{dollar}{row + 1}"
+def total(row, spans, weights, is_final):
+    """Return the formula for the total of a student, as canvas calculates it. weights has all groups of the course:
+    {id: weight}. spans are the columns with the assignments: [(first, last)]"""
+    def add(parts):
+        return parts[0] if len(parts) == 1 else f"({'+'.join(parts)})"
 
-    scores = cells(row, "")
-    graded = "*1" if is_final else f"*ISNUMBER({scores})"
-
-    def sums(which):
-        """SUMPRODUCT takes a text, such as a letter grade, for 0"""
-        return f"SUMPRODUCT({which}*1,{scores})", f"SUMPRODUCT({which}{graded},{cells(POINTS)})"
+    def sums(test):
+        """Return the formulas for the score, and for the points, of the assignments whose COUNTS pass the test"""
+        earned, points = [], []
+        for first, last in map(lambda span: map(column_name, span), spans):
+            counts, possible = (f"${first}${header + 1}:${last}${header + 1}" for header in (COUNTS, POINTS))
+            scores = f"${first}{row + 1}:${last}{row + 1}"
+            # SUMPRODUCT takes a text, such as a letter grade, for 0
+            earned.append(f"SUMPRODUCT({test.format(counts)}*1,{scores})")
+            points.append(f"SUMPRODUCT({test.format(counts)}*{'1' if is_final else f'ISNUMBER({scores})'},{possible})")
+        return add(earned), add(points)
 
     if any(weights.values()):
-        parts = [(format_points(weight), *sums(f"({cells(COUNTS)}={id})")) for id, weight in weights.items() if weight]
+        parts = [(format_points(weight), *sums(f"({{}}={id})")) for id, weight in weights.items() if weight]
         score = "+".join(f"IF({points}>0,{weight}*{earned}/{points},0)" for weight, earned, points in parts)
         # a group without grades doesn't count, and then the others count more
         whole = "+".join(f"IF({points}>0,{weight},0)" for weight, _, points in parts)
         value = f"({score})*100/MIN(100,{whole})"
     else:
-        earned, points = sums(f"ISNUMBER({cells(COUNTS)})")
+        earned, points = sums("ISNUMBER({})")
         value = f"100*{earned}/{points}"
     return Formula(f'=IFERROR(ROUND({value},2),"")')
 
@@ -414,6 +418,19 @@ class Gradebook:
         return (assignment.published and not assignment.omit_from_final_grade and assignment.points_possible is not None
                 and assignment.grading_type not in ("not_graded", "letter_grade"))
 
+    @staticmethod
+    def spans(columns, totals):
+        """Return the [(first, last)] that have all of the columns, but not the totals, which can't depend on themselves"""
+        spans = []
+        for column in range(min(columns, default=0), max(columns, default=-1) + 1):
+            if column in totals:
+                continue
+            if spans and spans[-1][1] == column - 1:
+                spans[-1] = spans[-1][0], column
+            else:
+                spans.append((column, column))
+        return spans
+
     def lay_out(self, tables):
         """Put the assignments and the students that are missing in Grades, and the formulas. returns what is new: how many
         students and assignments, or None if nothing has to be changed"""
@@ -421,7 +438,7 @@ class Gradebook:
         columns, rows = self.columns(tables), self.rows(tables)
         before = len(rows), len(columns)
         for row, label in LABELS.items():
-            table.put(row, 0, label)
+            table.put(row, table.column("Name"), label)  # somebody can have moved it
         assignments = {a.id: a for a in self.course.get_assignments()}
         place = max(table.width, len(TABS[GRADES][1]))
         for a in sorted(assignments.values(), key=lambda a: (a.due_at or "9", a.id)):
@@ -429,7 +446,6 @@ class Gradebook:
                 columns[a.id] = place
                 place += 1
         groups = {group.id: group for group in self.course.get_assignment_groups()}
-        weights = {}
         for id, column in columns.items():
             assignment = assignments.get(id)
             counts = assignment and self.counts(assignment)
@@ -438,8 +454,6 @@ class Gradebook:
                 for row, value in ((0, assignment.name), (IDS, id), (GROUPS, group and group.name),
                                    (POINTS, assignment.points_possible)):
                     table.put(row, column, value)
-                if counts:
-                    weights[group.id if group else 0] = group and group.group_weight or 0
             table.put(COUNTS, column, (group.id if group else 0) if counts else None)
         place = max(table.height, FIRST_STUDENT)
         for id, person in self.students(tables).items():
@@ -449,10 +463,11 @@ class Gradebook:
             sections = ", ".join(dict.fromkeys(e["section"] for e in person.enrollments if e["section"]))
             for name, value in ("Name", person.name), ("Email", person.email), ("Section", sections):
                 table.put(rows[id], table.column(name), value)
+        weights = {id: group.group_weight or 0 for id, group in sorted(groups.items())}
+        spans = self.spans(columns.values(), {table.column(CURRENT), table.column(FINAL)})
         for row in rows.values():
             for name in CURRENT, FINAL:
-                table.put(row, table.column(name), total(
-                    row, min(columns.values()), max(columns.values()), dict(sorted(weights.items())), name == FINAL) if columns else None)
+                table.put(row, table.column(name), total(row, spans, weights, name == FINAL) if spans else None)
         return (len(rows) - before[0], len(columns) - before[1]) if table.changes else None
 
     def is_changed(self):

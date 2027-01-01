@@ -285,10 +285,15 @@ class Assignment(Document):
     def rubric_settings(self):
         return {"id": self.rubric_id} if self.rubric_id else None
 
+    def find_rubric(self):
+        """Return its Rubric, or None"""
+        return next((rubric for rubric in self.course.get_rubrics() if rubric.id == self.rubric_id), None)
+
     @property
     def rubric(self):
-        """the criteria"""
-        return next((rubric.data for rubric in self.course.get_rubrics() if rubric.id == self.rubric_id), None)
+        """the criteria of its rubric, or None. canvas has the same under this name"""
+        rubric = self.find_rubric()
+        return rubric and rubric.data
 
     def get_submissions(self, include=()):
         return self.course.gradebook.submissions(self)

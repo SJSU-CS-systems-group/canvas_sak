@@ -27,11 +27,11 @@ def digest(rows):
 
 
 def due_date(assignment, person):
-    """Return the due date for the sections of a student"""
+    """Return the due date for the sections of a student. the one of a section can be None, for never"""
     sections = {enrollment["course_section_id"] for enrollment in person.enrollments}
-    dates = [override["due_at"] for override in assignment.overrides
-             if override.get("due_at") and override.get("course_section_id") in sections]
-    return max(dates, default=assignment.due_at)
+    dates = [override.get("due_at", assignment.due_at) for override in assignment.overrides
+             if override.get("course_section_id") in sections] or [assignment.due_at]
+    return max(dates) if all(dates) else None
 
 
 def rubric_text(assignment, submission):

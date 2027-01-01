@@ -292,7 +292,7 @@ class Site:
         if self.is_available(assignment):
             source = _Source(assignment.name, assignment.path)
             content += self.body(assignment.description, source, f"/courses/{course.id}/assignments/{assignment.id}")
-            rubric = next((r for r in course.get_rubrics() if r.id == assignment.rubric_id), None)
+            rubric = assignment.find_rubric()
             content += self.rubric(rubric) if rubric else ""
         else:
             content += f"<p>the description is {self.availability(assignment)}</p>"
