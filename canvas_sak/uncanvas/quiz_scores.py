@@ -31,14 +31,19 @@ class QuizSubmission:
 
     def read_score(self, questions):
         """Return the score, or None if somebody has to grade it first"""
+        self.is_waiting = False  # whether somebody has to grade one of the attempts that count
         if self.quiz.quiz_type == "graded_survey":  # everybody who answers gets all of the points
             return self.assignment.points_possible or 0
-        answers = self.answers[-1:] if self.quiz.scoring_policy == "keep_latest" else self.answers
-        if any(needs_grading(questions[id], answer) for response in answers for id, answer in response.items()):
-            return None
+        policy = self.quiz.scoring_policy if self.quiz.scoring_policy in POLICIES else "keep_highest"
         # Google leaves out a score of 0
-        scores = [response.get("totalScore", 0) / self.assignment.form.get("scale", 1) for response in self.responses]
-        return round(POLICIES.get(self.quiz.scoring_policy, max)(scores), 2)
+        scores = [None if any(needs_grading(questions[id], answer) for id, answer in answers.items())
+                  else response.get("totalScore", 0) / self.assignment.form.get("scale", 1) for answers, response in zip(self.answers, self.responses)]
+        if policy == "keep_latest":
+            scores = scores[-1:]
+        self.is_waiting = None in scores
+        if policy == "keep_highest":  # it can only get higher
+            scores = [score for score in scores if score is not None]
+        return None if None in scores or not scores else round(POLICIES[policy](scores), 2)
 
     @property
     def in_gradebook(self):
@@ -50,18 +55,18 @@ class QuizSubmission:
 
     @property
     def is_by_hand(self):
-        """Whether somebody changed the grade in the gradebook, so that it must not be replaced"""
-        return self.grade is not None and self.in_gradebook not in (None, self.grade, self.entry["Grade"])
+        """Whether somebody typed the grade in the gradebook, so that it must not be replaced"""
+        return self.in_gradebook not in (None, self.entry["Grade"])
 
     @property
     def is_new(self):
-        """Whether the gradebook needs the grade"""
-        return self.grade not in (None, self.in_gradebook) and not self.is_by_hand
+        """Whether the gradebook needs the grade. if it is None, the one that is there doesn't count any more"""
+        return self.grade != self.in_gradebook and not self.is_by_hand
 
     def put(self):
         """Put it in what the gradebook saves"""
         key = self.user_id, self.assignment.id
-        written = self.entry["Grade"] if self.grade is None or self.is_by_hand else self.grade
+        written = self.entry["Grade"] if self.is_by_hand else self.grade
         entry = dict(zip(COLUMNS, (self.attempt, self.responses[-1]["lastSubmittedTime"], self.score, self.fudge_points, written)))
         if self.is_new:
             self.gradebook.new_grades[key] = self.grade
@@ -123,7 +128,7 @@ def read_submissions(quiz):
 
 
 def warn_by_hand(submissions):
-    changed = [submission.user_id for submission in submissions if submission.is_by_hand]
+    changed = [submission.user_id for submission in submissions if submission.is_by_hand and submission.grade not in (None, submission.in_gradebook)]
     if changed:
         warn(f"these grades of {submissions[0].quiz.title} were changed by hand in the gradebook, so they stay. to get the ones of the form, delete "
              f"them there: {', '.join(sorted(changed))}")
@@ -142,13 +147,16 @@ def sync_scores(course, dryrun):
             if e.status != 404:
                 raise
             continue  # sync_quizzes said it already
-        new = [submission for submission in submissions if submission.is_new]
-        if new:
-            info(f"{'would put' if dryrun else 'put'} {len(new)} scores of {quiz.title} in the gradebook")
-        waiting = [submission.user_id for submission in submissions if submission.score is None]
+        new = [submission.grade for submission in submissions if submission.is_new]
+        gone = new.count(None)
+        if len(new) > gone:
+            info(f"{'would put' if dryrun else 'put'} {len(new) - gone} scores of {quiz.title} in the gradebook")
+        if gone:
+            info(f"{'would take back' if dryrun else 'took back'} {gone} scores of {quiz.title}, because there is an answer that nobody graded yet")
+        waiting = [submission.user_id for submission in submissions if submission.is_waiting]
         if waiting:
             warn(f"somebody has to grade the answers to {quiz.title} of {', '.join(sorted(waiting))} in {google.edit_url(assignment.form['id'])}#responses, "
-                 "so their scores are not in the gradebook yet. for 0 points, also write feedback, because Google doesn't tell them from no points")
+                 "so the gradebook doesn't have all of their points yet. for 0 points, also write feedback, because Google doesn't tell them from no points")
         warn_by_hand(submissions)
         is_outdated = is_outdated or bool(new)
         for submission in submissions if not dryrun else []:

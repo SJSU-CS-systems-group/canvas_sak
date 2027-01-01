@@ -1,6 +1,8 @@
 """The scores of quizzes: from a form of the fake Google into the gradebook"""
 # ruff: noqa: F811, the fixtures have the names of the parameters
 
+import re
+
 import pytest
 
 from canvas_sak.commands.quiz import quiz as quiz_command
@@ -37,7 +39,8 @@ def update(course, *args):
     assert not course.gradebook.is_changed()
     result = command(course, sync, "--no-dryrun", *args)
     assert result.exit_code == 0, result.output
-    assert ("would put" in preview.output) == ("scores of" in result.output.replace("would put", ""))
+    for would, did in ("would put", "put"), ("would take back", "took back"):
+        assert re.findall(f"{would} \\d+ scores of", preview.output) == [line.replace(did, would, 1) for line in re.findall(f"{did} \\d+ scores of", result.output)]
     return result.output
 
 
@@ -134,6 +137,41 @@ class TestSync:
         assert column(course)["Ann"] == 2.5
         del course.tab(GRADES).cells[5, names.index("Week 1")]
         assert "changed by hand" not in update(course) and column(course)["Ann"] == 1
+
+    def test_changed_by_hand_to_what_the_form_gives_later(self, fake, course, make):
+        """it is still the one that somebody typed"""
+        quiz = make(SHORT)
+        fake.answer(quiz.form["id"], ANN, "2026-09-02T10:00:00Z", "DNS")
+        update(course)
+        course.tab(GRADES).cells[5, course.tab(GRADES).table()[0].index("Week 1")] = 2
+        for score, is_said in (2, False), (3, True):
+            fake.grade(quiz.form["id"], ANN, 0, score)
+            assert ("changed by hand" in update(course)) == is_said and column(course)["Ann"] == 2
+
+    @pytest.mark.parametrize("policy, first, second", [("keep_highest", 6, 6), ("keep_latest", None, 3), ("keep_average", None, 4.5)])
+    @pytest.mark.parametrize("is_between", [True, False])
+    def test_next_attempt_that_is_not_graded(self, fake, course, make, policy, first, second, is_between):
+        """the same, whether sync ran between the attempts or not"""
+        quiz = make(CHOICE, ESSAY, scoring_policy=policy)
+        fake.answer(quiz.form["id"], ANN, "2026-09-02T10:00:00Z", RIGHT, "why")
+        fake.grade(quiz.form["id"], ANN, 1, 4)
+        if is_between:
+            update(course)
+            assert column(course)["Ann"] == 6
+        fake.answer(quiz.form["id"], ANN, "2026-09-02T11:00:00Z", RIGHT, "because")
+        output = update(course)
+        assert column(course)["Ann"] == first and "somebody has to grade the answers to Week 1 of ann@school.test" in output
+        assert ("took back 1 scores of Week 1" in output) == (is_between and first is None)
+        fake.grade(quiz.form["id"], ANN, 1, 1)
+        assert "has to grade" not in update(course) and column(course)["Ann"] == second
+
+    def test_by_hand_while_it_is_not_graded(self, fake, course, make):
+        quiz = make(ESSAY, scoring_policy="keep_latest")
+        fake.answer(quiz.form["id"], ANN, "2026-09-02T10:00:00Z", "why")
+        update(course)
+        course.tab(GRADES).cells[5, course.tab(GRADES).table()[0].index("Week 1")] = 2
+        update(course)
+        assert column(course)["Ann"] == 2
 
     @pytest.mark.parametrize("type, expected", [("graded_survey", 4), ("survey", None), ("practice_quiz", None)])
     def test_types(self, fake, course, make, type, expected):

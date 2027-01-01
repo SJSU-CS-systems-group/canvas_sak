@@ -194,8 +194,8 @@ need. then upload the new one. the next `sync` closes the old form.
 average. what was sent after the deadline of the student doesn't count, and `sync` says whose it was. the details are in the
 `Quiz scores` tab of the gradebook.
 
-- google can't grade an essay. give it points in the form, in `Responses`. until then `sync` says who is waiting, and the student
-  has no score. **for 0 points, also write feedback**, because google doesn't tell `sync` the difference between 0 points and not
+- google can't grade an essay. give it points in the form, in `Responses`. until then `sync` says who is waiting, and that
+  attempt has no score. **for 0 points, also write feedback**, because google doesn't tell `sync` the difference between 0 points and not
   graded
 - a grade that you change by hand in `Grades` stays. to get the one of the form back, delete it
 - `set-fudge-points` adds points to the scores. google can't change those, so they are in the `Quiz scores` tab
