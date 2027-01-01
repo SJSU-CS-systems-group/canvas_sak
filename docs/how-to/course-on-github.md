@@ -76,7 +76,8 @@ the grade commands work as with canvas: `list-students`, `list-grades`, `upload-
 you can also type grades in the `Grades` tab. it has a row for each student and a column for each published
 assignment:
 
-- type the points, also if students see a percentage: 40 of 50, and not 80%. empty is not graded yet
+- type the points, also if students see a percentage: 40 of 50, and not 80%. empty is not graded yet. a formula has to
+  give the points too, and not a word such as "complete"
 - `Current score` has only what is graded, and `Final score` counts the rest as 0. they are formulas that
   calculate what canvas does, also with weighted groups
 - you can sort it, move columns, and add your own. don't change the rows at the top, which say what each

@@ -259,6 +259,8 @@ class TestSync:
         course.tab(GRADES).cells[6, 5] = error
         course.tab(COMMENTS).cells[1, 2] = error
         course.tab(COMMENTS).cells[2, 5] = error
+        course.tab(RUBRIC_SCORES).cells.update({(1, 0): "bob@school.test", (1, 3): error})
+        post(course, "Midterm", {"ann": 1})
         assert run(list_grades, course, "Lab 1").exit_code == 0
         assert run(sync, course, "--share", "--no-dryrun").exit_code == 0
 
@@ -534,6 +536,18 @@ class TestStudentSheets:
         students = course.gradebook.students()
         assert {id.split("@")[0]: due_date(lab, person)[8:10] for id, person in students.items()} == {"ann": "05", "bob": "02", "cy": "05"}
 
+    def test_due_date_of_a_student_in_two_sections(self, course):
+        """canvas takes the latest one of the sections that have their own, and the general one if there is none"""
+        lab, a, b = course.get_assignments()[0], *(section.id for section in course.get_sections())
+        ann = SimpleNamespace(enrollments=[{"type": "StudentEnrollment", "course_section_id": id} for id in (a, b)])
+        for overrides, expected in [([], "05"), ([{"course_section_id": b, "due_at": "2027-02-02T08:00:00Z"}], "02"),
+                                    ([{"course_section_id": b, "due_at": "2027-02-02T08:00:00Z"},
+                                      {"course_section_id": a, "due_at": "2027-02-03T08:00:00Z"}], "03"),
+                                    ([{"course_section_id": b, "due_at": "2027-02-02T08:00:00Z"},
+                                      {"course_section_id": a, "unlock_at": "2027-01-03T08:00:00Z"}], "02")]:
+            lab.edit({"due_at": "2027-02-05T08:00:00Z", "overrides": overrides})
+            assert due_date(lab, ann)[8:10] == expected, overrides
+
 
 class TestCalendar:
     def events(self, fake, course):
@@ -770,7 +784,8 @@ class TestGrades:
         assert [row["Lab 1"] for row in scores(course).values()] == [10, 0, None]
         formula = {"formulaValue": '=IF(TRUE,"complete")', "value": "complete"}
         course.tab(GRADES).cells[FIRST_STUDENT, 5] = formula
-        run(sync, course, "--no-dryrun")
+        # the totals can't count a word, so somebody has to know
+        assert "F6 in Grades is a formula that shows a word" in run(sync, course, "--no-dryrun").output
         assert course.tab(GRADES).cells[FIRST_STUDENT, 5] == formula  # it stays
         course.tab(GRADES).cells[FIRST_STUDENT + 1, 5] = {"value": "incomplete"}  # as if it was an array formula
         assert run(sync, course, "--no-dryrun").exit_code == 0
@@ -833,7 +848,7 @@ class TestGrades:
         ("complete", {"grading_type": "pass_fail"}, 10, 10.0, "complete"),
         ("complete", {"grading_type": "pass_fail", "points_possible": 0}, "complete", None, "complete"),
         ("Fail", {"grading_type": "pass_fail", "points_possible": 0}, "incomplete", None, "incomplete"),
-        ("Pass", {"grading_type": "letter_grade"}, "Pass", None, "Pass"), ("Fail", {"grading_type": "pass_fail"}, 0, 0.0, "incomplete")])
+        ("Pass", {"grading_type": "letter_grade"}, "Pass", None, "Pass"), ("pass", {"points_possible": 0}, 0, 0.0, "0"), ("Fail", {"grading_type": "pass_fail"}, 0, 0.0, "incomplete")])
     def test_as_canvas_reads_and_shows_it(self, course, posted, settings, value, score, grade):
         lab = course.get_assignments()[0]
         lab.edit(settings)

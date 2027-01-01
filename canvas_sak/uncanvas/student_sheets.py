@@ -32,11 +32,12 @@ def digest(rows):
 
 
 def due_date(assignment, person):
-    """Return the due date for the sections of a student. the one of a section can be None, for never"""
+    """Return the due date of a student, as canvas chooses it: the latest one of their sections that have their own, which
+    can be None for never. the general one is only for those without"""
     sections = {enrollment["course_section_id"] for enrollment in person.enrollments
                 if enrollment["type"] == "StudentEnrollment"}
-    dates = [override.get("due_at", assignment.due_at) for override in assignment.overrides
-             if override.get("course_section_id") and override["course_section_id"] in sections] or [assignment.due_at]
+    dates = [override["due_at"] for override in assignment.overrides
+             if "due_at" in override and override.get("course_section_id") and override["course_section_id"] in sections] or [assignment.due_at]
     return max(dates) if all(dates) else None
 
 

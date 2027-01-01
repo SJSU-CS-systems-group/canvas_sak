@@ -185,7 +185,8 @@ def to_value(assignment, posted):
         return posted or None
     if points:
         return points if passed else 0
-    return "complete" if passed else "incomplete"  # there is no score that says it
+    # without points there is no score that says it
+    return 0 if assignment.grading_type != "pass_fail" else "complete" if passed else "incomplete"
 
 
 def to_grade(assignment, value):
@@ -505,8 +506,11 @@ class Gradebook:
         for id, column in columns.items():
             if id in assignments and assignments[id].grading_type == "pass_fail":
                 for row in rows.values():  # the totals need the score for a word that somebody typed
-                    if type(table.entered.get((row, column))) is str:  # and not what a formula shows
+                    if type(table.entered.get((row, column))) is str:
                         table.put(row, column, to_value(assignments[id], table.entered[row, column]))
+                    elif isinstance(table.cells.get((row, column)), str) and assignments[id].points_possible:
+                        self.course.warn_once(f"{column_name(column)}{row + 1} in Grades is a formula that shows a word, so the "
+                                              "totals count it as not graded, or 0. it has to give the points")
         for row in rows.values():
             for name in CURRENT, FINAL:
                 table.put(row, table.column(name), total(row, spans, weights, name == FINAL) if spans else None)
@@ -541,7 +545,8 @@ class Gradebook:
             author, date = self.call("whoami"), to_utc(now())
             for (email, id), comment in self.new_comments:
                 tables[COMMENTS].append(TABS[COMMENTS][1], [email, id, names[id], author, date, comment])
-        self.put_rubric_scores(tables[RUBRIC_SCORES], names)
+        if self.new_rubric_scores:
+            self.put_rubric_scores(tables[RUBRIC_SCORES], names)
         self.send(tables)
         self.new_grades, self.new_comments, self.new_rubric_scores = {}, [], {}
 
