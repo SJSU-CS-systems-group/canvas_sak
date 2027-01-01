@@ -2,6 +2,7 @@
 
 import itertools
 import os
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -30,7 +31,7 @@ class FakeCourse:
         self.name = f"Course {id}"
         self.groups = [Item(id=id * 1000 + i, name=name) for i, name in enumerate(groups)]
         self.ids = itertools.count(id * 100 + 1)
-        self.assignments, self.topics, self.modules, self.files = [], [], [], []
+        self.assignments, self.topics, self.modules, self.files, self.pages = [], [], [], [], []
 
     def new(self, kind, **attributes):
         id = next(self.ids)
@@ -63,11 +64,14 @@ class FakeCourse:
         return topic
 
     def create_module(self, params):
-        module = Item(id=next(self.ids), name=params["name"], items=[], unlock_at=None, published=True,
-                      require_sequential_progress=False, prerequisite_module_ids=[])
+        module = Item(**{"id": next(self.ids), "items": [], "unlock_at": None, "published": True,
+                         "require_sequential_progress": False, "prerequisite_module_ids": [], **params})
         module.get_module_items = lambda: module.items
-        module.create_module_item = lambda item: module.items.append(
-            Item(**{"published": True, **item, "indent": int(item["indent"])}))
+
+        def create_module_item(item):
+            module.items.append(Item(**{"published": True, **item, "indent": int(item["indent"])}))
+            return module.items[-1]
+        module.create_module_item = create_module_item
         self.modules.append(module)
         return module
 
@@ -89,6 +93,13 @@ class FakeCourse:
                 item.content_id = id
         return True, {"id": id, "url": file.url}
 
+    def lose_file(self):
+        """a file that is gone, although something still refers to it"""
+        self.files.pop(0)
+
+    def clear_modules(self):
+        self.modules.clear()
+
     def get_folders(self):
         def folder(name):
             return Item(display_name=name, get_files=lambda: [f for f in self.files if f.folder == name])
@@ -109,19 +120,33 @@ class FakeCourse:
     def get_modules(self):
         return self.modules
 
+    def create_page(self, params):
+        page = Item(page_id=next(self.ids), url=params["title"].lower().replace(" ", "-"), **{"body": None, **params})
+        self.pages.append(page)
+        return page
+
     def get_pages(self, include=()):
+        return list(self.pages)
+
+    def get_quizzes(self):
         return []
 
-    get_quizzes = get_rubrics = get_pages
+    get_rubrics = get_quizzes
+
+
+@contextmanager
+def new_process():
+    """The commands remember what is in the course"""
+    with patch.dict(core.rr4name, clear=True), patch.dict(core.rr4id, clear=True), \
+            patch.dict(core.rr4url, clear=True), patch.dict(core.course_modules, clear=True):
+        yield
 
 
 def run(command, course, *args):
     """Run a command on a course, as a new process would"""
     path = command.callback.__module__
     with patch(f"{path}.get_canvas_object"), patch(f"{path}.get_course", return_value=course), \
-            patch(f"{path}.get_courses", return_value=[course]), \
-            patch.dict(core.rr4name, clear=True), patch.dict(core.rr4id, clear=True), \
-            patch.dict(core.rr4url, clear=True), patch.dict(core.course_modules, clear=True):
+            patch(f"{path}.get_courses", return_value=[course]), new_process():
         result = CliRunner().invoke(command, ["C", *args])
     assert result.exception is None or isinstance(result.exception, SystemExit), result.exception
     return result

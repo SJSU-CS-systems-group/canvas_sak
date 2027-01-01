@@ -11,25 +11,24 @@ whole course, and keep it in git — then push it into next semester's shell.
 ## the workflow
 
 ```bash
-# 1. pull last semester's course down (it has ended, so --inactive)
+# 1. pull last semester's course down
 mkdir cs146-fall && cd cs146-fall
-canvas-sak download-course-content "CS 146 Fall 2025" --all --inactive --no-dryrun
+canvas-sak download-course-content "CS 146 Fall 2025" --all --no-dryrun
 
 # 2. edit the files. change dates, fix typos, update the syllabus.
 
 # 3. see what would be pushed into the new shell
-canvas-sak upload-course-content "CS 146 Spring 2026" --all --inactive
+canvas-sak upload-course-content "CS 146 Spring 2026" --all
 
 # 4. push it
-canvas-sak upload-course-content "CS 146 Spring 2026" --all --inactive --no-dryrun
+canvas-sak upload-course-content "CS 146 Spring 2026" --all --no-dryrun
 ```
 
 both commands default to `--dryrun`, including the download — so step 1 needs
 `--no-dryrun` to actually write files to disk.
 
-`--inactive` appears throughout because both the finished course and the not-yet-started
-one are invisible by default. see [how courses are
-found](../explanation/finding-courses.md).
+both also find courses that are finished or haven't started. most of the other commands need
+`--inactive` for that. see [how courses are found](../explanation/finding-courses.md).
 
 ## starting from a canvas export
 

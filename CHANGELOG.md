@@ -16,6 +16,15 @@
 - `upload-course-content` exits with status 1 if something could not be uploaded, or a
   rubric could not be attached, and `--modules` no longer makes an empty assignment or
   discussion in its place. that includes files without a `title`
+- `upload-course-content`: links to modules (`MODULE[Name]`) work in a new course too. the
+  modules are created before everything else
+- `upload-course-content --modules`: a published module that had another option, such as the
+  ones that `download-course-content` writes, was made unpublished, and its `unlock` date was
+  ignored, as were `sequential`, `prereqs`, and `published=False` of an item. a module that is in
+  `prereqs` has to be in the course or earlier in the file
+- `upload-course-content`: links to modules with `&` in their name work
+- `upload-course-content --dryrun`: a file without a title doesn't make it look like the
+  module items of the other ones would be skipped
 - `upload-course-content --all` works without a `modules` file, and `--modules` says that
   there is none before it uploads anything, instead of crashing halfway
 - `upload-course-content`: a `--source` that doesn't exist, or has no course content with
@@ -29,6 +38,11 @@
   file. files that are already in the course are only replaced with `--force`
 - `download-course-content --files`: files whose names only differ in spaces are all
   downloaded
+- `upload-course-content --modules` finds a file whose name is written without
+  `course files/`, like `week 1/notes.pdf`. it was replaced with an empty one, or
+  crashed if there was no folder at all
+- `download-course-content --modules` leaves out items that refer to something that is
+  not in the course, with a warning, instead of crashing
 - `code-similarity` skips a submission that can't be downloaded, instead of
   comparing the error page
 - `upload-course-content` and `download-course-content` handle rubrics with

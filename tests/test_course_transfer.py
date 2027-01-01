@@ -8,16 +8,23 @@ import pytest
 from canvas_sak.commands.download_canvas_course import download_course_content
 from canvas_sak.commands.upload_canvas_course import upload_course_content
 from tests.fake_course import HOST, FakeCourse, Item, run, snapshot, write_files
+from tests.local_course import LocalCourse
+
+
+@pytest.fixture(params=["canvas", "uncanvas"])
+def make_course(request, tmp_path):
+    """every test is run for both: the commands can't tell the difference"""
+    return FakeCourse if request.param == "canvas" else lambda id: LocalCourse(id, tmp_path / f"course{id}")
 
 
 @pytest.fixture
-def old():
-    return FakeCourse(1)
+def old(make_course):
+    return make_course(1)
 
 
 @pytest.fixture
-def new():
-    return FakeCourse(9)
+def new(make_course):
+    return make_course(9)
 
 
 @pytest.fixture
@@ -87,6 +94,8 @@ class TestFailures:
         assert "not uploaded: Assignment a.md\n" in result.output
         assert "skipping item Lab 3 in Week 1" in result.output
         assert "would create item Lab 3" not in result.output
+        # it is known that this one is in b.md
+        assert "skipping item Lab 4" not in result.output
         if not dryrun:
             assert [a.name for a in new.assignments] == ["Lab 5", "Lab 4"]
             # only what can be missing because of it
@@ -187,7 +196,7 @@ class TestFiles:
         assert "would upload" in result.output
 
     def test_file_that_is_not_in_the_course(self, files, content):
-        files.files.pop(0)
+        files.lose_file()
         result = download(files, content, *ASSIGNMENTS, "--files", "true")
         text = (content / "assignments/Lab.md").read_text()
         assert f"{HOST}/courses/1/files/" in text and "../files/course_files/spec_1.pdf" in text
@@ -310,8 +319,229 @@ def test_announcement_keeps_its_closing_time_and_options(old, new, content):
     assert same_time(topic.lock_at, "2030-01-14T18:00:00Z") and str(topic.allow_rating).lower() == "true"
 
 
+@pytest.mark.parametrize("date", [{}, {"delayed_post_at": "2030-01-07T18:00:00Z"}], ids=["", "with a date"])
+def test_announcement_that_is_not_published(old, new, content, date):
+    """nobody could see it in the old course"""
+    old.create_discussion_topic(title="Draft", message="<p>x</p>", is_announcement=True, published=False, **date)
+    old.create_discussion_topic(title="Hi", message="<p>x</p>", is_announcement=True)
+    download(old, content, "--announcements", "true")
+    result = upload(new, content, "--announcements", "true")
+    assert result.exit_code == 0, result.output
+    if date and isinstance(old, FakeCourse):
+        # canvas also says that it is not published if it is scheduled
+        later = next(t for t in new.topics if t.title == "Draft")
+        assert same_time(later.delayed_post_at, date["delayed_post_at"])
+    else:
+        assert [t.title for t in new.topics] == ["Hi"]
+        assert "Draft is not published" in result.output
+
+
+@pytest.mark.parametrize("dryrun", [True, False])
+def test_draft_that_is_published_later(new, content, dryrun):
+    """only a course of uncanvas-sak can have one"""
+    draft = new.create_discussion_topic(title="Exam", message="<p>old</p>", is_announcement=True, published=False)
+    write_files(content, {"announcements/a.md": "title: Exam\n\nnew\n"})
+    result = upload(new, content, "--announcements", "true", "--force", dryrun=dryrun)
+    assert result.exit_code == 0, result.output
+    assert (draft.published, draft.message) == ((False, "<p>old</p>") if dryrun else (True, "<p>new</p>"))
+
+
+def test_draft_with_the_title_of_another_announcement(old, new, content, make_course):
+    """the file of the draft is not uploaded, so the other one can only be meant for the other one"""
+    for course in old, new:
+        for published in True, False:
+            course.create_discussion_topic(title="Reminder", message=f"{course is old} {published}", is_announcement=True,
+                                           published=published)
+    download(old, content, "--announcements", "true")
+    third = make_course(8)
+    third.create_discussion_topic(title="Reminder", message="draft", is_announcement=True, published=False)
+    for course, expected in (new, {(True, "True True"), (False, "False False")}), (third, {(True, "True True"), (False, "draft")}):
+        result = upload(course, content, "--announcements", "true", "--force")
+        assert result.exit_code == 0, result.output
+        topics = course.get_discussion_topics(only_announcements=True)
+        assert {(t.published, re.sub("</?p>", "", t.message).strip()) for t in topics} == expected
+
+
+def test_one_of_two_drafts_is_published(old, content):
+    """nothing tells which one it is for"""
+    for _ in range(2):
+        old.create_discussion_topic(title="Reminder", message="x", is_announcement=True, published=False)
+    write_files(content, {"announcements/a.md": "title: Reminder\n\nx\n", "announcements/b.md": "title: Reminder\npublished: false\n\nx\n"})
+    result = upload(old, content, "--announcements", "true", "--force")
+    assert result.exit_code == 1 and "can't match" in result.output
+    assert [topic.published for topic in old.get_discussion_topics(only_announcements=True)] == [False, False]
+
+
+class TestSettingsOfModules:
+    """without them the students can see what they shouldn't, or can't see what they should"""
+
+    UNLOCK = "2030-04-01T17:00:00Z"
+
+    @pytest.mark.parametrize("settings", [
+        {}, {"published": False}, {"unlock_at": UNLOCK}, {"unlock_at": UNLOCK, "published": False},
+        {"require_sequential_progress": True}, {"require_sequential_progress": True, "published": False}])
+    def test_modules(self, old, new, content, settings):
+        old.create_module({"name": "Week 1", "published": True, **settings})
+        download(old, content, "--modules")
+        assert upload(new, content, "--modules").exit_code == 0
+        module, = new.modules
+        assert module.published == settings.get("published", True)
+        assert same_time(module.unlock_at, settings.get("unlock_at"))
+        assert module.require_sequential_progress == settings.get("require_sequential_progress", False)
+
+    @pytest.mark.parametrize("dryrun", [True, False])
+    def test_prerequisites(self, old, new, content, dryrun):
+        """the first module is in the course already, and names can have commas"""
+        ids = [old.create_module({"name": name}).id for name in ("Week 1", "Lists, trees", "trees")]
+        old.create_module({"name": "Exam", "prerequisite_module_ids": ids[:2]})
+        old.create_module({"name": "End", "prerequisite_module_ids": ids[2:]})
+        new.create_module({"name": "Week 1"})
+        download(old, content, "--modules")
+        result = upload(new, content, "--modules", dryrun=dryrun)
+        assert result.exit_code == 0, result.output
+        names = {module.id: module.name for module in new.modules}
+        assert {module.name: [names[id] for id in module.prerequisite_module_ids] for module in new.modules} == (
+            {"Week 1": []} if dryrun else
+            {"Week 1": [], "Lists, trees": [], "trees": [], "Exam": ["Week 1", "Lists, trees"], "End": ["trees"]})
+
+    @pytest.mark.parametrize("names, prereqs, expected", [
+        (["Part 1", "Part 1,2", "2, 3"], "Part 1,2, 3", ["Part 1", "2, 3"]), (["Part 1", "Part 1,2"], "Part 1,2", ["Part 1,2"]),
+        (["Week 1 ; sequential"], "Week 1", ["Week 1"]), (["A", "B"], " A , B ", ["A", "B"])])
+    def test_names_of_prerequisites(self, new, content, names, prereqs, expected):
+        write_files(content, {"modules": "".join(f"# {name}\n" for name in names) + f"# Exam; prereqs={prereqs}\n  * x; SubHeader\n"})
+        for _ in range(2):  # the second time they are there
+            result = upload(new, content, "--modules")
+            assert result.exit_code == 0, result.output
+            assert len(new.modules) == len(names) + 1
+        ids = {module.id: module.name for module in new.modules}
+        assert [ids[id] for id in new.modules[-1].prerequisite_module_ids] == expected
+
+    def test_module_whose_name_ends_with_a_space(self, old, new, content):
+        first = old.create_module({"name": "Week 1 ", "require_sequential_progress": True})
+        old.create_module({"name": "Week 2", "prerequisite_module_ids": [first.id]})
+        new.create_module({"name": "Week 1 "})
+        download(old, content, "--modules")
+        result = upload(new, content, "--modules")
+        assert result.exit_code == 0, result.output
+        assert len(new.modules) == 2 and new.modules[1].prerequisite_module_ids == [new.modules[0].id]
+
+    @pytest.mark.parametrize("dryrun", [True, False])
+    def test_prerequisite_that_is_not_there(self, new, content, dryrun):
+        """without it everybody could open the module. a prerequisite has to be before the module"""
+        write_files(content, {"modules": "# Week 1; prereqs=Week 2\n# Week 2\n", "assignments/a.md": "title: Lab\n\nx\n"})
+        result = upload(new, content, "--all", dryrun=dryrun)
+        assert result.exit_code == 1 and "Week 1" in result.output and "no module Week 2" in result.output
+        assert not new.modules and not new.assignments
+
+    @pytest.mark.parametrize("options, published, unlock_at", [
+        ("unlock=2030-04-01-10:00; published=true", True, datetime(2030, 4, 1, 10).astimezone().isoformat()),
+        ("published=False; sequential; unlock=2030-04-01-10:00", False, datetime(2030, 4, 1, 10).astimezone().isoformat()),
+        ("unlock=2030-04-01T10:00", True, datetime(2030, 4, 1, 10).astimezone().isoformat()),
+        ("prereqs=", True, None), ("sequential=false", True, None), ("unlock=", True, None)])
+    def test_written_by_hand(self, new, content, options, published, unlock_at):
+        write_files(content, {"modules": f"# Week 1; {options}\n"})
+        assert upload(new, content, "--modules").exit_code == 0
+        module, = new.modules
+        assert module.published == published and same_time(module.unlock_at, unlock_at)
+        assert module.require_sequential_progress == ("sequential;" in options)
+
+    @pytest.mark.parametrize("date", ["tomorrow", "2030-04-01T99:00:00Z"])
+    @pytest.mark.parametrize("dryrun", [True, False])
+    def test_bad_date(self, new, content, date, dryrun):
+        """before anything is uploaded"""
+        write_files(content, {"modules": f"# Week 1\n# Week 2; unlock={date}\n", "assignments/a.md": "title: Lab\n\nx\n"})
+        result = upload(new, content, "--all", dryrun=dryrun)
+        assert result.exit_code == 1 and "Week 2" in result.output and date in result.output
+        assert not new.modules and not new.assignments
+
+    def test_items(self, old, new, content, tmp_path):
+        (tmp_path / "key.txt").write_text("SECRET")
+        id = old.upload(str(tmp_path / "key.txt"), parent_folder_path="", name="key.txt")[1]["id"]
+        module = old.create_module({"name": "Week 1", "published": True})
+        for published in False, True:
+            module.create_module_item({"title": f"key {published}", "type": "File", "content_id": id, "indent": 0,
+                                       "published": published})
+        download(old, content, "--modules", "--files", "true")
+        assert upload(new, content, "--modules", "--files").exit_code == 0
+        assert [(item.title, item.published) for item in new.modules[0].items] == [("key False", False), ("key True", True)]
+
+    def test_canvas_only_hides_what_is_there(self, content):
+        """its documentation doesn't have published for something new, only for changing it"""
+        course = FakeCourse(9)
+        create = course.create_module
+
+        def create_module(params):
+            module = create({name: value for name, value in params.items() if name != "published"})
+            create_item = module.create_module_item
+
+            def create_module_item(params):
+                item = create_item({name: value for name, value in params.items() if name != "published"})
+                item.edit = lambda module_item: item.update(**module_item)
+                return item
+            module.create_module_item = create_module_item
+            module.edit = lambda module: course.modules[-1].update(**module)
+            return module
+        course.create_module = create_module
+        write_files(content, {"modules": "# A; published=False\n  * x; SubHeader; published=False\n  * y; SubHeader\n"})
+        assert upload(course, content, "--modules").exit_code == 0
+        module, = course.modules
+        assert not module.published and [item.published for item in module.items] == [False, True]
+
+
+class TestLinksToModules:
+    @pytest.fixture(autouse=True)
+    def files(self, content):
+        text = "title: {}\n\n[w](MODULE[Week 1]) [x](MODULE[Week 2])\n"
+        write_files(content, {
+            "modules": "# Week 1\n  * a; Page\n# Week 2;published=false\n  * b; Assignment\n",
+            **{f"{directory}/x.md": text.format(title) for directory, title in (
+                ("pages", "a"), ("assignments", "b"), ("discussions", "c"), ("announcements", "d"))}})
+
+    EVERYTHING = ("--all", "--announcements", "true")
+
+    def bodies(self, course):
+        return [course.pages[0].body, course.assignments[0].description, *(topic.message for topic in course.topics)]
+
+    def test_new_course(self, new, content):
+        """the modules can only get their items after everything else, but the links need their ids"""
+        result = upload(new, content, *self.EVERYTHING)
+        assert result.exit_code == 0 and "not found" not in result.output, result.output
+        first, second = new.modules
+        links = [f"/courses/9/modules/{module.id}" for module in (first, second)]
+        bodies = self.bodies(new)
+        assert len(bodies) == 4 and all(re.findall('href="(.*?)"', body) == links for body in bodies)
+        assert (first.published, second.published) == (True, False)
+        assert [[item.title for item in module.get_module_items()] for module in (first, second)] == [["a"], ["b"]]
+        assert result.output.count("creating Week 1 module") == 1 and "already present" not in result.output
+        # and nothing is made again
+        assert upload(new, content, *self.EVERYTHING).exit_code == 0
+        assert [len(module.get_module_items()) for module in new.modules] == [1, 1]
+
+    @pytest.mark.parametrize("dryrun", [True, False])
+    def test_name_that_is_escaped_in_html(self, new, content, dryrun):
+        write_files(content, {"modules": "# Q&A 1\n", "pages/x.md": "title: a\n\n[w](MODULE[Q&A 1]) <a href='MODULE[Q&amp;A 1]'>x</a>\n",
+                              **{f"{directory}/x.md": "title: b\n\nx\n" for directory in ("assignments", "discussions")}})
+        result = upload(new, content, "--all", dryrun=dryrun)
+        assert "not found" not in result.output, result.output
+        if not dryrun:
+            assert re.findall("href=.(.*?)['\"]", new.pages[0].body) == [f"/courses/9/modules/{new.modules[0].id}"] * 2
+
+    def test_dryrun(self, new, content):
+        result = upload(new, content, *self.EVERYTHING, dryrun=True)
+        assert result.exit_code == 0 and "not found" not in result.output, result.output
+        assert result.output.count("would create Week 1 module") == 1 and "would create item a in Week 1" in result.output
+        assert not new.modules
+
+    @pytest.mark.parametrize("dryrun", [True, False])
+    def test_module_that_is_nowhere(self, new, content, dryrun):
+        write_files(content, {"modules": "# Week 1\n"})
+        output = upload(new, content, "--all", dryrun=dryrun).output
+        assert "module Week 2 not found" in output and "module Week 1 not found" not in output
+
+
 def same_time(a, b):
-    return a == b or None not in (a, b) and datetime.fromisoformat(a) == datetime.fromisoformat(b.replace("Z", "+00:00"))
+    a, b = (date and datetime.fromisoformat(date.replace("Z", "+00:00")) for date in (a, b))
+    return a == b
 
 
 class TestWithoutModulesFile:
@@ -411,7 +641,7 @@ class TestFileNames:
         ids = self.add(old, tmp_path, "spec 1.pdf")
         self.refer(old, *ids.values())
         download(old, content, "--all")
-        old.modules.clear()
+        old.clear_modules()
         before = snapshot(old.files)
         result = upload(old, content, "--all", "--force")
         assert result.exit_code == 0
@@ -471,6 +701,42 @@ class TestFileNames:
         assert upload(new, content, *args).exit_code == 0
         assert [f.content for f in new.files] == [b"real"]
         assert new.modules[0].items[0].content_id == new.files[0].id
+
+
+def test_module_with_a_file_that_is_missing(new, content):
+    """the name can be without a folder too"""
+    write_files(content, {"modules": "# M\n  * notes.pdf; File\n  * a; File; target=course files/week 1/a.pdf\n"})
+    result = upload(new, content, "--modules")
+    assert result.exit_code == 0, result.output
+    assert sorted(file.display_name for file in new.files) == ["a.pdf", "notes.pdf"]
+    assert [item.title for item in new.modules[0].items] == ["notes.pdf", "a"]
+
+
+@pytest.mark.parametrize("name", ["my notes.pdf", "week 1/my notes.pdf"])
+@pytest.mark.parametrize("item", ["{}; File", "notes; File; target={}", "notes; File; target=course files/{}"])
+@pytest.mark.parametrize("together", [True, False])
+def test_module_with_a_file_that_is_there(new, content, name, item, together):
+    """however it is written, it must not be replaced with an empty one"""
+    write_files(content, {f"files/{name}": "real", "modules": f"# M\n  * {item.format(name)}\n"})
+    if together:
+        assert upload(new, content, "--files", "--modules").exit_code == 0
+    else:
+        assert upload(new, content, "--files").exit_code == 0
+        assert upload(new, content, "--modules").exit_code == 0
+    file, = new.files
+    assert file.content == b"real" and new.modules[0].items[0].content_id == file.id
+
+
+def test_module_with_a_missing_file_twice(new, content, monkeypatch):
+    """the second item refers to the file that was made for the first"""
+    uploads = []
+    real = new.upload
+    monkeypatch.setattr(new, "upload", lambda *args, **kwargs: uploads.append(kwargs) or real(*args, **kwargs))
+    write_files(content, {"modules": "# M\n  * notes.pdf; File\n  * again; File; target=course files/notes.pdf\n"})
+    assert upload(new, content, "--modules").exit_code == 0
+    assert len(uploads) == 1
+    file, = new.files
+    assert [item.content_id for item in new.modules[0].items] == [file.id, file.id]
 
 
 class TestRubricFailures:

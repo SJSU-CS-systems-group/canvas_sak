@@ -1,5 +1,6 @@
 import html
 import posixpath
+from collections import Counter
 from string import Template
 
 from canvasapi.page import Page
@@ -37,9 +38,7 @@ class FileStub:
 
 
 def create_file(course, name, content=b' '):
-    last_slash = name.rindex("/")
-    file = name[last_slash + 1:]
-    parent = name[0:last_slash] if last_slash != -1 else ""
+    parent, _, file = name.rpartition("/")
     # course.upload expects a file path, not bytes - use a temp file
     with tempfile.NamedTemporaryFile(delete=False, suffix=file) as tmp:
         tmp.write(content)
@@ -91,8 +90,87 @@ def create_page(course, title, body=None):
     return rc
 
 
+def is_published(options):
+    return "published" not in options or boolean_option("published", options)
+
+
+def hide(thing, kind):
+    """Unpublish something new. the documentation of canvas only has that for something that is there already"""
+    if getattr(thing, "published", True):
+        thing.edit(**{kind: {"published": False}})
+
+
+def split_names(parts, known):
+    """Return the names in known that the parts of a list with commas are, or None. names can have commas too"""
+    if not parts:
+        return []
+    for end in range(len(parts), 0, -1):
+        name = ",".join(parts[:end]).strip()
+        others = split_names(parts[end:], known) if name in known else None
+        if others is not None:
+            return [name, *others]
+
+
+def split_module(line):
+    """Return the title and the options of a line of the modules file"""
+    title, _, options = line[2:].partition(";")
+    return title.strip(), extract_options(options)
+
+
+def module_params(line, known):
+    """Return what canvas needs to create the module of a line of the modules file, with the names of the prerequisites
+    in place of their ids. they have to be in known"""
+    title, options = split_module(line)
+    params = {"name": title, "published": is_published(options)}
+    if options.get("sequential") == "" or boolean_option("sequential", options):
+        params["require_sequential_progress"] = True
+    if options.get("prereqs"):
+        params["prerequisite_module_ids"] = split_names(options["prereqs"].split(","), known)
+        if params["prerequisite_module_ids"] is None:
+            error(f"module {title}: there is no module {options['prereqs']} before it, for prereqs")
+            sys.exit(1)
+    date = options.get("unlock")
+    if date:
+        try:
+            if "T" in date:  # download-course-content writes it as canvas has it
+                parsed = datetime.datetime.fromisoformat(date.replace("Z", "+00:00"))
+                params["unlock_at"] = (parsed if parsed.tzinfo else parsed.astimezone()).isoformat()
+            else:
+                params["unlock_at"] = parse_date(date)
+        except ValueError:
+            error(f"module {title}: {date} is not a date. it has to be like 2026-01-31-23:59")
+            sys.exit(1)
+    return params
+
+
+def create_modules(course, source, dryrun):
+    """Create the modules that the course doesn't have, without their items. what is uploaded before the items can
+    have links to them"""
+    modules = []
+    with open(source, "r") as fd:
+        for line in fd:
+            if line.startswith("# "):
+                modules.append(module_params(line, {*course_modules, *(params["name"] for params in modules)}))
+    for params in modules:
+        title = params["name"]
+        if title in course_modules:
+            info(f"{title} module already present")
+        elif dryrun:
+            info(f"would create {title} module")
+            course_modules[title] = None
+        else:
+            info(f"creating {title} module")
+            if "prerequisite_module_ids" in params:
+                params["prerequisite_module_ids"] = [course_modules[name].id for name in params["prerequisite_module_ids"]]
+            course_modules[title] = course.create_module(params)
+            if not params["published"]:
+                hide(course_modules[title], "module")
+
+
 def upload_modules(course, source, dryrun, failed=frozenset()):
-    """failed has the (type, title) of what could not be uploaded. it doesn't get a stub, which
+    """Create the items of the modules, which are there already.
+
+    failed has the (type, title) of what could not be uploaded. it doesn't get a stub, which
     would look like the real thing, also to the next upload. if the title is None it can be anything
     of that type"""
     last_module_seen = None
@@ -101,24 +179,11 @@ def upload_modules(course, source, dryrun, failed=frozenset()):
         for line in fd.readlines():
             m = re.match(r"^((  )+) ?\*\s+([^;]+)(;(.*)$)?", line)
             if line.startswith("# "):
-                parts = line[2:].strip().split(";", 2)
-                title = parts[0]
-                if title in course_modules:
-                    last_module_seen = course_modules[title]
-                    last_module_item_names = set(
-                        [f"{mi.type}; {mi.title}" for mi in course_modules[title].get_module_items()])
-                    info(f"{title} module already present")
-                elif dryrun:
-                    info(f"would create {title} module")
-                else:
-                    info(f"creating {title} module")
-                    last_module_seen = course.create_module({"name": title, "published": boolean_option("published",
-                                                                                                        extract_options(
-                                                                                                            parts[
-                                                                                                                1])) if len(
-                        parts) > 1 else True})
-                    course_modules[title] = last_module_seen
-                    last_module_item_names = set()
+                title, _ = split_module(line)
+                last_module_seen = course_modules[title]
+                # a dryrun didn't create it
+                items = last_module_seen.get_module_items() if last_module_seen else []
+                last_module_item_names = {f"{mi.type}; {mi.title}" for mi in items}
             elif m:
                 indent_level = len(m.group(1)) / 2
                 item_title = m.group(3)
@@ -127,6 +192,9 @@ def upload_modules(course, source, dryrun, failed=frozenset()):
                 item_type = item_parts[0].strip()
                 item_key = f"{item_type}; {item_title}"
                 item_name = item_options["target"] if "target" in item_options else item_title
+                if item_type == "File":
+                    # with or without the root folder it is the same file. one that isn't found is replaced
+                    item_name = f"{CANVAS_FILES_ROOT}/{course_file_path('files/' + item_name)}"
                 if item_key in last_module_item_names:
                     info(f"item {item_key} present in {title}")
                 elif failed & {(item_type, item_name), (item_type, None)} and item_type + item_name not in rr4name:
@@ -136,6 +204,8 @@ def upload_modules(course, source, dryrun, failed=frozenset()):
                 else:
                     info(f"creating {item_title} in {title}")
                     item_dict = {"title": item_title, "indent": indent_level - 1, "type": item_type}
+                    if not is_published(item_options):
+                        item_dict["published"] = False
                     if "newtab" in item_options:
                         item_dict["new_tab"] = boolean_option("newtab", item_options)
                     if item_type in ["Assignment", "Discussion", "File", "Quiz"]:
@@ -150,7 +220,9 @@ def upload_modules(course, source, dryrun, failed=frozenset()):
                     if item_type == "ExternalTool":
                         error("ExternalTool creation not currently supported")
                     else:
-                        last_module_seen.create_module_item(item_dict)
+                        item = last_module_seen.create_module_item(item_dict)
+                        if not is_published(item_options):
+                            hide(item, "module_item")
                         last_module_item_names.add(item_key)
 
 
@@ -321,6 +393,8 @@ def upload_titled(course, kind, files, source, existing, dryrun, force, make_par
             start_upload(kind, title, file, item, dryrun, force)
             params[body_name] = resolve_local_links(course, md2htmlstr(body), source, file, dryrun, f"{kind}s")
             if dryrun:
+                if not item:  # the modules have to know that it would be there
+                    process_resource_record(ResourceRecord(None, None, kind.capitalize(), title, False))
                 continue
             if item:
                 # the headers don't say if it was something other than points
@@ -329,6 +403,8 @@ def upload_titled(course, kind, files, source, existing, dryrun, force, make_par
                 update(item, params)
             else:
                 create(params)
+        except click.ClickException:
+            raise  # it ends the command
         except Exception as e:
             error(f"failed to upload {title} from {file}: {e}")
             failed.add((kind.capitalize(), title))
@@ -521,11 +597,12 @@ def resolve_module_links(course, body, page_file):
     modules = {m.name: m.id for m in course.get_modules()}
 
     def resolve(match):
-        name = match.group(1)
-        if name not in modules:
+        name = html.unescape(match.group(1))
+        if name in modules:
+            return f'/courses/{course.id}/modules/{modules[name]}'
+        if name not in course_modules:  # a dryrun has what it would create there
             warn(f"{page_file}: module {name} not found in course. leaving the macro alone.")
-            return match.group(0)
-        return f'/courses/{course.id}/modules/{modules[name]}'
+        return match.group(0)
 
     return MODULE_MACRO_RE.sub(resolve, body)
 
@@ -628,11 +705,21 @@ def upload_rubrics(course, source, dryrun, force):
     return failed
 
 
+def is_draft(announcement):
+    """canvas doesn't have drafts of announcements. it says that one is not published if it is scheduled, but a course of
+    uncanvas-sak can have a draft with a date, and tells the difference"""
+    return not announcement.published and (
+        not announcement.delayed_post_at or getattr(announcement, "workflow_state", None) == "unpublished")
+
+
 def upload_announcements(course, source, dryrun, force):
+    skipped = Counter()
+
     def published(file, title, headers, body):
         if "published" in headers and not boolean_option("published", headers):
             # canvas doesn't have unpublished announcements
             info(f"skipping {file}: {title} is not published")
+            skipped[title] += 1
             return False
         return True
 
@@ -642,10 +729,13 @@ def upload_announcements(course, source, dryrun, force):
         return params
 
     files = [file for file in titled_files(source, ANNOUNCEMENT_KEYWORDS) if published(*file)]
-    existing = [(topic.title, topic) for topic in course.get_discussion_topics(only_announcements=True)]
+    topics = list(course.get_discussion_topics(only_announcements=True))
+    drafts = Counter(topic.title for topic in topics if is_draft(topic))
+    # the draft of a file that is skipped is not what another file with the same title is for
+    existing = [(topic.title, topic) for topic in topics if not is_draft(topic) or drafts[topic.title] > skipped[topic.title]]
     return upload_titled(course, "announcement", files, source, existing, dryrun, force, make_params, "message",
                          lambda params: course.create_discussion_topic(is_announcement=True, **params),
-                         lambda topic, params: topic.update(**params))
+                         lambda topic, params: topic.update(**params, **({"published": True} if is_draft(topic) else {})))
 
 
 # what a directory with the content of a course can have. the others are directories
@@ -724,6 +814,8 @@ def upload_course_content(course_name, dryrun, modules, discussions, assignments
         sys.exit(1)
 
     failed = set()
+    if modules:
+        create_modules(course, modules_file, dryrun)
     if files:
         # before everything that refers to them
         upload_files(course, os.path.join(source, 'files'), dryrun, force)

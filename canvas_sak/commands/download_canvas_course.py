@@ -2,7 +2,7 @@ from bs4 import BeautifulSoup
 
 from canvas_sak.commands.rubrics import fetch_rubrics, rubric_files
 from canvas_sak.commands.upload_canvas_course import (ASSIGNMENT_DATES, CANVAS_FILES_ROOT, TOPIC_DATES, TOPIC_FLAGS,
-                                                      course_file_path, is_plain_assignment, page_name_to_url)
+                                                      course_file_path, is_draft, is_plain_assignment, page_name_to_url)
 from canvas_sak.core import *
 from canvas_sak.html_to_md import html_to_md
 from canvas_sak.md2fhtml import *
@@ -16,13 +16,17 @@ def download_modules(course, target, dryrun):
     def named_inner_module_to_str(module_item):
         module_item_target_name = None
         if hasattr(module_item, 'content_id'):
-            record = rr4id[module_item.type + str(module_item.content_id)]
-            module_item_target_name = record.name
-            if record.type == "File" and local_names[record.id] != despace(record.name):
-                # the name that upload-course-content gives it
-                module_item_target_name = f"{CANVAS_FILES_ROOT}/{course_file_path('files/' + local_names[record.id])}"
+            record = rr4id.get(module_item.type + str(module_item.content_id))
         else:
-            module_item_target_name = rr4url[module_item.page_url].name
+            record = rr4url.get(getattr(module_item, "page_url", None))
+        if not record:
+            # upload-course-content would make something new for it
+            warn(f"leaving out {module_item.title}: it refers to a {module_item.type} that is not in the course")
+            return None
+        module_item_target_name = record.name
+        if record.type == "File" and local_names[record.id] != despace(record.name):
+            # the name that upload-course-content gives it
+            module_item_target_name = f"{CANVAS_FILES_ROOT}/{course_file_path('files/' + local_names[record.id])}"
 
         if module_item_target_name == module_item.title:
             module_item_target_name = None
@@ -63,7 +67,8 @@ def download_modules(course, target, dryrun):
         rendered += ms + '\n'
         for item in module.get_module_items():
             if item.type in module_renderers:
-                rendered += module_renderers[item.type](item) + '\n'
+                line = module_renderers[item.type](item)
+                rendered += line + '\n' if line else ''
             else:
                 warn(f"cannot render {item.__dict__}")
 
@@ -299,7 +304,8 @@ def download_rubrics(course, target, dryrun):
 def download_announcements(course, target, dryrun):
     def to_download():
         for topic in by_id(course.get_discussion_topics(only_announcements=True)):
-            yield {"title": topic.title, **topic_headers(attributes(topic))}, topic.message
+            yield ({"title": topic.title, **topic_headers(attributes(topic)),
+                    **({"published": "false"} if is_draft(topic) else {})}, topic.message)
 
     save_descriptions(course, to_download(), target, dryrun)
 

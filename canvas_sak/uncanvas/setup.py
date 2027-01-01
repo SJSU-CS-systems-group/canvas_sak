@@ -204,8 +204,22 @@ def run_tests(client, services, tests=TESTS, last=False):
     return usable, off
 
 
+def check_github():
+    """Exits if GitHub can't be used"""
+    from canvas_sak.uncanvas import repo
+    try:
+        info(f"you are logged in to GitHub as {repo.call('GET', '/user')['login']}")
+        problem = repo.missing_scopes()
+    except repo.CourseError as e:
+        problem = e.message
+    if problem:
+        error(problem)
+        sys.exit(2)
+
+
 def check_setup():
-    """Log in to Google, and try everything that uncanvas-sak needs. exits with 0 if it is usable"""
+    """Check GitHub, log in to Google, and try everything that uncanvas-sak needs. exits with 0 if it is usable"""
+    check_github()
     try:
         google.libraries()
     except GoogleError as e:

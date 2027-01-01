@@ -83,6 +83,16 @@ jobs:
           /tmp/clean/bin/canvas-sak --help
           /tmp/clean/bin/python -c "import canvas_sak.core, canvas_sak.canvas_sak"
 
+      - name: build the web site of a course with only the site extra
+        # as the workflow of a course does it. the style sheet has to be in the wheel
+        working-directory: /tmp
+        run: |
+          python -m venv /tmp/site
+          /tmp/site/bin/pip install "$(ls $GITHUB_WORKSPACE/dist/*.whl)[site]"
+          mkdir course && printf 'id: 1\nname: C\nnext_id: 1\n' > course/course.yml
+          /tmp/site/bin/uncanvas-sak build-site course _site
+          test -s _site/index.html && test -s _site/style.css
+
       - name: check the sdist is complete enough to build from
         run: |
           python -m venv /tmp/fromsdist

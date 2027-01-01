@@ -489,7 +489,7 @@ def map_course_resource_records(course):
             process_resource_record(ResourceRecord(quiz.id, base_url(quiz.html_url), "Quiz", quiz.title, not quiz.description))
         bar.update(1)
         for mod in course.get_modules():
-            course_modules[mod.name] = mod
+            course_modules[mod.name.strip()] = mod
         bar.update(1)
 
 letter_grades = [(96, "A+"), (93, "A"), (90, "A-"), (86, "B+"), (83, "B"), (80, "B-"), (76, "C+"), (73, "C"),

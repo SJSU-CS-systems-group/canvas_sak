@@ -50,7 +50,7 @@ old sections out of every listing. but two of the most useful times to reach for
 tool fall outside it:
 
 - **the term hasn't started yet** — you're setting up next semester in advance
-- **the term has ended** — you're pulling grades or reference info from a past course
+- **the term has ended** — you're pulling grades from a past course
 
 for those, ask for the inactive ones with `--inactive`:
 
@@ -59,7 +59,7 @@ for those, ask for the inactive ones with `--inactive`:
 canvas-sak set-due-dates "CMPE-30" dates.txt --inactive
 
 # last semester's course, after it ended
-canvas-sak collect-reference-info "CMPE-172" --inactive
+canvas-sak list-grades "CMPE-172" --inactive
 ```
 
 `--active` (the default) and `--inactive` are available on most commands — check
