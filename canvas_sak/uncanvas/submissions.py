@@ -1,6 +1,5 @@
 """What students hand in: each assignment that is handed in online has a Google form, and their answers are in it"""
 
-import re
 from types import SimpleNamespace
 
 from canvas_sak.core import info, warn
@@ -54,6 +53,12 @@ def deadline(assignment, person):
     return max(due, until) if due and until else until or due
 
 
+def parse_time(time):
+    """Return the time of a response in a form that can be compared. Google has more digits of a second than python reads"""
+    seconds, _, part = time.rstrip("Z").partition(".")
+    return parse_utc(f"{seconds}Z"), float(f"0.{part or 0}")
+
+
 def handed_in(assignment):
     """Return {email: [attachment]} with the last answers of each student before their deadline"""
     form = (assignment.course.settings.get("forms") or {}).get(assignment.id)
@@ -68,14 +73,13 @@ def handed_in(assignment):
         raise
     students = assignment.course.gradebook.students()
     last, late, unknown = {}, set(), set()
-    # Google has more digits of a second than python 3.10 reads
-    for time, response in sorted(((re.sub(r"\.\d+", "", r["lastSubmittedTime"]), r) for r in responses), key=lambda entry: entry[0]):
+    for response in sorted(responses, key=lambda response: parse_time(response["lastSubmittedTime"])):
         email = response.get("respondentEmail", "").lower()
         if email not in students:
             unknown.add(email or "somebody without an email")
             continue
         end = deadline(assignment, students[email])
-        if end and parse_utc(time) > parse_utc(end):
+        if end and parse_time(response["lastSubmittedTime"]) > (parse_utc(end), 0):
             late.add(email)
         else:
             last[email] = response
@@ -94,7 +98,7 @@ def attachments(form, titles, response):
         for answer in answers.get(id, {}).get("textAnswers", {}).get("answers", []):
             url = f"{form['url']}#{response['responseId']}/{id}"
             texts[url] = answer["value"].encode()
-            found.append(SimpleNamespace(filename=f"{'link' if title == LINK else 'answer'}.txt", url=url))
+            found.append(SimpleNamespace(filename=f"{'link' if title == LINK else 'answer'}.txt", url=url, is_typed=title != LINK))
         for answer in answers.get(id, {}).get("fileUploadAnswers", {}).get("answers", []):
             warn(f"uncanvas-sak can't download files yet: {answer.get('fileName')} of {response.get('respondentEmail')}")
     return found

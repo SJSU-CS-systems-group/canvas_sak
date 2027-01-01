@@ -43,6 +43,8 @@ def code_similarity(course_name, language, assignment_name, dryrun, pause, multi
                     bar.update(1, usermap[sub.user_id])
                     for attachment in sub.attachments:
                         aname = f"{udir}/{despace(attachment.filename)}"
+                        if getattr(attachment, "is_typed", False):  # in a form of uncanvas-sak, so it has no name of its own
+                            aname = f"{os.path.splitext(aname)[0]}.{language}"
                         content = fetch_attachment(attachment.url)
                         if content is None:
                             continue

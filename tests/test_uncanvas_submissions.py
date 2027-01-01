@@ -97,6 +97,15 @@ class TestDownload:
                 self.answer(fake, course, name, time, text)
         assert self.download(course, tmp_path, monkeypatch) == {"Ann_Ames": f"day{ann}", "Bob_Bell": f"day{bob}"}
 
+    def test_parts_of_a_second(self, fake, course, tmp_path, monkeypatch):
+        course.get_assignments()[0].edit({"due_at": "2026-02-05T08:00:00Z"})
+        for time in ".900Z", ".95Z", ".949999999Z", "Z", ".1Z":
+            self.answer(fake, course, "ann", f"2026-02-05T07:59:59{time}", time)
+        self.answer(fake, course, "ann", "2026-02-05T08:00:00.000000001Z", "late")
+        self.answer(fake, course, "bob", "2026-02-05T08:00:00Z", "on time")
+        assert self.download(course, tmp_path, monkeypatch) == {"Ann_Ames": ".95Z", "Bob_Bell": "on time"}
+        assert "doesn't count: ann@school.test" in self.output
+
     def test_what_does_not_count(self, fake, course, tmp_path, monkeypatch):
         """somebody has to know about it"""
         course.get_assignments()[0].edit({"due_at": "2026-02-05T08:00:00Z"})
@@ -133,10 +142,13 @@ class TestDownload:
     def test_code_similarity(self, fake, course, tmp_path, monkeypatch):
         (tmp_path / "config.ini").write_text("[MOSS]\nuserid = 1\n")
         monkeypatch.setitem(code_similarity.callback.__globals__, "config_ini", str(tmp_path / "config.ini"))
+        essay = course.create_assignment({"name": "Essay", "submission_types": ["online_url", "online_text_entry"], "published": True})
+        run(sync, course, "--no-dryrun")
         for name in "ann", "bob":
-            self.answer(fake, course, name, "2026-02-01T08:00:00Z", "print(1)")
-        result = run(code_similarity, course, "Lab 1", "txt")
+            fake.answer(course.settings["forms"][essay.id]["id"], f"{name}@school.test", "2026-02-01T08:00:00Z", "https://a.test", "int main() {}")
+        result = run(code_similarity, course, "Essay", "c")  # a language that MOSS knows
         assert result.exit_code == 0 and "would upload 2 files to MOSS" in result.output, result.output
+        assert "Ann_Ames/answer.c" in result.output and "link" not in result.output
 
 
 class TestGrade:

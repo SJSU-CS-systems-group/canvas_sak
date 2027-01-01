@@ -116,7 +116,7 @@ the commands for it:
 
 - `download-submissions` writes the answers to text files, and the comments. it lists who handed in too late, and who
   used an email that is not in the `Roster`, because that doesn't count
-- `code-similarity` compares the answers
+- `code-similarity` compares what the students typed in the form. it doesn't follow links
 - `grade-submission` puts the grade and the comment in the gradebook, and the student sees them in their own sheet. use
   `--sisid` to say who it is. `--attachment` doesn't work: put a link in the message
 
