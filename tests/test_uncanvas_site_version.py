@@ -28,6 +28,7 @@ def site(github, uncanvas, fake, monkeypatch):
     # GitHub doesn't care about the case of a name, but the fake does
     github.dates = {f"{name}@{commit}": date for name in (PROJECT, PROJECT.lower()) for commit, date in (
         (OLD, "2026-01-05T08:00:00Z"), (NEW, "2026-02-01T08:00:00Z"))}
+    github.history = [OLD, NEW]
 
     def site(there, mine):
         code, output = uncanvas(*CREATE[:CREATE.index("--install")], "--install", there, "--no-dryrun")
@@ -57,12 +58,34 @@ def test_update(github, uncanvas, site, there, mine):
         assert "version" not in uncanvas("sync", "CS 1", *args)[1]
 
 
-def test_older_than_the_site(github, uncanvas, site):
+@pytest.mark.parametrize("history, date", [
+    ([OLD, NEW], "2026-01-05T08:00:00Z"),
+    ([OLD, NEW], "2026-02-01T08:00:00Z"),  # commits can have the same date, or even a wrong one
+    ([OLD, NEW], "2026-03-01T08:00:00Z"),
+    ([NEW], "2026-01-05T08:00:00Z")])  # of a branch
+def test_older_than_the_site(github, uncanvas, site, history, date):
     """as on another computer. what the site has must not go away again"""
     installed = site(version(NEW), version(OLD))
+    github.history, github.dates[f"{PROJECT}@{OLD}"] = history, date
     for args in [], ["--no-dryrun"]:
         code, output = uncanvas("sync", "CS 1", *args)
         assert code == 0 and "newer version of uncanvas-sak than yours" in output and installed() == version(NEW)
+
+
+def test_version_that_is_gone(uncanvas, site):
+    """GitHub could not install it"""
+    installed = site(version(OLD), version(GONE))
+    code, output = uncanvas("sync", "CS 1", "--no-dryrun")
+    assert code == 0 and "update yours" in output and installed() == version(OLD)
+
+
+@pytest.mark.parametrize("history, date", [
+    ([NEW], "2026-01-05T08:00:00Z"),  # the old one is of a branch that was merged as one commit
+    ([OLD, NEW], "2026-03-01T08:00:00Z")])
+def test_newer_than_the_site(github, uncanvas, site, history, date):
+    installed = site(version(OLD), version(NEW))
+    github.history, github.dates[f"{PROJECT}@{OLD}"] = history, date
+    assert uncanvas("sync", "CS 1", "--no-dryrun")[0] == 0 and installed() == version(NEW)
 
 
 @pytest.mark.parametrize("there, mine", [

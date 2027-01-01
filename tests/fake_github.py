@@ -21,7 +21,9 @@ class FakeGitHub:
         self.permission = {}  # "org/name": when it isn't ADMIN
         self.calls = []
         self.scopes = ["repo", "workflow"]
-        self.dates = {}  # "org/name@commit": when it was made, for the repos that are not in here
+        # for the repos that are not in here. "org/name@commit": when it was made, and the commits of main, the oldest first
+        self.dates = {}
+        self.history = []
         self.fail_at = None  # the number of the change that fails
         self.changes = 0
 
@@ -111,9 +113,17 @@ class FakeGitHub:
             raise GitHubError("No commit found", 422)
         return {"commit": {"committer": {"date": self.dates[f"{name}@{commit}"]}}}
 
+    def compare(self, body, name, base, head):
+        for commit in base, head:
+            if f"{name}@{commit}" not in self.dates:
+                raise GitHubError("Not Found", 404)
+        if base not in self.history or head not in self.history:
+            return {"status": "diverged"}
+        return {"status": "ahead" if self.history.index(head) > self.history.index(base) else "behind"}
+
     handlers = {
         "GET /orgs/([^/]*)": get_org, "POST /orgs/([^/]*)/repos": create_repo, "PUT /repos/(.*)/topics": put_topics,
         r"GET /repos/(.*)/commits\?per_page=1": commits, "GET /repos/(.*)/commits/([0-9a-f]+)": get_commit,
-        "GET /repos/(.*)/contents/(.*)": contents,
+        r"GET /repos/(.*)/compare/([0-9a-f]+)\.\.\.([0-9a-f]+)": compare, "GET /repos/(.*)/contents/(.*)": contents,
         "GET /repos/(.*)/pages": get_pages, "POST /repos/(.*)/pages": create_pages, "GET /repos/([^/]*/[^/]*)": get_repo,
         "POST /graphql": graphql}

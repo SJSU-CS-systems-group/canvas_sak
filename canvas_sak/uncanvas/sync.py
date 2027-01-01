@@ -19,13 +19,26 @@ def commit_of(version):
 
 
 def commit_date(name, commit):
-    """Return the date, or an empty text if there is no such commit any more"""
+    """Return the date, or an empty text if the commit is gone, so that GitHub can't install it"""
     try:
         return repo.call("GET", f"/repos/{name}/commits/{commit}")["commit"]["committer"]["date"]
     except repo.GitHubError as e:
         if e.status in (404, 422):
             return ""
         raise
+
+
+def is_older(name, commit, other):
+    """Return whether a commit is older than another one in the same repo"""
+    try:
+        status = repo.call("GET", f"/repos/{name}/compare/{other}...{commit}")["status"]
+    except repo.GitHubError as e:
+        if e.status != 404:
+            raise
+        status = "gone"
+    if status in ("diverged", "gone"):  # one is of a branch, which can have been merged as another commit, or one is gone
+        return commit_date(name, commit) < commit_date(name, other)
+    return status == "behind"
 
 
 def update_site(course, dryrun):
@@ -37,8 +50,7 @@ def update_site(course, dryrun):
     (there_name, there), (name, commit) = commit_of(installed) or (None, None), commit_of(mine) or (None, None)
     if not there_name or not name or there_name.lower() != name.lower():
         return
-    # a release has no date here. it is only compared with another commit
-    if there and commit and commit_date(name, commit) < commit_date(there_name, there):
+    if there and commit and is_older(name, commit, there):  # a release has no commit
         warn("the web site is built with a newer version of uncanvas-sak than yours, so update yours")
         return
     if not dryrun:
