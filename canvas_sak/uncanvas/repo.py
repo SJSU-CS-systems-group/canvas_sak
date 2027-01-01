@@ -41,8 +41,8 @@ class GitHubError(CourseError):
         self.status = status
 
 
-class ChangedError(CourseError):
-    """Somebody else changed the course at the same time, so what was read from it is old"""
+class PushError(CourseError):
+    """GitHub didn't take a change, but what was read from the course is right"""
 
 
 # GitHub
@@ -251,19 +251,22 @@ class Checkout:
         a setting of the course, because not everybody who can change those can change what GitHub runs"""
         workflow = os.path.join(self.open(), WORKFLOW)
         text = read_file(workflow) if os.path.exists(workflow) else ""
-        installs = text.startswith(MADE_BY) and re.search(r'^ +PACKAGE: ("(?:[^"\\\n]|\\.)*")\s*$', text, re.MULTILINE)
-        return json.loads(installs[1]) if installs else None
+        installs = text.startswith(MADE_BY) and re.search(r'^ +PACKAGE: (".*")\s*$', text, re.MULTILINE)
+        try:
+            return json.loads(installs[1]) if installs else None
+        except ValueError:  # somebody changed it by hand
+            return None
 
     def set_site_version(self, course, install):
         write_file(os.path.join(self.directory, WORKFLOW), site_workflow(course, self.branch, install))
 
     def push_site_version(self, course, install, message):
-        """Push only this change. if that doesn't work, the next push must not have it"""
+        """Push only this change. if GitHub doesn't take it, the next push must not have it"""
         before = git(self.directory, "rev-parse", "HEAD").strip()
         self.set_site_version(course, install)
         try:
             self.save(course, message)
-        except CourseError:
+        except PushError:
             git(self.directory, "reset", "--hard", before)
             raise
 
@@ -294,10 +297,10 @@ class Checkout:
             git(self.directory, "push", "--", self.url, f"HEAD:refs/heads/{self.branch}")
         except CourseError as e:
             if "fetch first" in e.message or "non-fast-forward" in e.message:
-                raise ChangedError(f"somebody else changed {self.name} at the same time, so nothing was saved. run it again")
+                raise CourseError(f"somebody else changed {self.name} at the same time, so nothing was saved. run it again")
             if "`workflow` scope" in e.message:
-                raise CourseError(f"nothing was saved. {scope_advice('workflow')}")
-            raise CourseError(f"nothing was saved. {e.message}")
+                raise PushError(f"nothing was saved. {scope_advice('workflow')}")
+            raise PushError(f"nothing was saved. {e.message}")
 
 
 # the workflow that makes the site

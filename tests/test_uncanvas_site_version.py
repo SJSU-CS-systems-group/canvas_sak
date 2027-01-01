@@ -45,6 +45,7 @@ def site(github, uncanvas, fake, monkeypatch):
 
 @pytest.mark.parametrize("there, mine", [
     (version(OLD), version(NEW)), (version(OLD), version(NEW, f"{PROJECT.lower()}.git")), (version(GONE), version(NEW)),
+    (version(OLD, f"{PROJECT}/"), version(NEW)),
     (version(OLD), RELEASE), (RELEASE, version(NEW))])
 def test_update(github, uncanvas, site, there, mine):
     installed = site(there, mine)
@@ -101,7 +102,8 @@ def test_what_somebody_chose(uncanvas, site, there, mine):
 
 @pytest.mark.parametrize("workflow", [
     "name: mine\n", None, 'jobs:\n  site:\n    env:\n      PACKAGE: "canvas-sak[site]"\n',
-    '# made by uncanvas-sak, which also changes it\nenv:\n  PACKAGE: "canvas-sak[site]" # not "main"\n'])
+    '# made by uncanvas-sak, which also changes it\nenv:\n  PACKAGE: "canvas-sak[site]" # not "main"\n',
+    '# made by uncanvas-sak, which also changes it\nenv:\n  PACKAGE: "canvas-sak[site]\\ "\n'])  # not JSON
 def test_own_workflow(github, uncanvas, site, tmp_path, workflow):
     site(version(OLD), version(NEW))
 
@@ -158,6 +160,17 @@ def test_change_at_the_same_time(github, uncanvas, site, fake, monkeypatch, tmp_
     monkeypatch.setattr("canvas_sak.uncanvas.sync.this_version", this_version)
     code, output = uncanvas("sync", "CS 1", "--no-dryrun")
     assert code == 1 and "somebody else changed" in output and not fake.files and installed() == version(OLD)
+
+
+@pytest.mark.parametrize("files, message", [
+    ({"assignments/1-a.html": "---\nid: 1\ntitle: A\n---\n", "assignments/2-b.html": "---\nid: 1\ntitle: B\n---\n"}, "same id"),
+    ({"pages/a.html": "---\ntitle: A\n"}, "pages/a.html")])
+def test_mistake_in_the_course(github, uncanvas, site, fake, tmp_path, files, message):
+    """sync must stop, as it does if there is nothing to update. the grades could get to another assignment"""
+    site(version(OLD), version(NEW))
+    push(github, tmp_path, "school/cs-1", files)
+    code, output = uncanvas("sync", "CS 1", "--no-dryrun")
+    assert code == 1 and message in output and not fake.files
 
 
 def test_without_google(uncanvas, site, monkeypatch):

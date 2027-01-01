@@ -1,7 +1,6 @@
 import re
 
 from canvas_sak.core import *
-from canvas_sak.uncanvas.course import CourseError
 from canvas_sak.uncanvas.create_course import this_version
 from canvas_sak.uncanvas.due_calendar import create_calendar, update_calendar
 from canvas_sak.uncanvas import google, repo
@@ -15,7 +14,7 @@ def commit_of(version):
     """Return the repo on GitHub and the commit of what this_version returns. a release has none. None if it is another thing"""
     if version == "canvas-sak[site]":
         return PROJECT, None
-    found = re.fullmatch(r"canvas-sak\[site\] @ git\+https://github\.com/([^/@]+/[^/@]+?)(?:\.git)?@([0-9a-f]{40})", version or "")
+    found = re.fullmatch(r"canvas-sak\[site\] @ git\+https://github\.com/([^/@]+/[^/@]+?)(?:\.git)?/?@([0-9a-f]{40})", version or "")
     return found and found.groups()
 
 
@@ -63,9 +62,7 @@ def update_site(course, dryrun):
     if not dryrun:
         try:
             course.checkout.push_site_version(course, mine, "uncanvas-sak sync")
-        except repo.ChangedError:
-            raise
-        except CourseError as e:  # not everybody who can change a course can change what GitHub runs
+        except repo.PushError as e:  # not everybody who can change a course can change what GitHub runs
             warn(f"the web site is still built with another version of uncanvas-sak than yours: {e.message}")
             return
     info("would build the web site with your version of uncanvas-sak" if dryrun else
