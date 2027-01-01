@@ -14,7 +14,7 @@ from bs4 import BeautifulSoup, Comment
 
 from canvas_sak.commands.rubrics import html_to_text
 from canvas_sak.commands.upload_canvas_course import is_plain_assignment
-from canvas_sak.uncanvas.course import TABS, AssignmentGroup, CourseError, parse_utc, show_date
+from canvas_sak.uncanvas.course import TABS, AssignmentGroup, CourseError, online_types, parse_utc, show_date
 from canvas_sak.xml_util import format_points
 
 STYLE = os.path.join(os.path.dirname(__file__), "site.css")
@@ -294,6 +294,8 @@ class Site:
             content += self.body(assignment.description, source, f"/courses/{course.id}/assignments/{assignment.id}")
             rubric = assignment.find_rubric()
             content += self.rubric(rubric) if rubric else ""
+            form = (course.settings.get("forms") or {}).get(assignment.id)
+            content += f'<p><a href="{escape(form["url"])}">hand in {escape(assignment.name)}</a></p>' if form and online_types(assignment) else ""
         else:
             content += f"<p>the description is {self.availability(assignment)}</p>"
         self.add(assignment.path, assignment.name, content, "assignments")

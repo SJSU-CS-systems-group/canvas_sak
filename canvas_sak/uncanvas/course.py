@@ -118,11 +118,25 @@ DATES = ("unlock_at", "due_at", "lock_at", "publish_at", "delayed_post_at", "pos
 LISTS = ("submission_types", "allowed_extensions", "overrides", "prerequisite_module_ids", "data")
 
 
+LINK, TEXT = "Link to your work", "Your answer"
+# what the form to hand in something asks for, and whether there is space for more than a line. for files it asks for a link,
+# if it is not a copy of the template that has a question for them
+QUESTIONS = {"online_upload": (LINK, False), "online_url": (LINK, False), "online_text_entry": (TEXT, True)}
+
+
+def online_types(assignment):
+    """Return what is handed in with a form"""
+    return [type for type in assignment.submission_types if type in QUESTIONS]
+
+
 def find_ids(value):
     """Yield every id in what was read from yaml"""
     if isinstance(value, dict):
-        if type(value.get("id")) is int:
-            yield value["id"]
+        id = value.get("id")
+        if type(id) is int:
+            yield id
+        elif isinstance(id, str) and re.fullmatch(r"c[0-9]+", id):  # of a criterion
+            yield int(id[1:])
         value = value.values()
     if not isinstance(value, (str, bytes)) and hasattr(value, "__iter__"):
         for part in value:
@@ -301,6 +315,12 @@ class Assignment(Document):
     def get_submissions(self, include=()):  # include is only for compatibility with canvas
         return self.course.gradebook.submissions(self)
 
+    def get_submission(self, user_id, include=()):  # include is only for compatibility with canvas
+        for submission in self.get_submissions():
+            if submission.user_id == user_id:
+                return submission
+        raise CourseError(f"{user_id} is not a student in {self.course.name}")
+
     def edit(self, assignment):
         self.update(assignment)
         return self
@@ -474,10 +494,15 @@ class Rubric(Thing):
 
         self.title = params.get("title", self.title)
         if "criteria" in params:
+            ids = {}
+            for criterion in self.data:
+                ids.setdefault(criterion.get("description"), []).append(criterion.get("id"))
             self.data = self.convert("data", [{**criterion, "ratings": entries(criterion.get("ratings"))}
                                               for criterion in entries(params["criteria"])])
-            for number, criterion in enumerate(self.data, 1):
-                criterion["id"] = f"_{number}"
+            for criterion in self.data:  # the scores of the students are found by the id
+                known = ids.get(criterion.get("description"))
+                # older ones are _1, _2, and so on in each rubric
+                criterion["id"] = known and known.pop(0) or f"c{self.course.new_id()}"
         self.points_possible = sum(criterion["points"] for criterion in self.data)
 
     @property

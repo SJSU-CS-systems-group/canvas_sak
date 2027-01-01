@@ -12,11 +12,11 @@ from canvas_sak.host import use_host
 from canvas_sak.uncanvas.setup import check_setup
 
 # the commands that work. the others need the parts that are in Google
-READY = {"announcement", "archive-inbox", "collect-reference-info", "derive-assignment-score", "download-course-content",
-         "export-letter-grade", "export-to-md", "help-me-setup", "list-courses", "list-due-dates", "list-grades",
-         "list-students", "message-students", "rubrics", "set-course-image", "set-due-dates", "set-letter-grade", "settings-navigation",
-         "todo", "update-assignment", "update-assignment-groups", "upload-assignment-grades", "upload-course-content",
-         "validate-course-setup"}
+READY = {"announcement", "archive-inbox", "code-similarity", "collect-reference-info", "derive-assignment-score",
+         "download-course-content", "download-submissions", "export-letter-grade", "export-to-md", "grade-submission",
+         "help-me-setup", "list-courses", "list-due-dates", "list-grades", "list-students", "message-students", "rubrics",
+         "set-course-image", "set-due-dates", "set-letter-grade", "settings-navigation", "todo", "update-assignment",
+         "update-assignment-groups", "upload-assignment-grades", "upload-course-content", "validate-course-setup"}
 
 
 def not_yet(*args, **kwargs):
@@ -53,6 +53,26 @@ class Uncanvas:
     @staticmethod
     def fetch_group_scores(canvas, course):  # canvas-sak needs the parameter canvas, this does not
         return course.gradebook.group_scores()
+
+    @staticmethod
+    def fetch_submissions(canvas, assignment):  # canvas-sak needs the parameter canvas, this does not
+        from canvas_sak.uncanvas.submissions import fetch_submissions
+        return fetch_submissions(assignment)
+
+    @staticmethod
+    def fetch_attachment(url):
+        from canvas_sak.uncanvas.submissions import fetch_attachment
+        return fetch_attachment(url)
+
+    @staticmethod
+    def upload_comment_file(submission, path):
+        # not sys.exit, because then what the command did before is saved
+        from canvas_sak.uncanvas.course import CourseError
+        raise CourseError("uncanvas-sak can't attach files to a comment. put a link to it in --message")
+
+    @staticmethod
+    def delete_comment(submission, comment_id):
+        submission.gradebook.delete_comment(submission.user_id, submission.assignment_id, comment_id)
 
     @staticmethod
     def ignore_todo_item(item):

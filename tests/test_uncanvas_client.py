@@ -14,7 +14,7 @@ from canvas_sak.uncanvas import google, oauth_client
 from tests.test_uncanvas_setup import config, logins  # noqa: F401, fixtures
 
 SERVER = "[SERVER]\nurl=https://canvas.school.edu\ntoken=t"
-LOGIN = ["y", "y", "y", "y"]  # the optional services, and making things for a test
+LOGIN = ["y", "y", "y", "y", "y"]  # the optional services, and making things for a test
 GCLOUD = """#!/bin/sh
 echo "$@" >> {log}
 case "$1 $2" in
@@ -295,7 +295,7 @@ class TestApis:
         assert new.setup("y").exit_code == 1
         new.google.starting = {"/drive/v3/about": 2}
         # the services, the account for gcloud, and making things
-        result = new.setup(*LOGIN[:3], "2", LOGIN[3])
+        result = new.setup(*LOGIN[:-1], "2", LOGIN[-1])
         assert result.exit_code == 0, result.output
         assert new.gcloud_calls()[-1].startswith("services enable")
 

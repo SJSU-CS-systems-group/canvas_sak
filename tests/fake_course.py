@@ -145,8 +145,9 @@ def new_process():
 def run(command, course, *args):
     """Run a command on a course, as a new process would"""
     path = command.callback.__module__
-    with patch(f"{path}.get_canvas_object"), patch(f"{path}.get_course", return_value=course), \
+    with patch(f"{path}.get_canvas_object") as canvas, patch(f"{path}.get_course", return_value=course), \
             patch(f"{path}.get_courses", return_value=[course]), new_process():
+        canvas.return_value.user_id = getattr(course, "user_id", 1)
         result = CliRunner().invoke(command, ["C", *args])
     assert result.exception is None or isinstance(result.exception, SystemExit), result.exception
     return result

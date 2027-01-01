@@ -237,6 +237,14 @@ class Submission:
     def submission_comments(self):
         return self.gradebook.comments(self.user_id, self.assignment_id)
 
+    @property
+    def attachments(self):
+        """what the student handed in"""
+        from canvas_sak.uncanvas.submissions import handed_in
+        if self.assignment_id not in self.gradebook.handed_in:
+            self.gradebook.handed_in[self.assignment_id] = handed_in(self.assignment)
+        return self.gradebook.handed_in[self.assignment_id].get(self.user_id, [])
+
     @cached_property
     def rubric_assessment(self):
         return self.gradebook.rubric_scores(self.user_id, self.assignment_id)
@@ -262,8 +270,10 @@ class Gradebook:
         self.new_grades = {}  # (email, assignment id): value
         self.new_comments = []  # ((email, assignment id), text)
         self.new_rubric_scores = {}  # (email, assignment id, criterion id): {"points", "comments"}
+        self.deleted_comments = []  # [email, assignment id, author, date, text]
         self._google = self._tables = None
         self._entries = {}  # the rows that entries() found in the tables
+        self.handed_in = {}  # assignment id: {email: [attachments]}
 
     # Google
 
@@ -329,7 +339,7 @@ class Gradebook:
 
     def people(self, tables=None):
         """Return {email: Person} of the roster. somebody who is in two sections is there twice"""
-        people = {}
+        people, numbers = {}, {}
         sections = {section.name: section.id for section in self.course.get_sections()}
         for row, (name, email, login, sis, section, role) in (tables or self.tables)[ROSTER].rows(TABS[ROSTER][1]):
             if not EMAIL.fullmatch(email):  # two in one cell would send the mail for one student to both
@@ -339,7 +349,14 @@ class Gradebook:
                                   f"it has to be {', '.join(ENROLLMENT_TYPE_NAMES.values())}, or empty for a student")
             id = email.lower()
             person = people.setdefault(id, Person(id=id, name=name or email, email=email, login_id=login or email,
-                                                  sis_user_id=sis or None, enrollments=[]))
+                                                  sis_user_id=None, enrollments=[]))
+            if sis and person.sis_user_id not in (None, sis):
+                raise CourseError(f"{email} is in the Roster in the gradebook twice, and with another Student ID in row {row + 1}")
+            person.sis_user_id = person.sis_user_id or sis or None  # it can be in any of their rows
+            other, other_row = numbers.setdefault(sis, (id, row)) if sis else (id, row)
+            if other != id:  # one would get the grades of the other
+                raise CourseError(f"rows {other_row + 1} and {row + 1} of the Roster in the gradebook have the same Student ID, "
+                                  "but not the same email")
             person.enrollments.append({"type": ROLES[role.lower() or "student"], "section": section,
                                        "course_section_id": sections.get(section, section) or None})
         return people
@@ -405,13 +422,14 @@ class Gradebook:
         return {email: row for email, row in self.rows(tables).items() if email in students}
 
     def entries(self, number, names, email, assignment_id):
-        """Return the rows that Comments or Rubric scores have for a submission, each as {name of the column: value}"""
+        """Return the rows that Comments or Rubric scores have for a submission, each as {name of the column: value}.
+        Row is the number that Google shows"""
         table = self.tables[number]
         if number not in self._entries:
             self._entries[number] = defaultdict(list)
             for row, (whose, id) in table.rows(["Email", "Assignment ID"]):
                 self._entries[number][whose.lower(), id].append(row)
-        return [{name: table.get(row, table.column(name)) for name in names}
+        return [{"Row": row + 1, **{name: table.get(row, table.column(name)) for name in names}}
                 for row in self._entries[number].get((email, str(assignment_id)), [])]
 
     @staticmethod
@@ -419,12 +437,17 @@ class Gradebook:
         return "" if entry["Comment"] is None else str(entry["Comment"])
 
     def comments(self, email, assignment_id):
-        return [{"author_name": text(entry["Author"]), "created_at": entry["Date"], "comment": self.comment(entry)}
+        return [{"id": entry["Row"], "author_id": text(entry["Author"]).lower(), "author_name": text(entry["Author"]),
+                 "created_at": entry["Date"], "comment": self.comment(entry), "attachments": []}
                 for entry in self.entries(COMMENTS, ["Author", "Date", "Comment"], email, assignment_id)]
 
     def rubric_scores(self, email, assignment_id):
         return {text(entry["Criterion ID"]): {"points": entry["Points"], "comments": self.comment(entry)}
                 for entry in self.entries(RUBRIC_SCORES, ["Criterion ID", "Points", "Comment"], email, assignment_id)}
+
+    def delete_comment(self, email, assignment_id, comment_id):
+        comment = next(c for c in self.comments(email, assignment_id) if c["id"] == comment_id)
+        self.deleted_comments.append([email, str(assignment_id), comment["author_id"], comment["created_at"], comment["comment"]])
 
     def totals(self):
         """Return {email: {"current_score", "final_score"}}"""
@@ -519,7 +542,7 @@ class Gradebook:
         return (len(rows) - before[0], len(columns) - before[1]) if table.changes else None
 
     def is_changed(self):
-        return bool(self.new_grades or self.new_comments or self.new_rubric_scores)
+        return bool(self.new_grades or self.new_comments or self.new_rubric_scores or self.deleted_comments)
 
     def save(self):
         """Write what the commands changed, at once or not at all"""
@@ -543,6 +566,8 @@ class Gradebook:
             if email not in rows or id not in columns:
                 raise CourseError(f"the gradebook has no place for the grade of {email} for {names[id]}, so nothing was saved")
             tables[GRADES].put(rows[email], columns[id], value)
+        if self.deleted_comments:
+            self.clear_comments(tables[COMMENTS])
         if self.new_comments:
             author, date = self.call("whoami"), to_utc(now())
             for (email, id), comment in self.new_comments:
@@ -550,11 +575,25 @@ class Gradebook:
         if self.new_rubric_scores:
             self.put_rubric_scores(tables[RUBRIC_SCORES], names)
         self.send(tables)
-        self.new_grades, self.new_comments, self.new_rubric_scores = {}, [], {}
+        self.new_grades, self.new_comments, self.new_rubric_scores, self.deleted_comments = {}, [], {}, []
+
+    def clear_comments(self, table):
+        """somebody can have sorted them since they were read, so the number of the row is not enough"""
+        authors, dates, comments = map(table.column, ("Author", "Date", "Comment"))
+        written_for = {(email, id) for email, id, *_ in self.deleted_comments}
+        for row, (email, id) in table.rows(["Email", "Assignment ID"]):
+            if (email.lower(), id) in written_for:
+                comment = [email.lower(), id, text(table.get(row, authors)).lower(), table.get(row, dates),
+                           self.comment({"Comment": table.get(row, comments)})]
+                if comment in self.deleted_comments:
+                    self.deleted_comments.remove(comment)
+                    for name in TABS[COMMENTS][1]:
+                        table.put(row, table.column(name), None)
 
     def put_rubric_scores(self, table, names):
-        places = {(email.lower(), id, criterion): row for row, (email, id, criterion) in
-                  table.rows(["Email", "Assignment ID", "Criterion ID"])}
+        graded = {(email, str(id)) for email, id, _ in self.new_rubric_scores}
+        places = {(email.lower(), id, text(table.get(row, table.column("Criterion ID")))): row
+                  for row, (email, id) in table.rows(["Email", "Assignment ID"]) if (email.lower(), id) in graded}
         for (email, id, criterion), entry in self.new_rubric_scores.items():
             row = places.get((email, str(id), str(criterion)))
             if row is None:

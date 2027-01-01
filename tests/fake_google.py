@@ -104,6 +104,8 @@ class FakeGoogle:
         self.text_tabs = set()  # (id of the sheet, number of the tab) for what is formatted as text
         self.events = {}  # id of a calendar: {id: event}
         self.sent = []  # (address, subject, text). also what Google mails when something is shared
+        self.is_closed = False  # whether the school doesn't allow sharing with other accounts
+        self.uploads = {}  # id: what is in it. None is a file that Google doesn't give away
         self.threads = {}  # id: {"subject", "dates": [milliseconds], "labels"}
         self.denied = {}  # regular expression for "METHOD url": (status, message)
         self.lost = []  # regular expressions for requests that work, but whose response doesn't arrive
@@ -159,15 +161,94 @@ class FakeGoogle:
         return {"user": {"emailAddress": self.email}}
 
     def create_form(self, body, params):
-        assert list(body["info"]) == ["title"]  # Google accepts nothing else here
+        assert set(body["info"]) <= {"title", "documentTitle"}  # Google accepts nothing else here
         id = f"form{next(self.ids)}"
-        self.files[id] = {"title": body["info"]["title"], "published": False, "settings": {}}
+        self.files[id] = {"title": body["info"]["title"], "published": False, "settings": {}, "items": [], "responses": [],
+                          "name": body["info"].get("documentTitle", "Untitled form"), "permissions": [  # a school can have a rule that adds the second one
+                              {"id": "1", "type": "user", "role": "owner", "emailAddress": self.email},
+                              {"id": "2", "type": "domain", "role": "reader", "domain": "school.edu"}]}
         return {"formId": id, "responderUri": f"https://docs.google.com/forms/d/e/{id}/viewform"}
 
     def update_form(self, body, params, id):
         for request in body["requests"]:
-            self.files[id]["settings"].update(request["updateSettings"]["settings"])
+            (kind, change), = request.items()
+            if kind == "createItem":
+                assert change["location"]["index"] == len(self.files[id]["items"])
+                change["item"]["questionItem"]["question"]["questionId"] = f"q{next(self.ids)}"
+                self.files[id]["items"].append(change["item"])
+            elif kind == "updateFormInfo":
+                assert set(change["updateMask"].split(",")) == set(change["info"])
+                self.files[id].update(change["info"])
+            else:
+                self.files[id]["settings"].update(request["updateSettings"]["settings"])
         return {}
+
+    def get_form(self, body, params, id):
+        if id not in self.files:
+            return self.response(404, {"error": {"message": "Requested entity was not found."}})
+        return {"formId": id, "responderUri": f"https://docs.google.com/forms/d/e/{id}/viewform",
+                **({"items": self.files[id]["items"]} if self.files[id]["items"] else {})}
+
+    def get_responses(self, body, params, id):
+        """two on each page"""
+        if id not in self.files:
+            return self.response(404, {"error": {"message": "Requested entity was not found."}})
+        start = int(params.get("pageToken", 0))
+        page = {"responses": self.files[id]["responses"][start:start + 2]}
+        return {**page, "nextPageToken": str(start + 2)} if len(self.files[id]["responses"]) > start + 2 else page if page["responses"] else {}
+
+    def answer(self, id, email, time, *texts):
+        """as a student does it. None is a question without an answer, and a list is what was chosen from several"""
+        form = self.files[id]
+        assert form["published"] and any(p.get("view") == "published" and (
+            p["type"] == "anyone" or email.endswith("@" + p["domain"])) for p in form["permissions"])
+        ids = [question["questionId"] for item in self.files[id]["items"] for question in (
+            [item["questionItem"]["question"]] if "questionItem" in item else item.get("questionGroupItem", {}).get("questions", []))]
+        answers = {}
+        for question, text in zip(ids, texts):
+            several = text if isinstance(text, list) else [text]
+            if text is not None and isinstance(several[0], dict):
+                answers[question] = {"questionId": question, "fileUploadAnswers": {"answers": several}}
+            elif text is not None:
+                answers[question] = {"questionId": question, "textAnswers": {"answers": [{"value": value} for value in several]}}
+        form["responses"].append({
+            "responseId": f"r{next(self.ids)}", "respondentEmail": email, "createTime": time, "lastSubmittedTime": time,
+            **({"answers": answers} if answers else {})})
+
+    def copy_file(self, body, params, id):
+        """only for forms. nobody can answer the copy before it is published"""
+        assert params == {"ignoreDefaultVisibility": "true"}
+        new = f"form{next(self.ids)}"
+        self.files[new] = {**copy.deepcopy(self.files[id]), "published": False, "responses": [], "name": body["name"], "permissions": [
+            {"id": "1", "type": "user", "role": "owner", "emailAddress": self.email}]}
+        self.files[new]["parents"] = body.get("parents", self.files[id].get("parents", ["root"]))
+        self.files[new]["appProperties"] = {**self.files[id].get("appProperties", {}), **body["appProperties"]}
+        return {"id": new}
+
+    def add_file_question(self, id):
+        """as the user does it by hand, because programs can't"""
+        self.files[id]["items"].append({"title": "Your files", "questionItem": {"question": {
+            "questionId": f"q{next(self.ids)}", "fileUploadQuestion": {"types": ["ANY"], "maxFiles": 10}}}})
+
+    def upload(self, name, content, type="text/plain"):
+        """Return what a student answers with a file. only a login that can see all of the files can read it"""
+        id = f"upload{next(self.ids)}"
+        self.uploads[id] = content
+        return {"fileId": id, "fileName": name, "mimeType": type}
+
+    def read_upload(self, params, id):
+        if id not in self.uploads or not any(scope.endswith("/drive.readonly") for scope in self.credentials.scopes):
+            return self.response(404, {"error": {"code": 404, "message": f"File not found: {id}."}})
+        assert params == {"alt": "media"}
+        if self.uploads[id] is None:
+            return self.response(403, {"error": {"code": 403, "message": "This file has been identified as malware"}})
+        return SimpleNamespace(status_code=200, content=self.uploads[id], text="")
+
+    def export_file(self, body, params, id):
+        assert params == {"mimeType": "application/pdf"}
+        if self.uploads[id] is None:  # as a form, or a script
+            return self.response(400, {"error": {"code": 400, "message": "Export only supports Docs Editors files."}})
+        return SimpleNamespace(status_code=200, content=self.uploads[id], text="")
 
     def publish_form(self, body, params, id):
         self.files[id]["published"] = body["publishSettings"]["publishState"]["isPublished"]
@@ -251,12 +332,16 @@ class FakeGoogle:
         return {"id": id}
 
     def get_file(self, body, params, id):
+        if id.startswith("upload"):
+            return self.read_upload(params, id)
         if id not in self.files:
             return self.response(404, {"error": {"code": 404, "message": f"File not found: {id}."}})
         return {"id": id, **self.files[id]}
 
     def list_files(self, body, params):
         assert params["pageSize"] <= 100  # Google has no more on a page that has the permissions
+        if "q" not in params:
+            return self.page(list(self.files), "files", params)
         prefix, *conditions = params["q"].split(" and appProperties")
         assert prefix == "trashed = false" and conditions
         wanted = [re.fullmatch(r" has \{ key='(\w+)' and value='([^']+)' \}", condition).groups() for condition in conditions]
@@ -271,10 +356,20 @@ class FakeGoogle:
 
     def change_file(self, body, params, id):
         assert list(body) == ["appProperties"]
-        self.files[id]["appProperties"].update(body["appProperties"])
+        self.files[id].setdefault("appProperties", {}).update(body["appProperties"])
         return {"id": id}
 
+    def get_permissions(self, body, params, id):
+        assert params["includePermissionsForView"] == "published"  # without it, those who can answer are missing
+        return self.page(self.files[id]["permissions"], "permissions", params)
+
     def share_file(self, body, params, id):
+        if body["type"] != "user":
+            assert (body["role"], body["view"]) == ("reader", "published")  # only to answer a form
+            if body["type"] == "anyone" and self.is_closed:
+                return self.response(403, {"error": {"code": 403, "message": "Sharing outside of the domain is not allowed"}})
+            self.files[id]["permissions"].append({**body, "id": f"p-{body['type']}"})
+            return {}
         assert (body["type"], body["role"], params["sendNotificationEmail"]) == ("user", "reader", "true")
         if "nobody" in body["emailAddress"]:
             return self.response(400, {"error": {"code": 400, "message": "Bad Request. there is no such address"}})
@@ -387,14 +482,19 @@ class FakeGoogle:
         r"DELETE https://www.googleapis.com/drive/v3/files/([^/]+)": delete_file,
         r"POST https://forms.googleapis.com/v1/forms": create_form,
         r"POST https://forms.googleapis.com/v1/forms/([^/:]+):batchUpdate": update_form,
+        r"GET https://forms.googleapis.com/v1/forms/([^/:]+)/responses": get_responses,
+        r"GET https://forms.googleapis.com/v1/forms/([^/:]+)": get_form,
         r"POST https://forms.googleapis.com/v1/forms/([^/:]+):setPublishSettings": publish_form,
         r"POST https://sheets.googleapis.com/v4/spreadsheets": create_sheet,
         r"GET https://sheets.googleapis.com/v4/spreadsheets/([^/:]+)": read_sheet,
         r"POST https://sheets.googleapis.com/v4/spreadsheets/([^/:]+):batchUpdate": update_sheet,
         r"POST https://www.googleapis.com/drive/v3/files": create_file,
         r"GET https://www.googleapis.com/drive/v3/files/([^/]+)": get_file,
+        r"GET https://www.googleapis.com/drive/v3/files/([^/]+)/export": export_file,
+        r"POST https://www.googleapis.com/drive/v3/files/([^/]+)/copy": copy_file,
         r"GET https://www.googleapis.com/drive/v3/files": list_files,
         r"PATCH https://www.googleapis.com/drive/v3/files/([^/]+)": change_file,
+        r"GET https://www.googleapis.com/drive/v3/files/([^/]+)/permissions": get_permissions,
         r"POST https://www.googleapis.com/drive/v3/files/([^/]+)/permissions": share_file,
         r"DELETE https://www.googleapis.com/drive/v3/files/([^/]+)/permissions/([^/]+)": unshare_file,
         r"GET https://www.googleapis.com/calendar/v3/calendars/([^/]+)/events": list_events,

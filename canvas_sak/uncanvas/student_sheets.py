@@ -31,14 +31,24 @@ def digest(rows):
     return hashlib.sha256(json.dumps(rows).encode()).hexdigest()
 
 
-def due_date(assignment, person):
-    """Return the due date of a student, as canvas chooses it: the latest one of their sections that have their own, which
-    can be None for never. the general one is only for those without"""
+def overrides_for(assignment, person):
+    """Return the overrides for the sections of a student"""
     sections = {enrollment["course_section_id"] for enrollment in person.enrollments
                 if enrollment["type"] == "StudentEnrollment"}
-    dates = [override["due_at"] for override in assignment.overrides
-             if "due_at" in override and override.get("course_section_id") and override["course_section_id"] in sections] or [assignment.due_at]
+    return [override for override in assignment.overrides
+            if override.get("course_section_id") and override["course_section_id"] in sections]
+
+
+def latest(dates):
+    """None is never"""
     return max(dates) if all(dates) else None
+
+
+def due_date(assignment, person):
+    """Return the date for a student, as canvas chooses it: the latest one of their sections that have their own, which can
+    be None for never. the general one is only for those without"""
+    return latest([override["due_at"] for override in overrides_for(assignment, person) if "due_at" in override]
+                  or [assignment.due_at])
 
 
 def rubric_text(assignment, submission):

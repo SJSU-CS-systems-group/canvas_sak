@@ -46,7 +46,8 @@ ROSTER_ROWS = [["Ann Ames", "Ann@school.test", "ann", "012345678", "Section A", 
 @pytest.fixture
 def fake(monkeypatch):
     fake = FakeGoogle()
-    monkeypatch.setattr(google, "connect", lambda services: google.Google(fake))
+    fake.credentials = SimpleNamespace(scopes=[scope for service, scopes in google.SCOPES.items() if service != "uploads" for scope in scopes])
+    monkeypatch.setattr(google, "saved_login", lambda: fake)
     monkeypatch.setattr(google.time, "sleep", lambda seconds: fake.slept.append(seconds))
     fake.slept = []
     host.use_host(Uncanvas())
@@ -500,7 +501,7 @@ class TestStudentSheets:
             assert run(sync, course, "--share", "--no-dryrun").exit_code == 0
         assert len(fake.sent) == 3
         for id, file in fake.files.items():
-            if any(permission["role"] == "reader" for permission in file["permissions"]):
+            if id in fake.sheets and any(permission["role"] == "reader" for permission in file["permissions"]):
                 assert fake.sheets[id][1].table()[0][0] == "Course 7"
 
     def test_what_is_in_it(self, fake, course):
@@ -710,7 +711,7 @@ class TestRoster:
         course.tab(ROSTER).cells.clear()
         fill(course, ROSTER, [["pronouns", *reversed(rows[0])], *(["they", *reversed(row)] for row in rows[1:])], 0)
         assert "ann\tAnn Ames\n" in run(list_students, course, "--id").output
-        fill(course, ROSTER, [["a", "b", "c", "d", "e", "f", "g"]], 0)
+        fill(course, ROSTER, [["other"] * 7], 0)
         assert "no column Name" in run(list_students, course).output
 
     def test_no_gradebook(self, fake, tmp_path):
@@ -837,6 +838,55 @@ class TestGrades:
         assert rows[0] == ["Email", "Assignment ID", "Assignment", "Author", "Date", "Comment"]
         assert [(row[0], row[2], row[3], row[5]) for row in rows[1:]] == [
             ("ann@school.test", "Best", "prof@school.edu", "change-score new: 90.0")] * 2
+
+    def test_rubric_with_other_criteria(self, course):
+        """a criterion keeps its id, because the scores are found by it. a new one doesn't get the scores of another"""
+        def save(*names):
+            course.save_rubric(rubric, {"title": "R", "criteria": {
+                str(number): {"description": name, "points": 5, "ratings": {}} for number, name in enumerate(names)}})
+            return [criterion["id"] for criterion in rubric.data]
+        rubric = course.create_rubric({"title": "R"})["rubric"]
+        style, tests, more_tests = save("style", "tests", "tests")
+        assert len({style, tests, more_tests}) == 3
+        docs = save("tests", "docs", "style", "tests")[1]
+        assert save("tests", "docs", "style", "tests") == [tests, docs, style, more_tests]
+        assert docs not in (style, tests, more_tests)
+        save("style")
+        course = course.reopen()
+        rubric = course.get_rubrics()[0]
+        assert save("style", "speed")[0] == style and save("style", "speed")[1] not in (style, tests, more_tests, docs)
+
+    def test_new_criterion_in_an_old_rubric(self, course):
+        """they were _1, _2, and so on, which has nothing to do with the other ids of the course"""
+        rubric = course.create_rubric({"title": "R"})["rubric"]
+        rubric.data = [{"id": f"_{course.settings['next_id'] + n}", "description": str(n), "points": 1, "ratings": []} for n in range(3)]
+        course.save_rubric(rubric, {"title": "R", "criteria": {
+            str(n): {"description": str(n), "points": 1, "ratings": {}} for n in range(6)}})
+        assert len({criterion["id"] for criterion in rubric.data}) == 6
+
+    def test_criterion_that_was_written_by_hand(self, course):
+        """its id can be one that the course would use later"""
+        rubric = course.create_rubric({"title": "R"})["rubric"]
+        rubric.data = [{"id": f"c{course.settings['next_id'] + 3}", "description": "0", "points": 1, "ratings": []}]
+        course.save_rubric(rubric, {"title": "R", "criteria": {"0": {"description": "0", "points": 1, "ratings": {}}}})
+        course = course.reopen()
+        rubric = course.get_rubrics()[0]
+        course.save_rubric(rubric, {"title": "R", "criteria": {
+            str(n): {"description": str(n), "points": 1, "ratings": {}} for n in range(6)}})
+        assert len({criterion["id"] for criterion in rubric.data}) == 6
+
+    def test_rubric_scores_next_to_an_error(self, course):
+        """in the row of somebody else"""
+        rubric = course.create_rubric({"title": "R", "criteria": {"0": {"description": "style", "points": 4, "ratings": {}}}})
+        lab = course.get_assignments()[0]
+        course.create_rubric_association({"association_id": lab.id, "rubric_id": rubric["rubric"].id})
+        course.tab(RUBRIC_SCORES).cells.update({(1, 0): "gone@school.test", (1, 1): lab.id,
+                                                (1, 3): {"formulaValue": "=1/0", "error": "Division by zero"}})
+        course.__dict__.pop("_gradebook", None)
+        ann = next(s for s in lab.get_submissions() if s.user_id == "ann@school.test")
+        ann.edit(rubric_assessment={lab.rubric[0]["id"]: {"points": 3}})
+        course.gradebook.save()
+        assert course.tab(RUBRIC_SCORES).table()[2][5] == 3
 
     def test_rubric_scores(self, course):
         rubric = course.create_rubric({"title": "R", "criteria": {
