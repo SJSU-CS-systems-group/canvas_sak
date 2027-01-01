@@ -14,7 +14,7 @@ import subprocess
 import click
 
 from canvas_sak.core import get_courses, info, warn
-from canvas_sak.uncanvas import mail
+from canvas_sak.uncanvas import google, mail
 from canvas_sak.uncanvas.course import Course, CourseError, parse_utc, read_file, read_yaml, write_file
 from canvas_sak.uncanvas.due_calendar import update_calendar
 from canvas_sak.uncanvas.gradebook import todo_items
@@ -354,6 +354,11 @@ class Client:
 
     def __init__(self):
         self._courses = None
+
+    @property
+    def user_id(self):
+        """comments have it as their author"""
+        return google.connect(["files"]).whoami().lower()
 
     def get_courses(self, **kwargs):  # kwargs is only for compatibility with canvas
         if self._courses is None:

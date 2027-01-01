@@ -301,6 +301,12 @@ class Assignment(Document):
     def get_submissions(self, include=()):  # include is only for compatibility with canvas
         return self.course.gradebook.submissions(self)
 
+    def get_submission(self, user_id, include=()):  # include is only for compatibility with canvas
+        for submission in self.get_submissions():
+            if submission.user_id == user_id:
+                return submission
+        raise CourseError(f"{user_id} is not a student in {self.course.name}")
+
     def edit(self, assignment):
         self.update(assignment)
         return self

@@ -13,12 +13,13 @@ from gh_class_sak import github_api, meta_store  # noqa: E402
 
 from canvas_sak.commands.code_similarity import code_similarity  # noqa: E402
 from canvas_sak.commands.download_submissions import download_submissions  # noqa: E402
+from canvas_sak.commands.grade_submission import grade_submission  # noqa: E402
 from canvas_sak.uncanvas import repo, submissions  # noqa: E402
-from canvas_sak.uncanvas.gradebook import ROSTER  # noqa: E402
+from canvas_sak.uncanvas.gradebook import COMMENTS, ROSTER  # noqa: E402
 from canvas_sak.uncanvas.sync import sync  # noqa: E402
 from tests.fake_github import FakeGitHub, git  # noqa: E402
 from tests.fake_course import write_files  # noqa: E402
-from tests.test_uncanvas_gradebook import course, fake, run  # noqa: E402,F401, two are fixtures
+from tests.test_uncanvas_gradebook import command, course, fake, fill, run, scores  # noqa: E402,F401, two are fixtures
 
 HEADER = ["NAME", "STUDENTS", "REPO", "REPO_ID"]
 
@@ -231,3 +232,56 @@ class TestDownload:
         result = run(code_similarity, course, "Lab 1", "py")
         assert result.exit_code == 0, result.output
         assert "Ann_Ames/school-repo-1234/main.py" in result.output and "would upload 2 files to MOSS" in result.output
+
+
+class TestGrade:
+    ANN = "--sisid", "012345678"
+
+    @pytest.fixture(autouse=True)
+    def user(self, fake, course):  # noqa: F811
+        fake.email = "Prof@school.edu"
+        course.user_id = repo.Client().user_id
+
+    def comments(self, course):  # noqa: F811
+        """Return [(student, comment)]"""
+        return [(row[0], row[5]) for row in course.tab(COMMENTS).table()[1:] if row[0]]
+
+    def test_grade_and_comment(self, course):  # noqa: F811
+        args = grade_submission, "Lab 1", *self.ANN, "--grade", "8", "--message", "=nice"
+        assert run(*args[:1], course, *args[1:]).exit_code == 0 and self.comments(course) == []
+        result = command(course, *args, "--no-dryrun")
+        assert result.exit_code == 0, result.output
+        assert scores(course)["Ann Ames"]["Lab 1"] == 8 and self.comments(course) == [("ann@school.test", "=nice")]
+        assert "current grade: 8 (+1)" in run(grade_submission, course, "Lab 1", *self.ANN, "--grade", "9", "--message", "m").output
+        command(course, grade_submission, "Lab 1", *self.ANN, "--grade", "-1", "--message", "again", "--no-dryrun")
+        assert scores(course)["Ann Ames"]["Lab 1"] in (None, "")
+
+    def test_somebody_who_is_not_a_student(self, course):  # noqa: F811
+        result = run(grade_submission, course, "Lab 1", "--sisid", "999", "--grade", "8", "--message", "m")
+        assert result.exit_code == 2 and "no student found" in result.output
+
+    def test_delete_previous(self, course):  # noqa: F811
+        """only the ones of the user, for this student and assignment"""
+        lab, midterm = course.get_assignments()
+        me, before = "Prof@school.edu", "2026-02-01T08:00:00Z"
+        fill(course, COMMENTS, [["ann@school.test", lab.id, "", me, before, "old"], ["ann@school.test", lab.id, "", "ta@school.test", before, "of the ta"],
+                                ["ann@school.test", midterm.id, "", me, before, "midterm"], ["bob@school.test", lab.id, "", me, before, "bob"],
+                                ["Ann@school.test", lab.id, "", me.upper(), before, "older"]])
+        args = "Lab 1", *self.ANN, "--grade", "8", "--message", "new", "--delete-previous"
+        output = run(grade_submission, course, *args).output
+        assert output.count("would delete comment") == 2 and ": old" in output and len(self.comments(course)) == 5
+        result = command(course, grade_submission, *args, "--no-dryrun")
+        assert result.exit_code == 0, result.output
+        assert sorted(self.comments(course)) == [("ann@school.test", "midterm"), ("ann@school.test", "new"), ("ann@school.test", "of the ta"),
+                                                 ("bob@school.test", "bob")]
+
+    def test_delete_while_somebody_sorts_the_comments(self, course):  # noqa: F811
+        lab = course.get_assignments()[0]
+        me = "prof@school.edu"
+        rows = [["ann@school.test", lab.id, "", me, "2026-02-01T08:00:00Z", "old"], ["bob@school.test", lab.id, "", me, "2026-02-01T08:00:00Z", "bob"]]
+        fill(course, COMMENTS, rows)
+        result = run(grade_submission, course, "Lab 1", *self.ANN, "--grade", "8", "--message", "new", "--delete-previous", "--no-dryrun")
+        assert result.exit_code == 0, result.output
+        fill(course, COMMENTS, rows[::-1])
+        course.gradebook.save()
+        assert sorted(self.comments(course)) == [("ann@school.test", "new"), ("bob@school.test", "bob")]
