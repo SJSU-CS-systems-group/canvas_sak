@@ -585,6 +585,10 @@ class TestOwnText:
         "mine\n{QUOTE}\n> QUOTED\n", "mine\nOn Friday Ann wrote:\n> QUOTED\n",
         "mine\nOn Fri, Jan 1, 2027 at 3:04 PM Ann Ames Of Section B\n<ann7@school.test> wrote:\n> QUOTED\n",
         "mine\nOn Fri, Jan 1, 2027 at 3:04 PM 'Ann Ames' via cs-1-discussions <\ncs-1@school.edu> wrote:\n> QUOTED\n",
+        "mine\n\nTo unsubscribe from QUOTED group and stop receiving emails from it, send an\nemail to cs-1-discussions+unsubscribe@school.edu.\n",
+        "{QUOTE}\n\n> QUOTED\n>\n> To unsubscribe from QUOTED group, send an\n> email to cs-1-discussions+unsubscribe@school.edu.\n>\n\nmine\n",
+        "To unsubscribe from QUOTED group, send an email to\ncs-1-discussions+unsubscribe@school.edu.\nTo view QUOTED visit https://x\n\nmine\n",
+        "mine\n\n\nTo unsubscribe from QUOTED group and stop\nreceiving emails from it, send an email to\ncs-1-discussions+unsubscribe@school.edu.\n\n",
         "mine\n\n-- \nBob Bell\nQUOTED\n", "mine\n\n-----Original Message-----\nFrom: QUOTED\nQUOTED\n",
         "mine\n________________________________\nFrom: Ann\nSent: Friday\nQUOTED\n", "mine\r\n\r\nFrom: Ann\r\nSent: Friday\r\nQUOTED\r\n"])
     def test_text(self, text):
@@ -640,6 +644,8 @@ class TestOwnText:
         'wrote:<br><br></div><blockquote type="cite">QUOTED</blockquote>',
         '<div>mine<br>On Fri, Jan 1, 2027 Ann wrote:<br><blockquote class="gmail_quote">QUOTED</blockquote></div>',
         '<div>mine</div>\n<div>\n-----Original Message-----\n</div>\n<div>QUOTED</div>', '<div>mine</div><div>____________________ </div>QUOTED',
+        '<div dir="ltr">mine</div>\n\n<p></p>\n\nTo unsubscribe from this group and stop receiving emails from it, send an email to '
+        '<a href="mailto:cs-1-discussions+unsubscribe@school.edu">cs-1-discussions+unsubscribe@school.edu</a>.<br>\n',
         '<style>QUOTED</style><div>mine</div><p></p>\n\n-- <br />\nYou received this message because QUOTED<br />\nTo unsubscribe <a href="mailto:cs-1+unsubscribe@school.edu">cs-1+unsubscribe@school.edu</a>.<br />\n'])
     def test_html(self, html):
         assert self.read("QUOTED", html) == "mine"
