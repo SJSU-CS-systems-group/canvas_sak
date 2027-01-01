@@ -7,7 +7,7 @@ import re
 import xml.etree.ElementTree as ET
 import zipfile
 
-from bs4 import BeautifulSoup, NavigableString
+from bs4 import BeautifulSoup, Comment, NavigableString
 
 from canvas_sak.core import info, warn
 from canvas_sak.quiz_to_text2qti import (Unsupported, correct_choices, metadata, numerical_answer, read_group,
@@ -119,13 +119,15 @@ class FormQuiz:
         """Return what the web site can show, and {what the form can't show: whether the site can}"""
         soup, lost = BeautifulSoup(html, "html.parser"), {}
         for tag, what in lost_parts(soup):
-            sources = [part["src"] for part in [tag, *tag.find_all("source")] if part.get("src")]
-            is_online = bool(sources) and all(map(is_outside, sources))
+            sources = [part.get("src") or part.get("data") for part in [tag, *tag.find_all("source")] if part.get("src") or part.get("data")]
+            is_online = tag.name == "svg" or bool(sources) and all(map(is_outside, sources))  # an svg is the image itself
             lost[what] = lost.get(what, True) and is_online
             if tag.name == "a":
                 tag.unwrap()  # what is in it can be online
             elif not is_online:
                 tag.replace_with(_text(tag))
+        for comment in soup.find_all(string=lambda text: isinstance(text, Comment)):
+            comment.extract()  # as in canvas. there can be something in it that is not for everybody who can see the repo
         for formula in soup.find_all("img", {"data-equation-content": True}):
             formula.replace_with(_text(formula))
         return str(soup), lost

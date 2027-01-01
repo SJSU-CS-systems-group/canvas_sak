@@ -259,6 +259,11 @@ class TestUpload:
             ["domain name System", "domain name system", "DOMAIN NAME SYSTEM", "Domain name system", "Domain Name System"], ["TCP", "tcp", "Tcp"], ["80"]]
         assert "questions 1, 2: Google compares upper and lower case" in output
 
+    @pytest.mark.parametrize("condition", ['<varequal respident="response1"/>', equal("about 16"), number(None, "", "3")])
+    def test_number_that_is_none(self, fake, course, package, condition):
+        assignment, output = upload(course, package(question("numerical_question", "<p>a</p>", condition=condition), CHOICE))
+        assert "correctAnswers" not in questions(fake, assignment)[0][1]["grading"] and "question 1: you have to grade it" in output
+
     def test_more_than_one_right_choice(self, fake, course, package):
         """as after a regrade. Google must not say that one of them is wrong"""
         item = question("multiple_choice_question", "<p>a</p>", ["x", "y"], equal(0))
@@ -412,7 +417,10 @@ class TestUpload:
 
     @pytest.mark.parametrize("description, shown", [
         ('<a href="$IMS-CC-FILEBASE$/a.png"><img src="https://x.test/a.png"/></a>', '<img src="https://x.test/a.png"/>'),
-        ('<video><source src="https://x.test/a.mp4"/></video>', '<video><source src="https://x.test/a.mp4"/></video>')])
+        ('<video><source src="https://x.test/a.mp4"/></video>', '<video><source src="https://x.test/a.mp4"/></video>'),
+        ('<object data="https://x.test/a.pdf"></object>', '<object data="https://x.test/a.pdf"></object>'), ('<object data="a.pdf">a</object>', "a"),
+        ('<svg><circle r="2"></circle></svg>', '<svg><circle r="2"></circle></svg>'),
+        ("<p>good luck</p><!-- the answer is 16 -->", "<p>good luck</p>")])  # everybody who can see the repo could read it
     def test_what_the_site_can_show(self, course, package, description, shown):
         assert upload(course, package(CHOICE, description=description))[0].description == shown
 

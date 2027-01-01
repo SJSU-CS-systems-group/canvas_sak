@@ -94,9 +94,11 @@ def show_number(number):
 def numerical_answer(item):
     """Return the exact answer, which can be None, and the lowest and the highest one that is correct"""
     condition, *others = full_scores(item)
-    exact = [float(v.text) for v in condition.iter("varequal")]
-    low = [float(v.text) for tag in ("vargte", "vargt") for v in condition.iter(tag)]
-    high = [float(v.text) for tag in ("varlte", "varlt") for v in condition.iter(tag)]
+    try:
+        exact, low, high = ([float(v.text or "") for tag in tags for v in condition.iter(tag)]
+                            for tags in (["varequal"], ["vargte", "vargt"], ["varlte", "varlt"]))
+    except ValueError:
+        raise Unsupported("a numerical question with an answer that is not a number")
     if others or len(exact) > 1 or len(low) > 1 or len(high) > 1 or len(low) != len(high) or not exact + low:
         raise Unsupported("a numerical question with more than one answer")
     return exact[0] if exact else None, (low or exact)[0], (high or exact)[0]
