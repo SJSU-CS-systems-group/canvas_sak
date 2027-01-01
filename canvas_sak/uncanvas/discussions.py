@@ -276,8 +276,9 @@ def texts(payload, kind):
 NOT_THEIRS = (".gmail_attr, .moz-cite-prefix, .yahoo_quoted, .protonmail_quote, #appendonsend ~ *, [id*=divRplyFwdMsg], [id*=divRplyFwdMsg] ~ *, "
               ".gmail_signature, .gmail_signature_prefix, .moz-signature, #Signature, [id*=ms-outlook-mobile-signature], style, script, title")
 BLOCKS = ["blockquote", "div", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "li", "ol", "p", "pre", "table", "tr", "ul"]
-# what Google puts at the end, in any language: one paragraph with the address to leave the group, which can have a -- before it
-FOOTER = re.compile(r"(?:\A\n*|(?<=\n\n)|^-- ?\n)(?:[^>\n][^\n]*\n){0,5}(?!>)[^\n]*\+unsubscribe@[^\n]*(?:\n[^\n]+)*", re.MULTILINE)
+# what Google puts at the end, in any language: a line with the address to leave the group, and the ones after it. only if there is a --
+# the ones in between are from Google too
+FOOTER = re.compile(r"^(?:-- ?\n(?:(?!-- ?$|>)[^\n]*\S[^\n]*\n){0,5})?(?!>)[^\n]*\+unsubscribe@[^\n]*(?:\n[^\n]*\S[^\n]*)*", re.MULTILINE)
 # everything after one of these is not theirs: a signature, and what Outlook answers
 REST = re.compile(r"^(?:-- |-{2,} ?Original Message ?-{2,} *|_{10,} *|From: [^\n]+\n(?:Sent|Date): [^\n]+)$.*", re.DOTALL | re.MULTILINE)
 

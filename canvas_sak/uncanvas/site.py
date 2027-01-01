@@ -115,7 +115,8 @@ class Site:
 
     def posts(self, topic):
         """Return the own date of a discussion, or None. the one of its assignment is the one that set-due-dates changes, so it counts"""
-        return None if topic.assignment and self.opens(topic.assignment) else topic.delayed_post_at
+        has_dates = topic.assignment and (topic.assignment.unlock_at or self.opens(topic.assignment))
+        return None if has_dates else topic.delayed_post_at
 
     def closes(self, assignment):
         """Return the date when the last section can't hand it in any more, or None"""

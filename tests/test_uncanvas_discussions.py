@@ -317,8 +317,12 @@ class TestPosts:
         discuss("Other")
         for title, dates in ("One", {"unlock_at": at(-1)}), ("Two", {"unlock_at": at(5)}), ("Three", {}):
             course.create_discussion_topic(title=title, message="x", delayed_post_at=at(50), assignment={"due_at": at(9), **dates})
+        section = course.get_sections()[0].id
+        for title, date in ("Four", at(-1)), ("Five", None):  # a section that can start right away, and the others have a date or not
+            topic = course.create_discussion_topic(title=title, message="x", delayed_post_at=at(50), assignment={"due_at": at(9), "unlock_at": date})
+            course.get_assignment(topic.assignment_id).create_override({"course_section_id": section, "unlock_at": None, "due_at": at(8)})
         update(course)
-        assert [mail["subject"] for mail in fake.mails] == ["Other", "One"]
+        assert [mail["subject"] for mail in fake.mails] == ["Other", "One", "Four"]
 
     def test_published_with_its_assignment(self, fake, course, discuss):
         """there is no command to change a discussion"""
@@ -608,10 +612,11 @@ class TestOwnText:
         "mine\n{QUOTE}\n> QUOTED\n", "mine\nOn Friday Ann wrote:\n> QUOTED\n",
         "mine\nOn Fri, Jan 1, 2027 at 3:04 PM Ann Ames Of Section B\n<ann7@school.test> wrote:\n> QUOTED\n",
         "mine\nOn Fri, Jan 1, 2027 at 3:04 PM 'Ann Ames' via cs-1-discussions <\ncs-1@school.edu> wrote:\n> QUOTED\n",
-        "mine\n\nTo unsubscribe from QUOTED group and stop receiving emails from it, send an\nemail to cs-1-discussions+unsubscribe@school.edu.\n",
+        "mine\n\nTo unsubscribe from QUOTED group and stop receiving emails from it, send an email to cs-1-discussions+unsubscribe@school.edu.\n",
         "{QUOTE}\n\n> QUOTED\n>\n> To unsubscribe from QUOTED group, send an\n> email to cs-1-discussions+unsubscribe@school.edu.\n>\n\nmine\n",
-        "To unsubscribe from QUOTED group, send an email to\ncs-1-discussions+unsubscribe@school.edu.\nTo view QUOTED visit https://x\n\nmine\n",
-        "mine\n\n\nTo unsubscribe from QUOTED group and stop\nreceiving emails from it, send an email to\ncs-1-discussions+unsubscribe@school.edu.\n\n",
+        "To unsubscribe from QUOTED group, send an email to cs-1-discussions+unsubscribe@school.edu.\nTo view QUOTED visit https://x\n\nmine\n",
+        "mine\n{FOOTER}", "mine\n \n{FOOTER}", "mine\nTo unsubscribe from QUOTED group, send an email to cs-1+unsubscribe@school.edu.\n",
+        "mine\n \nTo unsubscribe from QUOTED group, send an email to cs-1+unsubscribe@school.edu.\n", "mine\n--\nQUOTED\ncs-1+unsubscribe@school.edu\n",
         "mine\n\n-- \nBob Bell\nQUOTED\n", "mine\n\n-----Original Message-----\nFrom: QUOTED\nQUOTED\n",
         "mine\n________________________________\nFrom: Ann\nSent: Friday\nQUOTED\n", "mine\r\n\r\nFrom: Ann\r\nSent: Friday\r\nQUOTED\r\n"])
     def test_text(self, text):
@@ -620,6 +625,7 @@ class TestOwnText:
     @pytest.mark.parametrize("text", [
         "cable 42\nOn Friday Ann wrote:\n> QUOTED\n", "cable 42\nAnn <ann@school.test> writes:\n> QUOTED\n",
         "From: here to there\ncable 42\n\nFrom: Ann\nSent: Friday\nQUOTED\n",
+        "Question 1:\n--\ncable 42\n-- \nYou received QUOTED\nTo unsubscribe, send an email to cs-1+unsubscribe@school.edu.\n",
         "Question 1:\n--\ncable 42\n\nTo unsubscribe from QUOTED group, send an email to cs-1+unsubscribe@school.edu.\n",
         "Question 1:\n--\ncable 42\n\n-- \nYou received QUOTED\nTo unsubscribe, send an email to cs-1+unsubscribe@school.edu.\nTo view QUOTED\n",
         "in 2024 it was cable 42\n\nOn Friday Ann wrote:\n> QUOTED\n", "in 2024 it was cable 42\nOn Friday Ann wrote:\n> QUOTED\n",
@@ -675,6 +681,7 @@ class TestOwnText:
         '<div>mine</div>\n<div>\n-----Original Message-----\n</div>\n<div>QUOTED</div>', '<div>mine</div><div>____________________ </div>QUOTED',
         '<div dir="ltr">mine</div>\n\n<p></p>\n\nTo unsubscribe from this group and stop receiving emails from it, send an email to '
         '<a href="mailto:cs-1-discussions+unsubscribe@school.edu">cs-1-discussions+unsubscribe@school.edu</a>.<br>\n',
+        '<body>mine<div class="moz-signature">-- <br>QUOTED</div><div>To unsubscribe, send an email to cs-1+unsubscribe@school.edu.</div></body>',
         '<div>mine</div><div class="gmail_signature">QUOTED</div><div>To unsubscribe from this group, send an email to cs-1+unsubscribe@school.edu.</div>',
         '<style>QUOTED</style><div>mine</div><p></p>\n\n-- <br />\nYou received this message because QUOTED<br />\nTo unsubscribe <a href="mailto:cs-1+unsubscribe@school.edu">cs-1+unsubscribe@school.edu</a>.<br />\n'])
     def test_html(self, html):
