@@ -355,7 +355,7 @@ class Client:
     def __init__(self):
         self._courses = None
 
-    def get_courses(self, **kwargs):
+    def get_courses(self, **kwargs):  # kwargs is only for compatibility with canvas
         if self._courses is None:
             self._courses = find_courses()
         return self._courses
@@ -367,13 +367,14 @@ class Client:
                 # one that was made by hand has no date
                 if not topic.posted_at or start <= parse_utc(topic.posted_at) <= end]
 
+    # group_conversation is only for compatibility with canvas
     def create_conversation(self, recipients, body, subject="", group_conversation=False):
         mail.send(recipients, subject, body)
 
     def get_conversations(self):
         return mail.conversations(self.get_courses())
 
-    def conversations_batch_update(self, conversation_ids, event):
+    def conversations_batch_update(self, conversation_ids, event):  # event is only for compatibility with canvas
         mail.archive(conversation_ids)
 
     def get_todo_items(self):

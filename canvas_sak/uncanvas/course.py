@@ -10,7 +10,7 @@ the links of the web site. Dates are stored in UTC, as canvas does, but any ISO 
 zone is in the time zone of the course.
 
 The commands call these methods as those of canvasapi, so they have the same parameters. include is what canvas has
-to send along, such as the enrollments of the users. Here that is always there, so most methods don't look at it.
+to send along, such as the enrollments of the users. Here that is always there.
 """
 
 import datetime
@@ -298,7 +298,7 @@ class Assignment(Document):
         rubric = self.find_rubric()
         return rubric and rubric.data
 
-    def get_submissions(self, include=()):
+    def get_submissions(self, include=()):  # include is only for compatibility with canvas
         return self.course.gradebook.submissions(self)
 
     def edit(self, assignment):
@@ -727,7 +727,7 @@ class Course:
             self._gradebook = Gradebook(self)
         return self._gradebook
 
-    def get_users(self, search_term="", include=()):
+    def get_users(self, search_term="", include=()):  # include is only for compatibility with canvas
         return self.gradebook.get_users(search_term)
 
     def get_enrollments(self, include=()):
@@ -759,7 +759,7 @@ class Course:
     def _create(self, kind, params):
         return kind.create(self, params)
 
-    def get_pages(self, include=()):
+    def get_pages(self, include=()):  # include is only for compatibility with canvas
         return self.documents(Page)
 
     def get_page(self, url):
@@ -772,7 +772,7 @@ class Course:
         page = self._create(Page, wiki_page)
         return page.edit(wiki_page) if page.front_page else page
 
-    def get_assignments(self, include=()):
+    def get_assignments(self, include=()):  # include is only for compatibility with canvas
         return self.documents(Assignment)
 
     def get_assignment(self, id):
@@ -844,7 +844,7 @@ class Course:
                 self.unsaved.append(self.save_rubrics)
         return self._rubrics
 
-    def get_rubric(self, id, include=()):
+    def get_rubric(self, id, include=()):  # include is only for compatibility with canvas
         for rubric in self.get_rubrics():
             if rubric.id == id:
                 return rubric

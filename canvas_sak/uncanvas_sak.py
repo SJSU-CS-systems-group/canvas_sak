@@ -51,7 +51,7 @@ class Uncanvas:
         course.save_rubric(course.get_rubric(rubric_id), body)
 
     @staticmethod
-    def fetch_group_scores(canvas, course):
+    def fetch_group_scores(canvas, course):  # canvas-sak needs the parameter canvas, this does not
         return course.gradebook.group_scores()
 
     @staticmethod

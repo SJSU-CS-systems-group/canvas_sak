@@ -206,7 +206,7 @@ class Person(SimpleNamespace):
     def __str__(self):
         return f"{self.name} ({self.id})"
 
-    def get_profile(self, include=()):
+    def get_profile(self, include=()):  # include is only for compatibility with canvas
         return {"name": self.name, "primary_email": self.email, "links": []}
 
 
