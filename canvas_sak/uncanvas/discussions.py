@@ -1,0 +1,308 @@
+"""Discussions: a Google group for each course, with a thread for each discussion. everybody in the roster is in the group.
+
+Google has no way for a program to read a group, or to change its settings. what the students wrote is read from the Gmail
+of the user, who gets everything that is posted, and the user has to change the settings"""
+
+import base64
+import datetime
+import itertools
+import re
+from email.utils import parseaddr
+from html import escape
+from urllib.parse import urljoin
+
+from bs4 import BeautifulSoup
+
+from canvas_sak.core import info, warn
+from canvas_sak.md2fhtml import html2mdstr
+from canvas_sak.uncanvas import google, mail
+from canvas_sak.uncanvas.course import CourseError, now, parse_utc, show_date, to_utc
+from canvas_sak.uncanvas.gradebook import EMAIL
+from canvas_sak.uncanvas.site import Site, page_owner
+
+# says which discussion a message starts
+HEADER = "X-Uncanvas-Discussion"
+OUTSIDE = "outside the organization"
+SETTINGS = """a program can't change the settings of a group. so open {url}
+and change these now, before you run this again, which posts the discussions:
+  - Who can view conversations: only the members of the group
+  - Conversation history: on, or nobody can look up what was posted before
+  - Post replies to: All group members, or an answer to another student only goes to that student
+  - Allow external members: on, if students have an address that is not from your school"""
+
+
+# the group
+
+
+def group_url(address):
+    name, _, domain = address.partition("@")
+    return f"https://groups.google.com/a/{domain}/g/{name}"
+
+
+def default_address(course, client):
+    name = re.sub(r"[^a-z0-9.-]+", "-", course.checkout.name.rpartition("/")[2].lower()).strip(".-")
+    return f"{name}-discussions@{client.email.partition('@')[2]}"
+
+
+def find_unused_group(client, address):
+    """Return the group with this address if the user made it and nobody else is in it, or None if there is none"""
+    id = client.find_group_or_none(address)
+    if not id:
+        return None
+    if [email for email, _ in client.members(id).values()] != [client.email.lower()]:
+        raise CourseError(f"there is a group {address} already, and others are in it. they would be removed, because only who is in the "
+                          "Roster stays. choose another address with --group")
+    return id
+
+
+def make_group(course, client, address, dryrun, remember):
+    address = (address or default_address(course, client)).lower()
+    if not EMAIL.fullmatch(address):
+        raise CourseError(f"{address} is not an address for a group. it looks like {default_address(course, client)}")
+    id = find_unused_group(client, address)
+    what = f"the group {address} for the discussions"
+    if dryrun:
+        info(f"would use {what}" if id else f"would make {what}")
+        if not id:
+            info("everybody at your school can see that it is there. use --group to choose another address")
+        return
+    if id:
+        remember(course, "group", {"address": address, "id": id}, lambda: None)
+        info(f"use {what}")
+    else:
+        id = client.create_group(address, f"{course.name} discussions", client.customer()) or client.find_group(address)
+        remember(course, "group", {"address": address, "id": id}, lambda: client.delete_group(address, id))
+        info(f"made {what}")
+    warn(SETTINGS.format(url=group_url(address) + "/settings"))
+
+
+def update_members(course, client, group, dryrun):
+    """Let everybody in the roster be in the group, and nobody else but who manages it"""
+    people = course.gradebook.people() if course.settings.get("gradebook") else {}
+    if not people:  # then there is a warning already
+        return
+    there = client.members(group["id"])
+    names = {email: name for name, (email, _) in there.items()}
+    missing, refused, stay = [], [], set()
+    for id, person in people.items():
+        # Google can have another address for somebody
+        name = names.get(id) or client.find_member(group["id"], person.email)
+        if name:
+            stay.add(name)
+        else:
+            missing.append(person.email)
+    extra = {name: email for name, (email, roles) in there.items() if name not in stay and roles == {"MEMBER"}}
+    added = []
+    for email in missing:
+        try:
+            if not dryrun:
+                client.add_member(group["id"], email)
+            added.append(email)
+        except google.GoogleError as e:
+            if e.uncertain or e.status not in (None, 400, 403, 404, 409):
+                raise
+            if OUTSIDE in e.message:
+                refused.append(email)
+            else:
+                warn(f"{email} can't be in the group {group['address']}: {e.message}")
+    for name in extra if not dryrun else ():
+        client.remove_member(name)
+    if added:
+        info(f"{'would add' if dryrun else 'added'} to the group: {', '.join(added)}")
+    if extra:
+        info(f"{'would remove' if dryrun else 'removed'} from the group: {', '.join(extra.values())}")
+    if refused:
+        warn(f"the group doesn't take {', '.join(refused)}, because they are not from your school. turn on Allow external members in "
+             f"{group_url(group['address'])}/settings, or use their address at your school in the Roster, and run this again")
+
+
+# what is posted
+
+
+def title_of(topic):
+    return " ".join(topic.title.split())
+
+
+def key_of(topic):
+    return f"{topic.course.id}-{topic.id}"
+
+
+def is_open(site, topic):
+    """Whether somebody can answer now"""
+    ends = [topic.lock_at, topic.assignment and site.closes(topic.assignment)]
+    return site.is_available(topic) and not any(end and site.is_past(end) for end in ends)
+
+
+def compose(site, topic, address):
+    """Return the mail that starts a discussion"""
+    page = page_owner(topic)
+    soup = BeautifulSoup(site.topic_body(topic, page.path), "html.parser")
+    for tag in soup.find_all(True):
+        for name in "href", "src":
+            if tag.get(name):
+                tag[name] = urljoin(page.html_url, tag[name])
+    due = topic.assignment and topic.assignment.due_at
+    due = f", and it is due {show_date(due, site.course.zone)}" if due else ""
+    html = (f"{soup}\n<hr><p>answer this mail to post something. everybody in {escape(site.course.name)} gets it. the discussion is also at "
+            f'<a href="{escape(page.html_url)}">{escape(page.html_url)}</a>{due}</p>')
+    # without Reply-To an answer would only go to who sends this
+    return mail.compose(address, title_of(topic), html2mdstr(html).strip() + "\n", html, **{"Reply-To": address, HEADER: key_of(topic)})
+
+
+def find_posted(client, address, topic):
+    """Return the (id, date) of the message that starts a discussion if it was sent already, and nobody knows: if the answer of
+    Google got lost"""
+    title = title_of(topic).replace('"', " ")
+    for thread in client.find_threads(f'from:me to:{address} subject:"{title}"'):
+        for message in client.read_messages(thread):
+            headers = headers_of(message)
+            if headers.get(HEADER.lower()) == key_of(topic):
+                return headers["message-id"], date_of(message)
+    return None
+
+
+def post_discussions(course, client, group, topics, dryrun, remember):
+    site = Site(course, now())
+    for topic in topics:
+        threads = course.settings.get("threads") or {}
+        if topic.id in threads or not is_open(site, topic):
+            continue
+        if not dryrun:
+            id, date = find_posted(client, group["address"], topic) or (None, None)
+            if not id:
+                date = to_utc(now())
+                id = client.message_id(client.send_mail(compose(site, topic, group["address"])))
+            remember(course, "threads", {**threads, topic.id: {"message": id, "posted": date}}, lambda: None)
+        info(f"{'would post' if dryrun else 'posted'} the discussion {topic.title}")
+
+
+def sync_discussions(course, address, dryrun, remember):
+    """Make the group if there are discussions, and post the ones that are available now. remember saves a setting of the course,
+    or else calls a function. address is the one for a new group, if the user wants another one"""
+    group = course.settings.get("group")
+    if group and address and address.lower() != group["address"]:
+        raise CourseError(f"{course.name} has the group {group['address']} already")
+    topics = [topic for topic in course.get_discussion_topics() if topic.published]
+    if not group and not topics:
+        return
+    client = google.connect(["groups", "gmail"])
+    if not group:
+        make_group(course, client, address, dryrun, remember)
+        return
+    try:
+        update_members(course, client, group, dryrun)
+    except google.GoogleError as e:
+        if e.status in (403, 404) and not client.find_group_or_none(group["address"]):
+            raise CourseError(f"the group {group['address']} is gone. remove group and threads from course.yml to get a new one")
+        raise
+    post_discussions(course, client, group, topics, dryrun, remember)
+
+
+# what the students wrote
+
+
+def headers_of(message):
+    return {header["name"].lower(): header["value"] for header in message["payload"].get("headers", [])}
+
+
+def date_of(message):
+    """Return when Gmail got it. the date in the message is from the computer of who wrote it"""
+    return to_utc(datetime.datetime.fromtimestamp(int(message["internalDate"]) / 1000, datetime.timezone.utc))
+
+
+def decode(part):
+    data = part.get("body", {}).get("data", "")
+    return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", "replace")
+
+
+def texts(payload, kind):
+    """Yield what is in the parts of a message that are of this kind, without the files"""
+    if payload.get("mimeType") == kind and not payload.get("filename"):
+        yield decode(payload)
+    for part in payload.get("parts", []):
+        yield from texts(part, kind)
+
+
+# what Google puts at the end, in any language: it has the address to leave the group
+FOOTER = re.compile(r"(?:<p></p>\s*)?(?:^|(?<=[\n>]))-- ?(?:<br ?/?>)?\s*\n(?:(?!\n-- ?(?:<br ?/?>)?\s*\n).)*\+unsubscribe@.*", re.DOTALL)
+# what programs put around the text that somebody answers, and signatures. inside of a gmail_quote there can be answers
+QUOTES = ("blockquote[type=cite], blockquote.gmail_quote, .gmail_attr, .moz-cite-prefix, .yahoo_quoted, .protonmail_quote, "
+          "#appendonsend ~ *, [id*=divRplyFwdMsg], [id*=divRplyFwdMsg] ~ *, .gmail_signature, .gmail_signature_prefix, .moz-signature, #Signature, "
+          "[id*=ms-outlook-mobile-signature], style, script")
+# the same in plain text: everything after this is not theirs
+REST = re.compile(r"^(?:-- |-{2,} ?Original Message ?-{2,}|_{10,}|From: .+\n(?:Sent|Date): .+)$.*", re.DOTALL | re.MULTILINE)
+
+
+def without_quotes(text):
+    """Return a plain text without the lines that start with >, and without what a program puts before them: who wrote it, and when"""
+    paragraphs = []
+    for is_quote, lines in itertools.groupby(text.split("\n"), key=lambda line: line.startswith(">")):
+        if not is_quote:
+            paragraphs += "\n".join(lines).split("\n\n")
+            continue
+        while paragraphs and not paragraphs[-1].strip():
+            paragraphs.pop()
+        if paragraphs and paragraphs[-1].rstrip().endswith(":") and re.search(r"@|\bwrote:$", paragraphs[-1].rstrip()):
+            paragraphs.pop()
+    return "\n\n".join(paragraphs)
+
+
+def own_text(payload):
+    """Return the html of what somebody wrote in a message, without what it answers"""
+    html = "\n".join(texts(payload, "text/html"))
+    if html:
+        soup = BeautifulSoup(html, "html.parser")
+        for tag in soup.select(QUOTES):
+            tag.extract()
+        return FOOTER.sub("", str(soup))
+    text = "\n".join(texts(payload, "text/plain")).replace("\r\n", "\n")
+    return escape(without_quotes(REST.sub("", FOOTER.sub("", text))))
+
+
+def simple_subject(subject):
+    """Return it without what programs, and groups, put in front of it"""
+    return " ".join(re.sub(r"^(?:\s*(?:(?:re|aw|sv|antw|fwd?|wg)(?:\[\d+\])?\s*:|\[[^\]]*\]))+", "", subject, flags=re.IGNORECASE).split()).lower()
+
+
+def belongs_to(topic, headers, threads):
+    """Return whether a message is part of a discussion: it answers another one, or has the same subject"""
+    answers = set(re.findall(r"<[^<>\s]+>", f"{headers.get('references', '')} {headers.get('in-reply-to', '')}"))
+    starts = {thread["message"]: id for id, thread in threads.items() if thread["message"] in answers}
+    if starts:
+        return topic.id in starts.values()
+    return simple_subject(headers.get("subject", "")) == simple_subject(topic.title)
+
+
+def read_entries(topic):
+    """Return what was posted in a discussion, as canvas has it"""
+    course = topic.course
+    group, threads = course.settings.get("group"), course.settings.get("threads") or {}
+    if not group or topic.id not in threads:
+        raise CourseError(f"the discussion {topic.title} was not posted, so nobody could answer it. uncanvas-sak sync posts it when it is available")
+    client = google.connect(["gmail"])
+    name, _, domain = group["address"].partition("@")
+    people = course.gradebook.people()
+    entries, unknown, direct = [], set(), set()
+    start = int(parse_utc(threads[topic.id]["posted"]).timestamp()) - 60
+    for id in client.find_threads(f"list:{group['address']} after:{start}", everywhere=True):
+        if id not in course.mails:
+            course.mails[id] = client.read_messages(id)
+        for message in course.mails[id]:
+            headers = headers_of(message)
+            if "SENT" in message.get("labelIds", []) or not belongs_to(topic, headers, threads):
+                continue
+            if f"{name}.{domain}" not in headers.get("list-id", "").lower():
+                direct.add(parseaddr(headers.get("from", ""))[1].lower())
+                continue
+            # From can have the address of the group
+            email = parseaddr(headers.get("x-original-sender") or headers.get("from", ""))[1].lower()
+            if email not in people:
+                unknown.add(email)
+                continue
+            entries.append({"id": message["id"], "user_id": email, "user_name": people[email].name, "created_at": date_of(message),
+                            "message": own_text(message["payload"])})
+    if direct:
+        warn(f"these answered {topic.title} only to you, which doesn't count, because the others can't see it: {', '.join(sorted(direct))}")
+    if unknown:
+        warn(f"{topic.title} has posts of who is not in the Roster: {', '.join(sorted(unknown))}")
+    return sorted(entries, key=lambda entry: entry["created_at"])

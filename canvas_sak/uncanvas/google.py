@@ -498,6 +498,36 @@ class Google:
     def find_group(self, address):
         return self.call("GET", f"{IDENTITY}/groups:lookup", result="name", **{"groupKey.id": address})
 
+    def find_group_or_none(self, address):
+        try:
+            return self.find_group(address)
+        except GoogleError as e:
+            # Google answers 403 for a group that isn't there, as for one that the user may not see
+            if e.status in (403, 404) and not e.disabled:
+                return None
+            raise
+
+    def members(self, group):
+        """Return {resource name: (email, {roles})}"""
+        return {member["name"]: (member["preferredMemberKey"]["id"].lower(), {role["name"] for role in member["roles"]})
+                for member in self.list(f"{IDENTITY}/{group}/memberships", "memberships", pageSize=1000)}
+
+    def find_member(self, group, email):
+        """Return the resource name, also if Google has another address for them, or None"""
+        try:
+            return self.call("GET", f"{IDENTITY}/{group}/memberships:lookup", result="name", **{"memberKey.id": email})
+        except GoogleError as e:
+            if e.status in (400, 403, 404) and not e.disabled:
+                return None
+            raise
+
+    def add_member(self, group, email):
+        operation = self.call("POST", f"{IDENTITY}/{group}/memberships", {"preferredMemberKey": {"id": email}, "roles": [{"name": "MEMBER"}]})
+        self.finish(operation, f"adding {email} to the group", lambda: self.find_member(group, email))
+
+    def remove_member(self, name):
+        self.call("DELETE", f"{IDENTITY}/{name}")
+
     def finish(self, operation, what, is_done):
         """Return the response of an operation on a group, which can be an error, or not be there yet.
 
@@ -547,11 +577,21 @@ class Google:
         self.finish(operation, f"deleting the group {address}", is_gone)
 
     def send_mail(self, raw):
-        self.call("POST", f"{GMAIL}/messages/send", {"raw": raw})
+        """Return the id of the message"""
+        return self.call("POST", f"{GMAIL}/messages/send", {"raw": raw}, result="id")
 
-    def find_threads(self, query):
-        """Return the ids"""
-        return [thread["id"] for thread in self.list(f"{GMAIL}/threads", "threads", q=query, maxResults=500)]
+    def message_id(self, id):
+        """Return what other programs call the message. Gmail doesn't take the one that it was sent with"""
+        headers = self.call("GET", f"{GMAIL}/messages/{id}", format="metadata", metadataHeaders="Message-ID")["payload"]["headers"]
+        return headers[0]["value"]
+
+    def find_threads(self, query, everywhere=False):
+        """Return the ids. everywhere is also in the trash and in spam"""
+        return [thread["id"] for thread in self.list(f"{GMAIL}/threads", "threads", q=query, maxResults=500, **(
+            {"includeSpamTrash": "true"} if everywhere else {}))]
+
+    def read_messages(self, thread):
+        return self.call("GET", f"{GMAIL}/threads/{thread}", result="messages", format="full")
 
     def read_thread(self, id):
         """Return the subject, and when the last message came, in milliseconds"""

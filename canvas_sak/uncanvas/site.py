@@ -25,11 +25,15 @@ MARKER = ".uncanvas-site"
 BASE = "https://course.invalid"
 
 
+def all_topics(course):
+    return course.get_discussion_topics(only_announcements=True) + course.get_discussion_topics()
+
+
 def dates_that_show_something(course):
     """Yield the dates when something appears on the site, in UTC"""
     for page in course.get_pages():
         yield page.publish_at
-    for topic in course.get_discussion_topics(only_announcements=True):
+    for topic in all_topics(course):
         yield topic.delayed_post_at
     for module in course.get_modules():
         yield module.unlock_at
@@ -40,13 +44,13 @@ def dates_that_show_something(course):
 
 
 def has_page(assignment):
-    """Whether it is on the site. discussions, and quizzes without a form, are not there yet"""
-    return is_plain_assignment(assignment) or bool(assignment.quiz_id and assignment.form)
+    """Whether it is on the site. quizzes without a form are not there yet"""
+    return is_plain_assignment(assignment) or bool(assignment.quiz_id and assignment.form or assignment.discussion)
 
 
 def page_owner(thing):
-    """Return what has the page for something: a quiz has the one of its assignment"""
-    return type(thing).__name__ == "Quiz" and thing.assignment or thing
+    """Return what has the page for something: a quiz, and a graded discussion, have the one of their assignment"""
+    return type(thing).__name__ in ("Quiz", "Discussion") and thing.assignment or thing
 
 
 def parse_url(url, base=""):
@@ -73,6 +77,9 @@ class Site:
                 target = page_owner(item.target())
                 if target:
                     self.in_modules.setdefault((type(target), target.id), []).extend([module] if item.published else [])
+        self.discussions = [topic for topic in course.get_discussion_topics() if self.is_listed(page_owner(topic))]
+        if not self.discussions:
+            self.tabs.pop("discussions", None)
 
     # what the students can see
 
@@ -89,7 +96,7 @@ class Site:
             return not thing.is_stub()
         if kind == "Page":
             return self.is_past(thing.publish_at) if thing.publish_at else thing.published
-        if kind == "Announcement":
+        if kind in ("Announcement", "Discussion"):
             return thing.published and self.is_past(thing.delayed_post_at)
         return kind == "Assignment" and thing.published and has_page(thing)
 
@@ -110,10 +117,13 @@ class Site:
 
     def is_available(self, thing):
         """Whether the students can see what is in it"""
+        thing = page_owner(thing)
         modules = self.in_modules.get((type(thing), thing.id))
         if not self.is_listed(thing) or modules is not None and not any(self.is_open(module) for module in modules):
             return False
-        return type(thing).__name__ != "Assignment" or self.is_past(self.opens(thing))
+        if type(thing).__name__ != "Assignment":
+            return True
+        return self.is_past(self.opens(thing)) and not (thing.discussion and not self.is_listed(thing.discussion))
 
     def availability(self, thing, module=None):
         """Return what the students are told if they can't see what is in it yet. a module that it is in has its
@@ -123,6 +133,8 @@ class Site:
         dates = []
         if type(thing).__name__ == "Assignment" and self.opens(thing):
             dates.append(self.opens(thing))
+        if type(thing).__name__ == "Assignment" and thing.discussion and thing.discussion.delayed_post_at:
+            dates.append(thing.discussion.delayed_post_at)
         modules = self.in_modules.get((type(thing), thing.id))
         if modules is not None:
             opening = [m.unlock_at for m in modules if m.published]
@@ -143,14 +155,15 @@ class Site:
 
     def path(self, thing):
         """Return where something is on the site, or None if it isn't"""
+        thing = page_owner(thing)
         if type(thing).__name__ == "File":
             if not self.is_available(thing):
                 return None
             path = f"files/{thing.path}"
             self.files[path] = thing
             return path
-        # an assignment has a page with its dates before it is available
-        shown = self.is_listed(thing) if type(thing).__name__ == "Assignment" else self.is_available(thing)
+        # an assignment has a page with its dates before it is available, and a discussion can be in a module that isn't open
+        shown = self.is_listed(thing) if type(thing).__name__ in ("Assignment", "Discussion") else self.is_available(thing)
         return thing.path if shown else None
 
     def find(self, path):
@@ -163,15 +176,13 @@ class Site:
                 module = next((m for m in self.course.get_modules() if str(m.id) == name), None)
                 shown = module and module.published and "modules" in self.tabs
                 return bool(module), "modules.html" if shown else None, f"module-{name}"
-            tab = kind or "home"
+            tab = "discussions" if kind == "discussion_topics" else kind or "home"
             return tab in TABS, ("index.html" if tab == "home" else f"{tab}.html") if tab in self.tabs else None, ""
         things = {"pages": lambda: [p for p in self.course.get_pages() if p.url.lower() == name.lower()],
                   "assignments": lambda: [a for a in self.course.get_assignments() if str(a.id) == name],
                   "files": lambda: [f for f in self.course.get_files() if str(f.id) == name],
                   "quizzes": lambda: [q for q in self.course.get_quizzes() if str(q.id) == name],
-                  "discussion_topics": lambda: [t for announcements in (True, False) for t in
-                                                self.course.get_discussion_topics(only_announcements=announcements)
-                                                if str(t.id) == name]}.get(kind, list)()
+                  "discussion_topics": lambda: [t for t in all_topics(self.course) if str(t.id) == name]}.get(kind, list)()
         return bool(things), self.path(page_owner(things[0])) if things else None, ""
 
     def find_address(self, full):
@@ -183,8 +194,7 @@ class Site:
         if path.startswith("files/"):
             return next((file for file in self.course.get_files() if f"files/{file.path}" == path), None)
         course = self.course
-        return next((thing for things in (course.get_pages(), course.get_assignments(),
-                                          course.get_discussion_topics(only_announcements=True))
+        return next((thing for things in (course.get_pages(), course.get_assignments(), all_topics(course))
                      for thing in things if thing.path == path), None)
 
     def resolve(self, url, source, base):
@@ -305,8 +315,11 @@ class Site:
                     for name in ("unlock_at", "due_at", "lock_at")) + "</tr>"
                 for override in assignment.overrides) + "</table>"
         if self.is_available(assignment):
-            source = _Source(assignment.name, assignment.path)
-            content += self.body(assignment.description, source, f"/courses/{course.id}/assignments/{assignment.id}")
+            if assignment.discussion:
+                content += self.topic_body(assignment.discussion, assignment.path) + self.thread_link(assignment.discussion)
+            else:
+                source = _Source(assignment.name, assignment.path)
+                content += self.body(assignment.description, source, f"/courses/{course.id}/assignments/{assignment.id}")
             rubric = assignment.find_rubric()
             content += self.rubric(rubric) if rubric else ""
             action = "take the quiz" if assignment.quiz_id else "hand in" if online_types(assignment) else ""
@@ -387,6 +400,26 @@ class Site:
                          f"<table><tr><th>Assignment</th><th>Due</th><th>Points</th></tr>{rows}</table>")
         return html or "<p>there are no assignments yet</p>"
 
+    def topic_body(self, topic, path):
+        """path is the one of the page that it is on"""
+        return self.body(topic.message, _Source(topic.title, path), f"/courses/{self.course.id}/discussion_topics/{topic.id}")
+
+    @staticmethod
+    def thread_link(topic):
+        if not topic.thread_url:
+            return ""
+        link = f'<a href="{escape(topic.thread_url)}">join it in Google Groups</a>'
+        return f"<p>to post something, answer the mail that you got for this discussion. you can also {link}</p>"
+
+    def discussion_list(self):
+        rows = ""
+        for topic in self.discussions:
+            page = page_owner(topic)
+            due = page.due_at if topic.assignment else None
+            rows += (f"<li>{self.link(page.path, topic.title, 'discussions.html')}{self.availability(page)}"
+                     f"{f' <small>due {self.date(due)}</small>' if due else ''}</li>")
+        return f"<ul>{rows}</ul>"
+
     def announcements(self):
         """Add a page for each announcement, and return the list"""
         html = ""
@@ -396,9 +429,7 @@ class Site:
             if path:
                 posted = topic.delayed_post_at or topic.posted_at
                 date = f'<p class="posted">{self.date(posted)}</p>' if posted else ""
-                self.add(path, topic.title, date + self.body(
-                    topic.message, _Source(topic.title, path), f"/courses/{self.course.id}/discussion_topics/{topic.id}"),
-                    "announcements")
+                self.add(path, topic.title, date + self.topic_body(topic, path), "announcements")
                 html += f"<li>{self.link(path, topic.title, 'announcements.html')} {date}</li>"
         return f'<ul class="announcements">{html}</ul>' if html else "<p>there are no announcements yet</p>"
 
@@ -407,12 +438,16 @@ class Site:
         for assignment in course.get_assignments():
             if self.is_listed(assignment):
                 self.add_assignment(assignment)
+        for topic in self.discussions:
+            if not topic.assignment:
+                self.add(topic.path, topic.title, self.topic_body(topic, topic.path) + self.thread_link(topic) if self.is_available(topic)
+                         else f"<p>the discussion is {self.availability(topic)}</p>", "discussions")
         available = [page for page in course.get_pages() if self.is_available(page)]
         for page in available:
             self.add(page.path, page.title, self.page_body(page, page.path), "pages")
         lists = {
             "modules": lambda: self.modules("modules.html"), "assignments": self.assignments,
-            "announcements": self.announcements, "pages": lambda: "<ul>" + "".join(
+            "announcements": self.announcements, "discussions": self.discussion_list, "pages": lambda: "<ul>" + "".join(
                 f"<li>{self.link(page.path, page.title, 'pages.html')}</li>" for page in
                 sorted(available, key=lambda page: page.title.lower())) + "</ul>"}
         for tab, content in lists.items():
@@ -446,10 +481,10 @@ class Site:
         missing = {
             "not shown yet, or not published": [
                 thing.title if hasattr(thing, "title") else thing.name for things in (
-                    course.get_pages(), course.get_assignments(), course.get_discussion_topics(only_announcements=True))
+                    course.get_pages(), course.get_assignments(), [topic for topic in all_topics(course) if page_owner(topic) is topic])
                 for thing in things if not self.is_available(thing)],
-            "not shown, because discussions, and quizzes without questions, are not on the site yet": [
-                thing.title for things in ([q for q in course.get_quizzes() if not q.assignment], course.get_discussion_topics()) for thing in things],
+            "not shown, because quizzes without questions are not on the site yet": [
+                quiz.title for quiz in course.get_quizzes() if not quiz.assignment],
             "open for everybody, because the site can't check prerequisites": [
                 module.name for module in course.get_modules()
                 if self.is_open(module) and (module.prerequisite_module_ids or module.require_sequential_progress)],

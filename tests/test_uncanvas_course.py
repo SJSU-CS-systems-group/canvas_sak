@@ -404,7 +404,7 @@ class TestCommands:
     def test_navigation(self, course):
         assert run(update_navigation, course, "modules", "Assign", "--no-dryrun").exit_code == 0
         output = run(list_navigation, course.reopen()).output
-        assert output.endswith("visible:\n    Home\n    Modules\n    Assignments\nhidden:\n    Announcements\n    Pages\n")
+        assert output.endswith("visible:\n    Home\n    Modules\n    Assignments\nhidden:\n    Announcements\n    Discussions\n    Pages\n")
 
     def test_rubrics(self, course, tmp_path):
         course.create_assignment({"name": "Lab 1"})

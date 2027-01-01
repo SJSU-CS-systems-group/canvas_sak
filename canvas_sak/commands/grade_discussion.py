@@ -32,8 +32,8 @@ def grade_discussion(course_name, assignment_name, dryrun, min_words, points_com
     for assignment_data in assignments:
         info(f"grading {assignment_data['title']}")
         assignment = course.get_assignment(assignment_data['assignment_id'])
-        due_at_date = assignment.due_at_date
-        if due_at_date > now:
+        due_at_date = getattr(assignment, "due_at_date", None)  # canvas doesn't have it without a due date
+        if due_at_date and due_at_date > now:
             warn(f"{assignment_data['title']} not due: skipping")
             continue
         submissions = assignment.get_submissions()
@@ -54,7 +54,7 @@ def grade_discussion(course_name, assignment_name, dryrun, min_words, points_com
             grade = 0
             for entry in s.discussion_entries:
                 entry = DiscussionEntry(None, entry)
-                if entry.created_at_date > due_at_date:
+                if due_at_date and entry.created_at_date > due_at_date:
                     info(
                         f"skipping discussion from {s.user_id} submitted at {entry.created_at_date} but due {due_at_date}")
                     continue

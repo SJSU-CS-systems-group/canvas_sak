@@ -59,7 +59,7 @@ def fake(monkeypatch):
 def course(fake, tmp_path):
     """has a gradebook with the students above, and two assignments"""
     course = LocalCourse(7, tmp_path / "course", groups=("Labs", "Exams"), sections=["Section A", "Section B"])
-    course.checkout = SimpleNamespace(site_version=lambda: None, save=lambda course, message: saved.append(message))
+    course.checkout = SimpleNamespace(name="school/cs-1", site_version=lambda: None, save=lambda course, message: saved.append(message))
     course.saved = saved = []
     labs, exams = course.get_assignment_groups()
     for name, group, points in ("Lab 1", labs, 10), ("Midterm", exams, 50):

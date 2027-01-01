@@ -4,6 +4,7 @@ import base64
 import copy
 import datetime
 import email
+import email.message
 import email.policy
 import itertools
 import json
@@ -95,6 +96,20 @@ class FakeTab:
             for row, line in enumerate(table)]}] if table else [{}]}
 
 
+def simple(text):
+    """Gmail ignores brackets and the like"""
+    return " ".join(re.findall(r"\w+", text.lower()))
+
+
+def payload_of(message):
+    """Return an EmailMessage as Gmail has it"""
+    payload = {"mimeType": message.get_content_type(), "filename": message.get_filename() or "",
+               "headers": [{"name": name, "value": str(value)} for name, value in message.items()]}
+    if message.is_multipart():
+        return {**payload, "body": {"size": 0}, "parts": [payload_of(part) for part in message.iter_parts()]}
+    return {**payload, "body": {"data": base64.urlsafe_b64encode(message.get_payload(decode=True)).decode().rstrip("=")}}
+
+
 class FakeGoogle:
     def __init__(self, email="prof@school.edu", groups=("staff@school.edu",)):
         self.email = email
@@ -122,6 +137,10 @@ class FakeGoogle:
             customer = "C01" if address.endswith("school.edu") else "C99"
             self.groups[f"groups/{next(self.ids)}"] = {"groupKey": {"id": address}, "parent": f"customers/{customer}"}
         self.existing_groups = dict(self.groups)
+        self.members = {name: {} for name in self.groups}  # name of a group: {id of the member: (email, [roles])}
+        self.allows_outside = True  # whether groups can have members from outside the school
+        self.aliases = {}  # another address: the one that Google shows
+        self.mails = []  # what is in Gmail because of a group: {"id", "threadId", "labelIds", "internalDate", "payload"}
 
     def request(self, method, url, json=None, params=None, timeout=None):
         assert timeout
@@ -341,8 +360,11 @@ class FakeGoogle:
         if "create" in self.operation_error:
             return {"done": True, "error": {"code": 9, "message": self.operation_error["create"]}}
         name = f"groups/{next(self.ids)}"
-        return self.operation(self.creating, body["groupKey"]["id"], lambda: self.groups.update({name: body}),
-                              {"name": name})
+
+        def create():
+            self.groups[name] = body
+            self.members[name] = {str(next(self.ids)): (self.email, ["OWNER", "MEMBER"])}
+        return self.operation(self.creating, body["groupKey"]["id"], create, {"name": name})
 
     def delete_group(self, body, params, id):
         if "delete" in self.operation_error:
@@ -368,6 +390,40 @@ class FakeGoogle:
                 return {"name": name}
         # Google doesn't say which of the two it is
         return self.response(403, {"error": {"code": 403, "message": f"Permission denied for resource {address} (or it may not exist)."}})
+
+    def find_member(self, group, email):
+        email = self.aliases.get(email.lower(), email.lower())
+        return next((id for id, (other, _) in self.members[f"groups/{group}"].items() if other.lower() == email), None)
+
+    def get_members(self, body, params, group):
+        if f"groups/{group}" not in self.groups:
+            return self.response(403, {"error": {"code": 403, "message": "Permission denied for membership resource (or it may not exist)."}})
+        return self.page([{"name": f"groups/{group}/memberships/{id}", "preferredMemberKey": {"id": email}, "roles": [{"name": role} for role in roles]}
+                          for id, (email, roles) in self.members[f"groups/{group}"].items()], "memberships", params)
+
+    def lookup_member(self, body, params, group):
+        id = self.find_member(group, params["memberKey.id"])
+        if not id:
+            return self.response(404, {"error": {"code": 404, "message": "Membership does not exist."}})
+        return {"name": f"groups/{group}/memberships/{id}"}
+
+    def add_member(self, body, params, group):
+        email = body["preferredMemberKey"]["id"]
+        assert body["roles"] == [{"name": "MEMBER"}]
+        if "nobody" in email:
+            return self.response(404, {"error": {"code": 404, "message": f"{email} does not exist"}})
+        if not self.allows_outside and email.partition("@")[2] != self.email.partition("@")[2]:
+            return self.response(400, {"error": {"code": 400, "message": f"Error(4023): Cannot create membership in group 'groups/{group}' for member "
+                                                 f"'{email}' because the group does not allow members outside the organization"}})
+        if self.find_member(group, email):
+            return self.response(409, {"error": {"code": 409, "message": "already exists"}})
+        id = str(next(self.ids))
+        self.members[f"groups/{group}"][id] = (self.aliases.get(email.lower(), email), ["MEMBER"])
+        return {"done": True, "response": {"name": f"groups/{group}/memberships/{id}"}}
+
+    def remove_member(self, body, params, group, id):
+        del self.members[f"groups/{group}"][id]
+        return {"done": True, "response": {}}
 
     # sheets
 
@@ -503,18 +559,77 @@ class FakeGoogle:
 
     def send_mail(self, body, params):
         message = email.message_from_bytes(base64.urlsafe_b64decode(body["raw"]), policy=email.policy.default)
-        self.sent.append((message["To"], message["Subject"], message.get_content().replace("\r\n", "\n")))
-        return {"id": "m1"}
+        self.sent.append((message["To"], message["Subject"], message.get_body(("plain",)).get_content().replace("\r\n", "\n")))
+        if not any(group["groupKey"]["id"] == message["To"] for group in self.groups.values()):
+            return {"id": "m1"}
+        del message["Message-ID"]  # Gmail has its own
+        message["From"] = f"Prof <{self.email}>"
+        return {"id": self.add_mail(message, self.now(), ["SENT"])}
+
+    @staticmethod
+    def now():
+        return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+    def add_mail(self, message, time, labels):
+        """Return the id of a message that gets into Gmail. time is an ISO date"""
+        id = f"m{next(self.ids)}"
+        if not message["Message-ID"]:
+            message["Message-Id"] = f"<{id}@mail.test>"
+        answered = [mail for mail in self.mails if mail["message_id"] in (message["References"] or "")]
+        same = [mail for mail in answered if simple(mail["subject"]) in simple(message["Subject"])]  # Gmail starts a new one for another subject
+        self.mails.append({"id": id, "threadId": same[0]["threadId"] if same else id, "labelIds": labels, "payload": payload_of(message),
+                           "internalDate": str(int(datetime.datetime.fromisoformat(time.replace("Z", "+00:00")).timestamp() * 1000)),
+                           "message_id": message["Message-ID"], "subject": message["Subject"], "to": message["To"]})
+        return id
+
+    def reply(self, sender, time, text, html=None, number=0, subject=None, is_linked=True, is_direct=False, labels=("INBOX",)):
+        """Somebody answers the message with this number. is_linked is whether their program says which one it is, and is_direct
+        whether it only goes to the instructor, and not through the group. returns the number of the new one"""
+        original = self.mails[number]
+        message = email.message.EmailMessage()
+        message["Subject"] = subject or "Re: " + original["subject"]
+        message["To"] = self.email if is_direct else original["to"]
+        if is_direct:
+            message["From"] = f"Somebody <{sender}>"
+        else:
+            name, _, domain = original["to"].partition("@")
+            # as for the schools that don't allow others to send in their name
+            message["From"] = f"'Somebody' via {name} <{original['to']}>"
+            message["X-Original-Sender"] = sender
+            message["List-ID"] = f"<{name}.{domain}>"
+        if is_linked:
+            message["References"] = f"<other@mail.test> {original['message_id']}"
+            message["In-Reply-To"] = original["message_id"]
+        message.set_content(text)
+        if html:
+            message.add_alternative(html, subtype="html")
+        self.add_mail(message, time, list(labels))
+        return len(self.mails) - 1
+
+    def get_message(self, body, params, id):
+        mail = next(mail for mail in self.mails if mail["id"] == id)
+        assert params == {"format": "metadata", "metadataHeaders": "Message-ID"}
+        return {"id": id, "payload": {"headers": [h for h in mail["payload"]["headers"] if h["name"].lower() == "message-id"]}}
+
+    def find_mails(self, query, everywhere):
+        """Return the ids of the threads"""
+        found = re.fullmatch(r'from:me to:(\S+) subject:"([^"]*)"|list:(\S+) after:(\d+)', query)
+        to, subject, group, after = found.groups()
+        return dict.fromkeys(mail["threadId"] for mail in self.mails if mail["to"].lower() == (to or group) and (
+            "SENT" in mail["labelIds"] and simple(subject) in simple(mail["subject"]) if to else int(mail["internalDate"]) >= int(after) * 1000)
+            and (everywhere or not {"TRASH", "SPAM"}.intersection(mail["labelIds"])))
 
     def list_threads(self, body, params):
+        if not params["q"].startswith("in:inbox"):
+            return self.page([{"id": id} for id in self.find_mails(params["q"], params.get("includeSpamTrash") == "true")], "threads", params)
         words = re.fullmatch(r'in:inbox subject:"([^"]*)"', params["q"])[1]
-
-        def simple(text):  # it ignores brackets and the like
-            return " ".join(re.findall(r"\w+", text.lower()))
         return self.page([{"id": id} for id, thread in self.threads.items()
                           if "INBOX" in thread["labels"] and simple(words) in simple(thread["subject"])], "threads", params)
 
     def get_thread(self, body, params, id):
+        if params == {"format": "full"}:
+            return {"id": id, "messages": [{key: mail[key] for key in ("id", "threadId", "labelIds", "internalDate", "payload")}
+                                           for mail in self.mails if mail["threadId"] == id]}
         assert params == {"format": "metadata", "metadataHeaders": "Subject"}
         return {"id": id, "messages": [{"internalDate": str(date), "payload": {"headers": [
             {"name": "Subject", "value": self.threads[id]["subject"]}]}} for date in self.threads[id]["dates"]]}
@@ -559,6 +674,11 @@ class FakeGoogle:
         r"POST https://www.googleapis.com/calendar/v3/calendars/([^/]+)/acl": share_calendar,
         r"DELETE https://www.googleapis.com/calendar/v3/calendars/([^/]+)": delete_calendar,
         r"GET https://cloudidentity.googleapis.com/v1/groups/-/memberships:searchDirectGroups": my_groups,
+        r"GET https://cloudidentity.googleapis.com/v1/groups/([^/]+)/memberships": get_members,
+        r"POST https://cloudidentity.googleapis.com/v1/groups/([^/]+)/memberships": add_member,
+        r"GET https://cloudidentity.googleapis.com/v1/groups/([^/]+)/memberships:lookup": lookup_member,
+        r"DELETE https://cloudidentity.googleapis.com/v1/groups/([^/]+)/memberships/([^/]+)": remove_member,
+        r"GET https://gmail.googleapis.com/gmail/v1/users/me/messages/([^/]+)": get_message,
         r"GET https://cloudidentity.googleapis.com/v1/groups/([^/]+)": get_group,
         r"GET https://cloudidentity.googleapis.com/v1/groups:lookup": lookup_group,
         r"POST https://cloudidentity.googleapis.com/v1/groups": create_group,

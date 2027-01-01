@@ -188,14 +188,6 @@ class TestWhatIsNotShown:
         course.save_modules()
         self.check(build())
 
-    def test_graded_discussions(self, course, build):
-        topic = course.create_discussion_topic(title="SECRET", message="SECRET", assignment={"points_possible": 5})
-        assert course.get_assignment(topic.assignment_id).published
-        add_module(course, course.get_assignment(topic.assignment_id))
-        site = build()
-        self.check(site)
-        assert f"item {topic.assignment_id}" not in site["modules.html"]
-
     def test_other_things_with_the_same_id(self, course, build):
         """ids are only used once, but somebody can write them by hand"""
         locked = course.create_page({"title": "a", "published": True, "body": "SECRET"})
@@ -219,10 +211,9 @@ class TestWhatIsNotShown:
             build()
 
     def test_what_is_not_there_yet(self, course, build):
-        """quizzes and discussions come later"""
+        """quizzes come later"""
         quiz = course.create_quiz({"title": "SECRET", "description": "SECRET", "published": True})
-        topic = course.create_discussion_topic(title="SECRET", message="SECRET")
-        add_module(course, quiz, topic)
+        add_module(course, quiz)
         site = build()
         self.check(site)
         assert f"item {quiz.id}" not in site["modules.html"]

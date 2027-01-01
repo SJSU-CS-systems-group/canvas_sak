@@ -248,6 +248,9 @@ class Submission:
         self.user_id, self.assignment_id = user_id, assignment.id
         self.score, self.grade = to_grade(assignment, value)
 
+    def __str__(self):
+        return f"{self.assignment_id}-{self.user_id}"
+
     @cached_property
     def submission_comments(self):
         return self.gradebook.comments(self.user_id, self.assignment_id)
@@ -259,6 +262,13 @@ class Submission:
         if self.assignment_id not in self.gradebook.handed_in:
             self.gradebook.handed_in[self.assignment_id] = handed_in(self.assignment)
         return self.gradebook.handed_in[self.assignment_id].get(self.user_id, [])
+
+    @property
+    def discussion_entries(self):
+        """what the student posted. as in canvas, only the submissions of a discussion have this"""
+        if not self.assignment.discussion:
+            raise AttributeError("discussion_entries")
+        return [entry for entry in self.assignment.discussion.entries if entry["user_id"] == self.user_id]
 
     @cached_property
     def rubric_assessment(self):

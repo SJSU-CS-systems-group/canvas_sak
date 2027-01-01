@@ -8,7 +8,7 @@ import click
 import pytest
 
 import canvas_sak.core
-from canvas_sak.uncanvas_sak import Uncanvas, make_program, not_yet
+from canvas_sak.uncanvas_sak import Uncanvas, make_program
 
 ROOT = Path(__file__).parent.parent
 PAGES = [path for path in (ROOT / "README.md", *sorted((ROOT / "docs").rglob("*.md"))) if path.name != "commands.md"]
@@ -69,7 +69,7 @@ def problem(command, words):
     subcommand = command.commands.get(rest[0])
     if not subcommand:
         return f"there is no {rest[0]}"
-    return "it does not work yet" if subcommand.callback is not_yet else problem(subcommand, rest[1:])
+    return problem(subcommand, rest[1:])
 
 
 @pytest.mark.parametrize("path", PAGES, ids=lambda path: path.stem)
@@ -90,7 +90,7 @@ def test_they_are_found():
     ("cd x && canvas-sak list-courses --bad", True), ("canvas-sak list-courses | canvas-sak list-courses --bad", True),
     ("canvas-sak list-courses \\\n  --bad", True), ("canvas-sak", False), ("canvas-sak # nothing", False),
     ("uncanvas-sak announcement post CS --subject a --message b", False), ("uncanvas-sak announcement create CS", True),
-    ("uncanvas-sak grade-discussion CS", True), ("canvas-sak list-students CS --emails", False),
+    ("uncanvas-sak grade-discussion CS", False), ("canvas-sak list-students CS --emails", False),
     ("pip install canvas-sak --bad", False), ("canvas-sak settings-navigation update CS < nav.txt --bad", True),
     ("canvas-sak list-courses > a.txt --bad", True), ("< a.txt canvas-sak list-courses --bad", True),
     ("TZ=UTC canvas-sak list-courses --bad", True), ("TZ=UTC canvas-sak list-courses", False),
