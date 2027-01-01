@@ -233,14 +233,14 @@ class Google:
         self.call("DELETE", f"{DRIVE}/files/{quote(id, safe='')}")
 
     def create_form(self, title):
-        return self.call("POST", FORMS, {"info": {"title": title}}, result="formId")
+        return self.call("POST", FORMS, {"info": {"title": title, "documentTitle": title}}, result="formId")
 
     def make_quiz(self, form_id):
         self.open_form(form_id, {"updateSettings": {"settings": {"quizSettings": {"isQuiz": True}}, "updateMask": "quizSettings.isQuiz"}})
 
     def create_submission_form(self, title, description, questions):
         """questions are [(title, whether there is space for more than a line)]. returns the id, and the link for students"""
-        form = self.call("POST", FORMS, {"info": {"title": title}})
+        form = self.call("POST", FORMS, {"info": {"title": title, "documentTitle": title}})
         try:
             self.open_form(form["formId"], {"updateFormInfo": {"info": {"description": description}, "updateMask": "description"}}, *(
                 {"createItem": {"location": {"index": index}, "item": {"title": question, "questionItem": {"question": {

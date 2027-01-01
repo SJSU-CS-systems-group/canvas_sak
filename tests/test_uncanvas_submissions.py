@@ -23,7 +23,7 @@ class TestSync:
         forms = course.settings["forms"]
         assert set(forms) == {lab.id, midterm.id} and forms[lab.id]["url"].startswith("https://docs.google.com/forms/")
         form = fake.files[forms[lab.id]["id"]]
-        assert form["title"] == "Course 7: Lab 1" and form["published"] and form["settings"] == {"emailCollectionType": "VERIFIED"}
+        assert form["title"] == form["name"] == "Course 7: Lab 1" and form["published"] and form["settings"] == {"emailCollectionType": "VERIFIED"}
         assert "email" in form["description"] and [item["title"] for item in form["items"]] == ["Link to your work"]
         # everybody can answer, but only the user can see the answers
         assert [(p["type"], p["role"], p.get("view")) for p in form["permissions"]] == [

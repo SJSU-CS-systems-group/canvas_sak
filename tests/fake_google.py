@@ -159,10 +159,10 @@ class FakeGoogle:
         return {"user": {"emailAddress": self.email}}
 
     def create_form(self, body, params):
-        assert list(body["info"]) == ["title"]  # Google accepts nothing else here
+        assert set(body["info"]) <= {"title", "documentTitle"}  # Google accepts nothing else here
         id = f"form{next(self.ids)}"
         self.files[id] = {"title": body["info"]["title"], "published": False, "settings": {}, "items": [], "responses": [],
-                          "name": body["info"]["title"], "permissions": [  # a school can have a rule that adds the second one
+                          "name": body["info"].get("documentTitle", "Untitled form"), "permissions": [  # a school can have a rule that adds the second one
                               {"id": "1", "type": "user", "role": "owner", "emailAddress": self.email},
                               {"id": "2", "type": "domain", "role": "reader", "domain": "school.edu"}]}
         return {"formId": id, "responderUri": f"https://docs.google.com/forms/d/e/{id}/viewform"}
