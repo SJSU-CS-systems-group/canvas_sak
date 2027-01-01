@@ -6,7 +6,7 @@ import pytest
 from canvas_sak.commands.quiz import quiz as quiz_command
 from canvas_sak.commands.set_fudge_points import set_fudge_points
 from canvas_sak.commands.update_quiz import update_quiz
-from canvas_sak.uncanvas.gradebook import GRADES, QUIZ_SCORES
+from canvas_sak.uncanvas.gradebook import GRADES, QUIZ_SCORES, ROSTER
 from canvas_sak.uncanvas.sync import sync
 from tests.test_quiz_to_text2qti import equal, question
 from tests.test_uncanvas_gradebook import command, course, fake, run, scores  # noqa: F401, two are fixtures
@@ -142,6 +142,21 @@ class TestSync:
         fake.answer(quiz.form["id"], ANN, "2026-09-02T10:00:00Z", None, "why")
         output = update(course)
         assert scores(course)["Ann Ames"].get("Week 1") == expected and "feedback" not in output
+
+    def test_survey_that_has_no_points(self, fake, course, make):
+        quiz = make(ESSAY, quiz_type="graded_survey")
+        quiz.edit({"points_possible": None})
+        fake.answer(quiz.form["id"], ANN, "2026-09-02T10:00:00Z", "why")
+        assert "has to grade" not in update(course) and column(course)["Ann"] == 0
+
+    def test_who_left_the_course(self, fake, course, make):
+        quiz = make(CHOICE)
+        fake.answer(quiz.form["id"], BOB, "2026-09-02T10:00:00Z", RIGHT)
+        update(course)
+        for place in range(6):
+            course.tab(ROSTER).cells.pop((2, place), None)
+        output = update(course)
+        assert "these have grades or comments, but are not students in the Roster: bob@school.test" in output and column(course)["Bob"] == 2
 
     def test_gradebook_that_has_no_tab_for_them(self, fake, course, make):
         """an older version made it"""

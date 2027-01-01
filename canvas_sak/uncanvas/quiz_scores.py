@@ -28,7 +28,7 @@ class QuizSubmission:
     def read_score(self, questions):
         """Return the score, or None if somebody has to grade it first"""
         if self.quiz.quiz_type == "graded_survey":  # everybody who answers gets all of the points
-            return self.assignment.points_possible
+            return self.assignment.points_possible or 0
         responses = self.responses[-1:] if self.quiz.scoring_policy == "keep_latest" else self.responses
         if any(needs_grading(questions.get(id), answer) for response in responses for id, answer in response.get("answers", {}).items()):
             return None
