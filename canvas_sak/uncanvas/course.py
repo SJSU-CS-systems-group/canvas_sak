@@ -474,10 +474,14 @@ class Rubric(Thing):
 
         self.title = params.get("title", self.title)
         if "criteria" in params:
+            ids = {}
+            for criterion in self.data:
+                ids.setdefault(criterion.get("description"), []).append(criterion.get("id"))
             self.data = self.convert("data", [{**criterion, "ratings": entries(criterion.get("ratings"))}
                                               for criterion in entries(params["criteria"])])
-            for number, criterion in enumerate(self.data, 1):
-                criterion["id"] = f"_{number}"
+            for criterion in self.data:  # the scores of the students are found by the id
+                known = ids.get(criterion.get("description"))
+                criterion["id"] = known and known.pop(0) or f"_{self.course.new_id()}"
         self.points_possible = sum(criterion["points"] for criterion in self.data)
 
     @property

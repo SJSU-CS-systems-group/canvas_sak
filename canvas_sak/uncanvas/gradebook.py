@@ -553,8 +553,9 @@ class Gradebook:
         self.new_grades, self.new_comments, self.new_rubric_scores = {}, [], {}
 
     def put_rubric_scores(self, table, names):
-        places = {(email.lower(), id, criterion): row for row, (email, id, criterion) in
-                  table.rows(["Email", "Assignment ID", "Criterion ID"])}
+        graded = {(email, str(id)) for email, id, _ in self.new_rubric_scores}
+        places = {(email.lower(), id, text(table.get(row, table.column("Criterion ID")))): row
+                  for row, (email, id) in table.rows(["Email", "Assignment ID"]) if (email.lower(), id) in graded}
         for (email, id, criterion), entry in self.new_rubric_scores.items():
             row = places.get((email, str(id), str(criterion)))
             if row is None:

@@ -838,6 +838,36 @@ class TestGrades:
         assert [(row[0], row[2], row[3], row[5]) for row in rows[1:]] == [
             ("ann@school.test", "Best", "prof@school.edu", "change-score new: 90.0")] * 2
 
+    def test_rubric_with_other_criteria(self, course):
+        """a criterion keeps its id, because the scores are found by it. a new one doesn't get the scores of another"""
+        def save(*names):
+            course.save_rubric(rubric, {"title": "R", "criteria": {
+                str(number): {"description": name, "points": 5, "ratings": {}} for number, name in enumerate(names)}})
+            return [criterion["id"] for criterion in rubric.data]
+        rubric = course.create_rubric({"title": "R"})["rubric"]
+        style, tests, more_tests = save("style", "tests", "tests")
+        assert len({style, tests, more_tests}) == 3
+        docs = save("tests", "docs", "style", "tests")[1]
+        assert save("tests", "docs", "style", "tests") == [tests, docs, style, more_tests]
+        assert docs not in (style, tests, more_tests)
+        save("style")
+        course = course.reopen()
+        rubric = course.get_rubrics()[0]
+        assert save("style", "speed")[0] == style and save("style", "speed")[1] not in (style, tests, more_tests, docs)
+
+    def test_rubric_scores_next_to_an_error(self, course):
+        """in the row of somebody else"""
+        rubric = course.create_rubric({"title": "R", "criteria": {"0": {"description": "style", "points": 4, "ratings": {}}}})
+        lab = course.get_assignments()[0]
+        course.create_rubric_association({"association_id": lab.id, "rubric_id": rubric["rubric"].id})
+        course.tab(RUBRIC_SCORES).cells.update({(1, 0): "gone@school.test", (1, 1): lab.id,
+                                                (1, 3): {"formulaValue": "=1/0", "error": "Division by zero"}})
+        course.__dict__.pop("_gradebook", None)
+        ann = next(s for s in lab.get_submissions() if s.user_id == "ann@school.test")
+        ann.edit(rubric_assessment={lab.rubric[0]["id"]: {"points": 3}})
+        course.gradebook.save()
+        assert course.tab(RUBRIC_SCORES).table()[2][5] == 3
+
     def test_rubric_scores(self, course):
         rubric = course.create_rubric({"title": "R", "criteria": {
             "0": {"description": "style", "points": 4, "ratings": {}}, "1": {"description": "tests", "points": 6, "ratings": {}}}})
