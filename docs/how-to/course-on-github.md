@@ -226,8 +226,8 @@ stays. to let somebody else in, put them in the `Roster` as an `Observer`.
 
 - it reads your gmail, because google lets no program read a group. so stay in the group with `Each email`, and don't
   delete its mail for good. the trash is fine for 30 days
-- a post counts if the whole group got it, and if google had it before the due date. the command lists who answered only to you, and who
-  used an address that is not in the `Roster`
+- a post counts if the whole group got it, and if google had it before the due date of the student's section. who still has time gets no
+  grade yet. the command lists who answered only to you, and who used an address that is not in the `Roster`
 - text that somebody only quotes, and signatures, don't count
 
 some things to know:

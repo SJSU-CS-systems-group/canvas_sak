@@ -139,6 +139,7 @@ class FakeGoogle:
         self.existing_groups = dict(self.groups)
         self.members = {name: {} for name in self.groups}  # name of a group: {id of the member: (email, [roles])}
         self.allows_outside = True  # whether groups can have members from outside the school
+        self.removing = None  # what Google answers if it doesn't remove a member, or not yet
         self.aliases = {}  # another address: the one that Google shows
         self.mails = []  # what is in Gmail because of a group: {"id", "threadId", "labelIds", "internalDate", "payload"}
 
@@ -422,6 +423,8 @@ class FakeGoogle:
         return {"done": True, "response": {"name": f"groups/{group}/memberships/{id}"}}
 
     def remove_member(self, body, params, group, id):
+        if self.removing:
+            return self.removing
         del self.members[f"groups/{group}"][id]
         return {"done": True, "response": {}}
 

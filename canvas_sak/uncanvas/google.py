@@ -525,8 +525,10 @@ class Google:
         operation = self.call("POST", f"{IDENTITY}/{group}/memberships", {"preferredMemberKey": {"id": email}, "roles": [{"name": "MEMBER"}]})
         self.finish(operation, f"adding {email} to the group", lambda: self.find_member(group, email))
 
-    def remove_member(self, name):
-        self.call("DELETE", f"{IDENTITY}/{name}")
+    def remove_member(self, group, name, email):
+        """name is the resource name"""
+        operation = self.call("DELETE", f"{IDENTITY}/{name}")
+        self.finish(operation, f"removing {email} from the group", lambda: None if name in self.members(group) else {})
 
     def finish(self, operation, what, is_done):
         """Return the response of an operation on a group, which can be an error, or not be there yet.

@@ -38,6 +38,7 @@ def grade_discussion(course_name, assignment_name, dryrun, min_words, points_com
             continue
         submissions = assignment.get_submissions()
         grades = {}
+        not_due = []
         skipped = 0
         processed = 0
 
@@ -51,12 +52,18 @@ def grade_discussion(course_name, assignment_name, dryrun, min_words, points_com
                 skipped += 1
                 continue
 
+            # sections can have their own dates. there is no cached_due_date_date without a due date
+            student_due = getattr(s, "cached_due_date_date", None) if hasattr(s, "cached_due_date") else due_at_date
+            if student_due and student_due > now:
+                not_due.append(str(s.user_id))
+                continue
+
             grade = 0
             for entry in s.discussion_entries:
                 entry = DiscussionEntry(None, entry)
-                if due_at_date and entry.created_at_date > due_at_date:
+                if student_due and entry.created_at_date > student_due:
                     info(
-                        f"skipping discussion from {s.user_id} submitted at {entry.created_at_date} but due {due_at_date}")
+                        f"skipping discussion from {s.user_id} submitted at {entry.created_at_date} but due {student_due}")
                     continue
                 if count_words(entry.message) > min_words:
                     grade = min(grade + points_comment, max_points)
@@ -68,6 +75,8 @@ def grade_discussion(course_name, assignment_name, dryrun, min_words, points_com
             sys.exit(2)
 
         info(f"processed {processed}, skipped {skipped}.")
+        if not_due:
+            warn(f"{assignment_data['title']} is not due for {', '.join(not_due)} yet, so they get no grade")
 
         if dryrun:
             info("would have posted:")

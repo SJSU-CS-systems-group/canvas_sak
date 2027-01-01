@@ -105,8 +105,8 @@ def update_members(course, client, group, dryrun):
                 refused.append(email)
             else:
                 warn(f"{email} can't be in the group {group['address']}: {e.message}")
-    for name in extra if not dryrun else ():
-        client.remove_member(name)
+    for name, email in extra.items() if not dryrun else ():
+        client.remove_member(group["id"], name, email)
     if added:
         info(f"{'would add' if dryrun else 'added'} to the group: {', '.join(added)}")
     if extra:
@@ -264,13 +264,12 @@ def simple_subject(subject):
     return " ".join(re.sub(r"^(?:\s*(?:(?:re|aw|sv|antw|fwd?|wg)(?:\[\d+\])?\s*:|\[[^\]]*\]))+", "", subject, flags=re.IGNORECASE).split()).lower()
 
 
-def belongs_to(topic, headers, threads):
-    """Return whether a message is part of a discussion: it answers another one, or has the same subject"""
+def find_topics(course, headers, threads):
+    """Return the ids of the discussions that a message can be part of: the one that it answers, or else what has the same subject"""
     answers = set(re.findall(r"<[^<>\s]+>", f"{headers.get('references', '')} {headers.get('in-reply-to', '')}"))
-    starts = {thread["message"]: id for id, thread in threads.items() if thread["message"] in answers}
-    if starts:
-        return topic.id in starts.values()
-    return simple_subject(headers.get("subject", "")) == simple_subject(topic.title)
+    subject = simple_subject(headers.get("subject", ""))
+    return {id for id, thread in threads.items() if thread["message"] in answers} or {
+        topic.id for topic in course.get_discussion_topics() if topic.id in threads and simple_subject(topic.title) == subject}
 
 
 def read_entries(topic):
@@ -282,14 +281,15 @@ def read_entries(topic):
     client = google.connect(["gmail"])
     name, _, domain = group["address"].partition("@")
     people = course.gradebook.people()
-    entries, unknown, direct = [], set(), set()
+    entries, unknown, direct, unclear = [], set(), set(), set()
     start = int(parse_utc(threads[topic.id]["posted"]).timestamp()) - 60
     for id in client.find_threads(f"list:{group['address']} after:{start}", everywhere=True):
         if id not in course.mails:
             course.mails[id] = client.read_messages(id)
         for message in course.mails[id]:
             headers = headers_of(message)
-            if "SENT" in message.get("labelIds", []) or not belongs_to(topic, headers, threads):
+            topics = find_topics(course, headers, threads)
+            if "SENT" in message.get("labelIds", []) or topic.id not in topics:
                 continue
             if f"{name}.{domain}" not in headers.get("list-id", "").lower():
                 direct.add(parseaddr(headers.get("from", ""))[1].lower())
@@ -299,10 +299,16 @@ def read_entries(topic):
             if email not in people:
                 unknown.add(email)
                 continue
+            if len(topics) > 1:
+                unclear.add(email)
+                continue
             entries.append({"id": message["id"], "user_id": email, "user_name": people[email].name, "created_at": date_of(message),
                             "message": own_text(message["payload"])})
     if direct:
         warn(f"these answered {topic.title} only to you, which doesn't count, because the others can't see it: {', '.join(sorted(direct))}")
     if unknown:
         warn(f"{topic.title} has posts of who is not in the Roster: {', '.join(sorted(unknown))}")
+    if unclear:
+        warn(f"more than one discussion is called {topic.title}, and these have posts that don't say which one they are for, so they don't count: "
+             f"{', '.join(sorted(unclear))}")
     return sorted(entries, key=lambda entry: entry["created_at"])

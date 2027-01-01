@@ -145,6 +145,17 @@ class TestMembers:
         assert "added to the group: zoe@school.test" in output and "removed from the group: bob@school.test" in output
         assert members(fake) == {"prof@school.edu", ANN, CY, TESS, "zoe@school.test"}
 
+    @pytest.mark.parametrize("is_error", [True, False])
+    def test_who_can_not_be_removed(self, fake, course, discuss, is_error):
+        """they would get what is posted after that"""
+        discuss()
+        course.create_discussion_topic(title="Week 2", message="x")
+        fill(course, ROSTER, [["Zoe", "zoe@school.test"]], first=2)
+        fake.removing = {"error": {"code": 9, "message": "not now"}} if is_error else {"name": "operations/1"}
+        result = run(sync, course, "--no-dryrun")
+        assert result.exit_code == 1 and "removed from" not in result.output and len(fake.mails) == 1
+        assert ("not now" if is_error else "bob@school.test") in result.output
+
     def test_managers_stay(self, fake, course, discuss):
         discuss()
         group = course.reopen().settings["group"]["id"]
@@ -264,6 +275,34 @@ class TestGrades:
         discuss(due_at=None)
         fake.reply(ANN, at(-0.5), TEXT)
         assert command(course, grade_discussion, "Week", "--no-dryrun").exit_code == 0 and grades(course)["Ann"] == 1
+
+    def test_dates_of_sections(self, fake, course, discuss):
+        """Ann is in Section A, Bob in Section B, and Cy in none"""
+        topic = discuss()
+        first, second = course.get_sections()
+        assignment = course.get_assignment(topic.assignment_id)
+        assignment.create_override({"course_section_id": first.id, "due_at": at(-0.1)})
+        override = assignment.create_override({"course_section_id": second.id, "due_at": at(3)})
+        for email in ANN, BOB, CY:
+            fake.reply(email, at(-0.5), TEXT)
+        output = command(course, grade_discussion, "Week", "--no-dryrun").output
+        # a grade for somebody who still has time would look final
+        assert grades(course) == {"Ann": 1, "Bob": None, "=Cy(1)": 0} and "is not due for bob@school.test yet" in output
+        assignment.get_override(override["id"]).edit({"due_at": None})
+        command(course, grade_discussion, "Week", "--no-dryrun")
+        assert grades(course) == {"Ann": 1, "Bob": 1, "=Cy(1)": 0}
+
+    def test_same_title(self, fake, course, discuss):
+        """one post must not count for both"""
+        discuss()
+        discuss()
+        fake.reply(ANN, at(-2), TEXT, number=1)
+        fake.reply(BOB, at(-2), TEXT, number=1, is_linked=False)
+        output = command(course, grade_discussion, "Week", "--no-dryrun").output
+        ids = [topic.assignment_id for topic in course.get_discussion_topics()]
+        assert [course.gradebook.grades(id)["ann@school.test"] for id in ids] == [0, 1]
+        assert [course.gradebook.grades(id)["bob@school.test"] for id in ids] == [0, 0]
+        assert "more than one discussion" in output and "bob@school.test" in output
 
     def test_not_due(self, fake, course, discuss):
         discuss(due_at=at(1))

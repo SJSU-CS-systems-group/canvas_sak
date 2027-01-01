@@ -243,13 +243,23 @@ def ignore_todo_item(item):
 
 
 class Submission:
-    def __init__(self, gradebook, assignment, user_id, value):
-        self.gradebook, self.assignment = gradebook, assignment
-        self.user_id, self.assignment_id = user_id, assignment.id
+    def __init__(self, gradebook, assignment, person, value):
+        self.gradebook, self.assignment, self.person = gradebook, assignment, person
+        self.user_id, self.assignment_id = person.id, assignment.id
         self.score, self.grade = to_grade(assignment, value)
 
     def __str__(self):
         return f"{self.assignment_id}-{self.user_id}"
+
+    @cached_property
+    def cached_due_date(self):
+        """when the student has to hand it in, which depends on their sections"""
+        from canvas_sak.uncanvas.student_sheets import due_date
+        return due_date(self.assignment, self.person)
+
+    @property
+    def cached_due_date_date(self):
+        return parse_utc(self.cached_due_date)
 
     @cached_property
     def submission_comments(self):
@@ -492,7 +502,7 @@ class Gradebook:
 
     def submissions(self, assignment):
         grades = self.grades(assignment.id)
-        return [Submission(self, assignment, id, grades.get(id)) for id in self.students()]
+        return [Submission(self, assignment, person, grades.get(id)) for id, person in self.students().items()]
 
     def group_scores(self):
         """Return (name of the group, [(name of the student, current score in that group)])"""
