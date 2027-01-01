@@ -598,7 +598,7 @@ class Gradebook:
         if self.new_rubric_scores:
             self.put_rubric_scores(tables[RUBRIC_SCORES], names)
         if self.new_quiz_scores:
-            self.put_quiz_scores(tables[QUIZ_SCORES], names)
+            self.put_quiz_scores(seen[QUIZ_SCORES], tables[QUIZ_SCORES], names)
         self.send(tables)
         self.new_grades, self.new_comments, self.new_rubric_scores, self.new_quiz_scores, self.deleted_comments = {}, [], {}, {}, []
 
@@ -615,10 +615,14 @@ class Gradebook:
                     for name in TABS[COMMENTS][1]:
                         table.put(row, table.column(name), None)
 
-    def put_quiz_scores(self, table, names):
-        places = {(email.lower(), id): row for row, (email, id) in table.rows(["Email", "Assignment ID"])}
+    def put_quiz_scores(self, seen, table, names):
+        """seen is the same tab as it was before"""
+        old, places = ({(email.lower(), id): row for row, (email, id) in which.rows(["Email", "Assignment ID"])} for which in (seen, table))
         for (email, id), entry in self.new_quiz_scores.items():
             row = places.get((email, str(id)))
+            before, fudge_points = (which.get(rows.get((email, str(id))), which.column("Fudge points")) for which, rows in ((seen, old), (table, places)))
+            if before != fudge_points:
+                raise CourseError(f"somebody changed the fudge points of {email} for {names[id]} at the same time, so nothing was saved. run it again")
             if row is None:
                 table.append(TABS[QUIZ_SCORES][1], [email, id, names[id], *entry.values()])
             else:

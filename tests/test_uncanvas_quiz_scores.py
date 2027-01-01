@@ -8,6 +8,7 @@ import pytest
 from canvas_sak.commands.quiz import quiz as quiz_command
 from canvas_sak.commands.set_fudge_points import set_fudge_points
 from canvas_sak.commands.update_quiz import update_quiz
+from canvas_sak.uncanvas.course import CourseError
 from canvas_sak.uncanvas.gradebook import GRADES, QUIZ_SCORES, ROSTER
 from canvas_sak.uncanvas.sync import sync
 from tests.test_quiz_to_text2qti import equal, question
@@ -316,6 +317,23 @@ class TestFudgePoints:
         assert "skipping ann@school.test with 1.5 points" in command(course, set_fudge_points, "Week", "1", "--no-dryrun").output
         command(course, set_fudge_points, "Week", "0", "--no-dryrun", "--decrease")
         assert column(course) == {"Ann": 1, "Bob": 3, "=Cy(1)": None}
+
+    def test_changed_at_the_same_time(self, fake, course, make):
+        """in the sheet, after sync read it, and before it saves"""
+        quiz = make(SHORT)
+        fake.answer(quiz.form["id"], ANN, "2026-09-02T10:00:00Z", "DNS")
+        update(course)
+        fake.answer(quiz.form["id"], ANN, "2026-09-02T11:00:00Z", "DNS")
+        course.__dict__.pop("_gradebook", None)
+        for submission in course.get_quizzes()[0].get_submissions():
+            submission.put()
+        place = 1, course.tab(QUIZ_SCORES).table()[0].index("Fudge points")
+        course.tab(QUIZ_SCORES).cells[place] = 2
+        with pytest.raises(CourseError, match="somebody changed the fudge points of ann@school.test for Week 1 at the same time, so nothing was saved"):
+            course.gradebook.save()
+        assert course.tab(QUIZ_SCORES).cells[place] == 2
+        update(course)
+        assert column(course)["Ann"] == 2
 
     def test_before_sync(self, fake, course, make):
         """the score goes into the gradebook with them"""
