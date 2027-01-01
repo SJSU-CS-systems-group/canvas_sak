@@ -36,7 +36,7 @@ def is_older(name, commit, other):
         if e.status != 404:
             raise
         status = "gone"
-    if status in ("diverged", "gone"):  # one is of a branch, which can have been merged as another commit, or one is gone
+    if status in ("diverged", "gone"):  # one is of a branch, which can have been merged as another commit, or is gone
         return commit_date(name, commit) < commit_date(name, other)
     return status == "behind"
 
@@ -50,7 +50,11 @@ def update_site(course, dryrun):
     (there_name, there), (name, commit) = commit_of(installed) or (None, None), commit_of(mine) or (None, None)
     if not there_name or not name or there_name.lower() != name.lower():
         return
-    if there and commit and is_older(name, commit, there):  # a release has no commit
+    # a release has no commit
+    if commit and not commit_date(name, commit):
+        warn("GitHub doesn't have your version of uncanvas-sak any more, so it can't build the web site with it. update yours")
+        return
+    if there and commit and is_older(name, commit, there):
         warn("the web site is built with a newer version of uncanvas-sak than yours, so update yours")
         return
     if not dryrun:

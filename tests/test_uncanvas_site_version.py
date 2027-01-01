@@ -72,11 +72,12 @@ def test_older_than_the_site(github, uncanvas, site, history, date):
         assert code == 0 and "newer version of uncanvas-sak than yours" in output and installed() == version(NEW)
 
 
-def test_version_that_is_gone(uncanvas, site):
+@pytest.mark.parametrize("there", [version(OLD), RELEASE])
+def test_version_that_is_gone(uncanvas, site, there):
     """GitHub could not install it"""
-    installed = site(version(OLD), version(GONE))
+    installed = site(there, version(GONE))
     code, output = uncanvas("sync", "CS 1", "--no-dryrun")
-    assert code == 0 and "update yours" in output and installed() == version(OLD)
+    assert code == 0 and "GitHub doesn't have your version of uncanvas-sak" in output and installed() == there
 
 
 @pytest.mark.parametrize("history, date", [
