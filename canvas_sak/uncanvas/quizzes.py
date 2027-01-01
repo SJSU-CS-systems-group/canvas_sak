@@ -97,15 +97,11 @@ class FormQuiz:
         self.problems = {}  # what is wrong: the numbers of the questions
         self.missing = []  # the (number, points) of questions of banks that are not in the file
         questions = list(self.questions(qti, banks))
-        is_survey = self.settings.get("quiz_type") == "survey"
-        if is_survey:  # a file can have points, but nobody gets them
-            questions, self.missing = [(item, 0) for item, _ in questions], [(pick, 0) for pick, _ in self.missing]
         self.count = sum(not self.is_text(item) for item, _ in questions)
         self.points = sum(points for _, points in questions) + sum(pick * points for pick, points in self.missing)
-        if self.settings.get("quiz_type") == "graded_survey":  # everybody who answers gets all of them
-            self.points = float(child_text(meta, "points_possible") or self.points)
-        elif is_survey:
-            self.points = None
+        if self.settings.get("quiz_type") in ("survey", "graded_survey"):  # a file can have points for the questions, but nobody gets them
+            self.points = float(child_text(meta, "points_possible") or self.points) if self.settings["quiz_type"] == "graded_survey" else None
+            questions, self.missing = [(item, 0) for item, _ in questions], [(pick, 0) for pick, _ in self.missing]
         # Google only has whole points
         self.scale = next((scale for scale in range(1, MAX_SCALE) if all(
             abs(points * scale - round(points * scale)) < 1e-6 for points in [*(p for _, p in questions), *(p for _, p in self.missing)])), MAX_SCALE)
@@ -291,6 +287,8 @@ class FormQuiz:
         if limits:
             warn(f"a form can't have {', or '.join(limits)}")
         warn_attempts(self.settings.get("allowed_attempts", 1), url)  # as in canvas
+        if self.settings.get("quiz_type") == "graded_survey":
+            info("the questions of a survey have no points. everybody who answers gets all of the points of the quiz")
         if (child_text(meta, "show_correct_answers") == "false"
                 or any(child_text(meta, name) == "true" for name in ("show_correct_answers_last_attempt", "one_time_results"))
                 or any(child_text(meta, name) for name in ("hide_results", "show_correct_answers_at", "hide_correct_answers_at"))):

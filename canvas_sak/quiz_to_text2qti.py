@@ -1,6 +1,7 @@
 """Converts the quizzes of a canvas export to the format of text2qti
 (https://github.com/gpoore/text2qti)"""
 
+import math
 from typing import NamedTuple
 
 from bs4 import BeautifulSoup
@@ -91,11 +92,18 @@ def show_number(number):
     return f"{number:.10g}"
 
 
+def read_number(text):
+    number = float(text or "")
+    if not math.isfinite(number):
+        raise ValueError(f"{text} is not a number that somebody can answer")
+    return number
+
+
 def numerical_answer(item):
     """Return the exact answer, which can be None, and the lowest and the highest one that is correct"""
     condition, *others = full_scores(item)
     try:
-        exact, low, high = ([float(v.text or "") for tag in tags for v in condition.iter(tag)]
+        exact, low, high = ([read_number(v.text) for tag in tags for v in condition.iter(tag)]
                             for tags in (["varequal"], ["vargte", "vargt"], ["varlte", "varlt"]))
     except ValueError:
         raise Unsupported("a numerical question with an answer that is not a number")
