@@ -96,6 +96,8 @@ class Table:
 
     def column(self, name):
         for column in range(self.width):
+            if self.number == GRADES and isinstance(self.cells.get((IDS, column)), int):
+                continue  # an assignment can have any name
             if text(self.cells.get((0, column))).lower() == name.lower():
                 return column
         raise CourseError(f"{self.title} in the gradebook has no column {name}")
@@ -295,6 +297,13 @@ class Gradebook:
             self._tables, self._entries = self.load(), {}
         return self._tables
 
+    def check_private(self):
+        """the grades are only for the user, and who they share the gradebook with"""
+        for permission in self.call("who_can_see", self.id):
+            if permission["type"] in ("anyone", "domain"):
+                who = "everybody with the link" if permission["type"] == "anyone" else f"everybody at {permission.get('domain')}"
+                raise CourseError(f"{who} can see the gradebook. change that first, with Share in {self.url}")
+
     def send(self, tables):
         needed = [request for table in tables.values() for request in table.requests()]
         if needed:
@@ -490,7 +499,7 @@ class Gradebook:
         for id, column in columns.items():
             if id in assignments and assignments[id].grading_type == "pass_fail":
                 for row in rows.values():  # the totals need the score for a word that somebody typed
-                    if isinstance(table.cells.get((row, column)), str):
+                    if isinstance(table.cells.get((row, column)), str) and not isinstance(table.entered[row, column], Formula):
                         table.put(row, column, to_value(assignments[id], table.cells[row, column]))
         for row in rows.values():
             for name in CURRENT, FINAL:
@@ -502,6 +511,7 @@ class Gradebook:
 
     def save(self):
         """Write what the commands changed, at once or not at all"""
+        self.check_private()
         seen, tables = self.tables, self.load()  # somebody can have changed something since
         self.lay_out(tables, {id for _, id in self.new_grades})
         rows, columns = self.rows(tables), self.columns(tables)

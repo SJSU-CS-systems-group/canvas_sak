@@ -269,6 +269,28 @@ class TestSync:
         assert result.exit_code == 1 and "can see the gradebook" in result.output
         assert "Di Dell" not in scores(course)
 
+    def test_grades_for_a_gradebook_that_others_can_see(self, fake, course):
+        """the grade commands must not put more in it"""
+        fake.files[course.settings["gradebook"]]["permissions"].append({"type": "anyone", "role": "reader"})
+        with pytest.raises(CourseError, match="everybody with the link can see the gradebook"):
+            post(course, "Lab 1", {"ann": 9})
+        assert scores(course)["Ann Ames"]["Lab 1"] is None
+
+    def test_assignment_with_the_name_of_a_column(self, course):
+        """its grades must not be taken for the names, wherever it is"""
+        for name in "Name", "Email", "Final score":
+            course.create_assignment({"name": name, "points_possible": 10, "published": True})
+        for number, name in enumerate(["Name", "Email", "Final score"]):
+            post(course, name, {"ann": number + 1})
+        grades = course.tab(GRADES)
+        width = max(column for _, column in grades.cells) + 1
+        grades.cells = {(row, (column - 7) % width): value for (row, column), value in grades.cells.items()}
+        before = course.tab(GRADES).table()
+        assert before[0][:4] == ["Name", "Email", "Final score", "Name"]
+        assert run(sync, course, "--no-dryrun").exit_code == 0
+        after = course.tab(GRADES).table()
+        assert [row[:5] for row in after] == [row[:5] for row in before] and after[FIRST_STUDENT][:3] == [1, 2, 3]
+
     def test_the_repo_can_not_be_saved(self, fake, tmp_path):
         """nobody would find the sheet again"""
         def save(course, message):
@@ -680,6 +702,10 @@ class TestGrades:
             course.tab(GRADES).cells.update({(number, 0): name, (number, 1): f"{name[:3].lower()}@school.test"})
         run(sync, course, "--no-dryrun")
         assert [row["Lab 1"] for row in scores(course).values()] == [10, 0, None]
+        formula = {"formulaValue": '=IF(TRUE,"complete")', "value": "complete"}
+        course.tab(GRADES).cells[FIRST_STUDENT, 5] = formula
+        run(sync, course, "--no-dryrun")
+        assert course.tab(GRADES).cells[FIRST_STUDENT, 5] == formula  # it stays
 
     def test_letter_grades(self, course, tmp_path):
         course.create_assignment({"name": "Reported Letter Grade", "grading_type": "letter_grade", "points_possible": 0, "published": True})

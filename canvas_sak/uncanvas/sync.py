@@ -1,16 +1,7 @@
 from canvas_sak.core import *
-from canvas_sak.uncanvas.course import CourseError
 from canvas_sak.uncanvas.due_calendar import create_calendar, update_calendar
 from canvas_sak.uncanvas import google
 from canvas_sak.uncanvas.student_sheets import StudentSheets
-
-
-def check_private(gradebook):
-    """the grades are only for the user, and who they share the gradebook with"""
-    for permission in gradebook.call("who_can_see", gradebook.id):
-        if permission["type"] in ("anyone", "domain"):
-            who = "everybody with the link" if permission["type"] == "anyone" else f"everybody at {permission.get('domain')}"
-            raise CourseError(f"{who} can see the gradebook. change that first, with Share in {gradebook.url}")
 
 
 def remember(course, name, id, delete):
@@ -25,7 +16,7 @@ def remember(course, name, id, delete):
 
 
 def sync_gradebook(gradebook, dryrun):
-    check_private(gradebook)
+    gradebook.check_private()
     tables = gradebook.load()
     new = gradebook.lay_out(tables)
     if new:
