@@ -597,6 +597,8 @@ class TestOwnText:
     @pytest.mark.parametrize("text", [
         "cable 42\nOn Friday Ann wrote:\n> QUOTED\n", "cable 42\nAnn <ann@school.test> writes:\n> QUOTED\n",
         "From: here to there\ncable 42\n\nFrom: Ann\nSent: Friday\nQUOTED\n",
+        "Question 1:\n--\ncable 42\n\nTo unsubscribe from QUOTED group, send an email to cs-1+unsubscribe@school.edu.\n",
+        "Question 1:\n--\ncable 42\n\n-- \nYou received QUOTED\nTo unsubscribe, send an email to cs-1+unsubscribe@school.edu.\nTo view QUOTED\n",
         "in 2024 it was cable 42\n\nOn Friday Ann wrote:\n> QUOTED\n", "in 2024 it was cable 42\nOn Friday Ann wrote:\n> QUOTED\n",
         "at 10:30 it was cable 42\nand\nAnn <ann@school.test> wrote:\n> QUOTED\n"])
     def test_text_that_looks_like_an_introduction(self, text):
@@ -626,6 +628,10 @@ class TestOwnText:
         message.add_attachment("<p>QUOTED</p>", subtype="html", **({"filename": "a.html"} if name else {}))
         assert own_text(payload_of(message)).strip() == "mine"
 
+    def test_only_a_footer(self):
+        html = '<div class="gmail_signature">Bob</div><div>To unsubscribe from this group, send an email to cs-1+unsubscribe@school.edu.</div>'
+        assert self.read("x", html) == ""
+
     def test_what_looks_like_a_quote(self):
         text = "On the other hand, a < b is true.\nFrom: here to there -- that is:\n\n* mine <b>\n"
         assert self.read(text) == " ".join(text.split())
@@ -646,6 +652,7 @@ class TestOwnText:
         '<div>mine</div>\n<div>\n-----Original Message-----\n</div>\n<div>QUOTED</div>', '<div>mine</div><div>____________________ </div>QUOTED',
         '<div dir="ltr">mine</div>\n\n<p></p>\n\nTo unsubscribe from this group and stop receiving emails from it, send an email to '
         '<a href="mailto:cs-1-discussions+unsubscribe@school.edu">cs-1-discussions+unsubscribe@school.edu</a>.<br>\n',
+        '<div>mine</div><div class="gmail_signature">QUOTED</div><div>To unsubscribe from this group, send an email to cs-1+unsubscribe@school.edu.</div>',
         '<style>QUOTED</style><div>mine</div><p></p>\n\n-- <br />\nYou received this message because QUOTED<br />\nTo unsubscribe <a href="mailto:cs-1+unsubscribe@school.edu">cs-1+unsubscribe@school.edu</a>.<br />\n'])
     def test_html(self, html):
         assert self.read("QUOTED", html) == "mine"
