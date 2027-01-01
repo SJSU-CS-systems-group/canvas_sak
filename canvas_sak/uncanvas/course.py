@@ -8,6 +8,9 @@
 The html is what the commands make for canvas, with links like /courses/ID/files/ID. site.py turns them into
 the links of the web site. Dates are stored in UTC, as canvas does, but any ISO date works. One without a time
 zone is in the time zone of the course.
+
+The commands call these methods as those of canvasapi, so they have the same parameters. include is what canvas has
+to send along, such as the enrollments of the users. Here that is always there, so most methods don't look at it.
 """
 
 import datetime
@@ -297,12 +300,6 @@ class Assignment(Document):
 
     def get_submissions(self, include=()):
         return self.course.gradebook.submissions(self)
-
-    def get_submission(self, user_id, include=()):
-        for submission in self.get_submissions():
-            if submission.user_id == user_id:
-                return submission
-        raise CourseError(f"{user_id} is not a student in {self.course.name}")
 
     def edit(self, assignment):
         self.update(assignment)
@@ -707,7 +704,7 @@ class Course:
     def get_tabs(self):
         return [Tab(self, id, label, position) for position, (id, label) in enumerate(TABS.items(), 1)]
 
-    def get_assignment_groups(self, include=()):
+    def get_assignment_groups(self):
         self.load()
         if "_groups" not in self.__dict__:
             self._groups = [AssignmentGroup(self, self.use_id(group.pop("id", None)), **group)

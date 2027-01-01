@@ -361,7 +361,7 @@ class TestSync:
         assert "not students in the Roster: bob@school.test" in run(sync, course).output  # the comment still has it
         course.tab(COMMENTS).cells[1, 0] = "bell@school.test"
         assert "not students" not in run(sync, course).output
-        bob = course.get_assignments()[0].get_submission("bell@school.test")
+        bob = next(s for s in course.get_assignments()[0].get_submissions() if s.user_id == "bell@school.test")
         assert bob.score == 7 and [comment["comment"] for comment in bob.submission_comments] == ["hi"]
 
     def test_gradebook_when_the_calendar_fails(self, fake, course):
