@@ -26,7 +26,7 @@ if you'd rather not use the container:
 git clone https://github.com/SJSU-CS-systems-group/canvas_sak.git
 cd canvas_sak
 python -m venv .venv
-.venv/bin/pip install -e '.[uncanvas]' pytest
+.venv/bin/pip install -e '.[uncanvas]' -e packages/uncanvas-sak pytest
 ```
 
 requires python 3.10 or newer and git. that's it — **you do not need a canvas
@@ -94,15 +94,18 @@ to cut a release:
 ```bash
 # 1. bump version in pyproject.toml, and both versions in packages/uncanvas-sak/pyproject.toml
 # 2. move the CHANGELOG "## Unreleased" entries under the new version + date
+.venv/bin/pytest -q           # also checks that the versions are the same
 git commit -am "Release vX.Y.Z"
 rm -rf dist/ build/           # stale artifacts here will break the upload
 python -m build
 python -m build --outdir dist packages/uncanvas-sak
 twine check dist/*
-twine upload dist/*
-# verify what you actually published, not what you built:
-python -m venv /tmp/v && /tmp/v/bin/pip install --no-cache-dir uncanvas-sak==X.Y.Z
-cd /tmp && /tmp/v/bin/canvas-sak --version && /tmp/v/bin/uncanvas-sak --version
+twine upload dist/*           # needs a token for both projects
+# verify what you actually published, not what you built. canvas-sak has to work alone:
+python -m venv --clear /tmp/v && /tmp/v/bin/pip install --no-cache-dir canvas-sak==X.Y.Z
+(cd /tmp && /tmp/v/bin/canvas-sak --version)
+/tmp/v/bin/pip install --no-cache-dir uncanvas-sak==X.Y.Z
+(cd /tmp && /tmp/v/bin/uncanvas-sak --version)
 git push
 ```
 
@@ -120,8 +123,8 @@ same methods and attributes. so:
 nothing in the tests talks to github or google, so you need no account for either.
 
 on pypi it is a package of its own. `packages/uncanvas-sak/` only has the command, and needs the
-`canvas-sak` with the same version, which has all of the code. to get the command in your
-environment: `.venv/bin/pip install -e '.[uncanvas]' -e packages/uncanvas-sak`
+`canvas-sak` with the same version, which has all of the code. so always install the two together,
+as above, or pip takes the `canvas-sak` from pypi.
 
 ## two conventions that are easy to miss
 

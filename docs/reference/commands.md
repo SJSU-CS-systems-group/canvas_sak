@@ -888,8 +888,9 @@ Options:
   --time-zone TEXT        for example America/Los_Angeles  [default: the one
                           of this computer]
   --section TEXT          name of a section. can be used more than once
-  --install TEXT          what pip installs to build the web site  [default:
-                          this version of canvas-sak]
+  --install TEXT          what pip installs to build the web site, such as
+                          canvas-sak[site]==1.11.0  [default: canvas-
+                          sak[site], or the commit that you have]
   --dryrun / --no-dryrun  only show what would happen  [default: dryrun]
   --help                  Show this message and exit.
 ```

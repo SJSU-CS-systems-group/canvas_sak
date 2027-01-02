@@ -47,7 +47,8 @@ pipx install canvas-sak      # or: uv tool install canvas-sak
 needs python 3.10+. then run `canvas-sak help-me-setup`, which walks you through
 creating a canvas access token and tells you exactly where to put it.
 
-to upgrade later: `pip install --upgrade canvas-sak`.
+to upgrade later: `pip install --upgrade canvas-sak`. if you have `uncanvas-sak`, upgrade that
+instead, which upgrades both.
 
 every version ships to [pypi](https://pypi.org/project/canvas-sak/) — that's the only
 place to get it, and this repo publishes no downloads of its own. what changed in each

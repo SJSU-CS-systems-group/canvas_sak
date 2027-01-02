@@ -24,7 +24,8 @@ with the one that runs `uncanvas-sak` doesn't count as an answer.
 ## before you start
 
 - install it with `pipx install uncanvas-sak`, or `pip install uncanvas-sak`. it is a package of its own, and can be there together
-  with `canvas-sak`
+  with `canvas-sak`. to upgrade it later, use `pipx upgrade uncanvas-sak` or `pip install --upgrade uncanvas-sak`. with pip,
+  don't upgrade only `canvas-sak`, because the two need the same version
 - log in to github with `gh auth login`
 - you need an organization on github that has the team plan, because the free plan can't have a web
   site for a private repo. teachers get the team plan for free from
@@ -145,11 +146,11 @@ assignment:
 
 run `sync` after you changed something by hand, or added an assignment. it is safe to run it at any time.
 
-also run it after you updated `uncanvas-sak`: github builds the web site of a course with a fixed version, and `sync`
-changes that to yours. it doesn't go back to an older one, and it leaves a branch that you chose with
-`create-course --install`, or another repo than the one that yours is from. if your github login can't change workflows,
-`sync` says how to allow it. if `uncanvas-sak` is installed from a directory on your computer, github can't use it, so nothing
-changes.
+github always builds the web site with the newest version of `canvas-sak` on pypi. if you installed `uncanvas-sak` from github
+instead, it uses the same commit as you, so also run `sync` after you updated it, which changes that. it doesn't go back to an
+older commit, and it leaves a branch or a version that you chose with `create-course --install`, or another repo than the one that
+yours is from. if your github login can't change workflows, `sync` says how to allow it. if `uncanvas-sak` is installed from a
+directory on your computer, github can't use it, so nothing changes.
 
 ### what the students see
 

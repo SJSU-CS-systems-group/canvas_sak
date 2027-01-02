@@ -8,13 +8,12 @@ import pytest
 from canvas_sak import host, uncanvas_sak
 from canvas_sak.uncanvas import google, repo
 
-tomllib = pytest.importorskip("tomllib")  # Python 3.10 doesn't have it
-
 ROOT = Path(__file__).parent.parent
 
 
 @pytest.fixture
 def projects():
+    tomllib = pytest.importorskip("tomllib")  # Python 3.10 doesn't have it
     return [tomllib.loads((ROOT / directory / "pyproject.toml").read_text())["project"] for directory in (".", "packages/uncanvas-sak")]
 
 
