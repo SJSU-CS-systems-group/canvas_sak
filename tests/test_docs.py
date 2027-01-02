@@ -11,6 +11,7 @@ import canvas_sak.core
 from canvas_sak.uncanvas_sak import Uncanvas, make_program
 
 ROOT = Path(__file__).parent.parent
+FILES = "https://github.com/SJSU-CS-systems-group/canvas_sak/blob/main/"
 PAGES = [path for path in (ROOT / "README.md", ROOT / "packages/uncanvas-sak/README.md", *sorted((ROOT / "docs").rglob("*.md")))
          if path.name != "commands.md"]
 PROGRAMS = {"canvas-sak": canvas_sak.core.canvas_sak, "uncanvas-sak": make_program(Uncanvas())}
@@ -89,12 +90,20 @@ def test_links(path):
     """the ones to other pages, and to a part of a page. the web site of the project has no page for a directory"""
     text = re.sub(r"`[^`\n]+`", "", without_blocks(path.read_text()))
     for link in re.findall(r"\]\(([^)]*)\)", text):
-        if re.match(r"(https?|mailto):", link):
+        in_repo = link.startswith(FILES)
+        if not in_repo and re.match(r"(https?|mailto):", link):
             continue
-        target, _, anchor = link.partition("#")
-        page = path.parent / target if target else path
+        target, _, anchor = link.removeprefix(FILES).partition("#")
+        page = (ROOT if in_repo else path.parent) / target if target else path
         assert link and page.is_file(), link
         assert "#" not in link or anchor in anchors(page), link
+
+
+@pytest.mark.parametrize("directory", [".", "packages/uncanvas-sak"])
+def test_links_on_pypi(directory):
+    """PyPI shows the README, but it doesn't have the other files"""
+    links = re.findall(r"\]\(([^)]*)\)", (ROOT / directory / "README.md").read_text())
+    assert links and [link for link in links if not link.startswith("https://")] == []
 
 
 @pytest.mark.parametrize("path", PAGES, ids=lambda path: path.stem)

@@ -1,5 +1,9 @@
 # Changelog
 
+## unreleased
+
+- the links in the README also work on pypi, which doesn't have the files that they were relative to
+
 ## 1.11.0 - 2027-01-01
 
 - new program `uncanvas-sak`: the same commands for a course that isn't in canvas, so that the course
