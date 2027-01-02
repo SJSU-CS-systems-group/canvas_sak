@@ -337,29 +337,28 @@ def values_of(message, name):
 
 
 def checks_in(values):
-    """Return what Google found out about who sent a message, as [(check, domain, address)] for what is fine, and whether something is
-    wrong. values are the ones of a header that has this, of which there must be only one"""
-    if len(values) != 1 or '"' in values[0]:  # in quotes an address could have what looks like another result
-        return [], len(values) > 0
-    server, *results = re.sub(r"\([^()]*\)", "", values[0]).split(";")
-    if server.strip() != "mx.google.com":
-        return [], True
-    fine, is_wrong = [], False
-    for result in results:
-        check, *properties = result.lower().split() or [""]
-        address = next((value for name, _, value in (text.partition("=") for text in properties)
-                        if name in ("header.from", "header.i", "smtp.mailfrom")), "")
-        if check in ("dmarc=pass", "dkim=pass", "spf=pass") and address:
-            fine.append((check.partition("=")[0], address.rpartition("@")[2], address))
-        is_wrong = is_wrong or check in ("dmarc=fail", "spf=fail", "spf=softfail")
-    return fine, is_wrong
+    """Return what Google found out about who sent a message, as [(check, result, address)]. values are the ones of a header that has this,
+    of which there must be only one"""
+    if not values:
+        return []
+    text = re.sub(r'"([^"\s;()]*)"', r"\1", values[0])
+    server, *checks = re.sub(r"\([^()]*\)", "", text).lower().split(";")
+    # groups can have a server of their own. in the quotes that are left an address could have what looks like another result
+    if len(values) > 1 or '"' in text or server.strip() not in ("mx.google.com", "gmr-mx.google.com"):
+        return [("dmarc", "fail", "")]
+    found = []
+    for words in filter(None, map(str.split, checks)):
+        check, _, result = words[0].partition("=")
+        properties = dict(word.partition("=")[::2] for word in words[1:])
+        found.append((check, result, properties.get({"dmarc": "header.from", "dkim": "header.i", "spf": "smtp.mailfrom"}.get(check), "")))
+    return found
 
 
 def came_through(message, group):
     """Whether Gmail got a message from this group. List-ID and the others that a group writes don't prove it"""
     name, _, domain = group.partition("@")
-    fine, _ = checks_in(values_of(message, "authentication-results")[:1])
-    return any(check == "spf" and there == domain and address.startswith(f"{name}+bnc") for check, there, address in fine)
+    return any((check, result) == ("spf", "pass") and address.startswith(f"{name}+bnc") and address.endswith(f"@{domain}")
+               for check, result, address in checks_in(values_of(message, "authentication-results")[:1]))
 
 
 def sender_of(message, group):
@@ -376,12 +375,17 @@ def sender_of(message, group):
             return email, None
     else:
         values = values_of(message, "authentication-results")[:1]
-    fine, is_wrong = checks_in(values)
+    checks = checks_in(values)
+    results = {(check, result) for check, result, _ in checks}
+    if ("dmarc", "fail") in results:  # the others can be about another address than the one that the students see
+        return email, False
     domain = email.partition("@")[2]
-    if any(there == domain or domain.endswith("." + there) or there.endswith("." + domain) for _, there, _ in fine):
+    passed = {address.rpartition("@")[2] for _, result, address in checks if result == "pass" and address}
+    if any(there == domain or domain.endswith("." + there) or there.endswith("." + domain) for there in passed):
         return email, True
     # nobody has seen yet what Google writes about the mails inside of a school
-    return email, None if domain == group.partition("@")[2] and not is_wrong else False
+    is_unknown = domain == group.partition("@")[2] and not results.intersection([("spf", "fail"), ("spf", "softfail")])
+    return email, None if is_unknown else False
 
 
 def titles_in(subject):

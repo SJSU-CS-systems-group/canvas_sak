@@ -655,6 +655,39 @@ class TestSenders:
         graded, output = self.grade(course)
         assert graded == {} and "may not be from" in output and ANN.lower() in output
 
+    @pytest.mark.parametrize("server, counts", [("gmr-mx.google.com", True), ("mx.google.com", True), ("mx.google.com.evil.test", False),
+                                                ("evil-mx.google.com", False)])
+    def test_other_servers_of_google(self, fake, course, discuss, server, counts):
+        """groups can have their own"""
+        discuss()
+        set_header(fake.mails[fake.reply(ANN, at(-2), TEXT)], "X-Original-Authentication-Results", checked(ANN).replace("mx.google.com", server))
+        graded, output = self.grade(course)
+        assert graded == ({"Ann": 1} if counts else {}) and (ANN.lower() in output) != counts
+
+    @pytest.mark.parametrize("results, counts", [
+        ("dkim=pass header.i=@students.school.test; spf=pass smtp.mailfrom=x@students.school.test; dmarc=fail header.from=school.test", False),
+        ("dkim=pass header.i=@school.test; spf=softfail smtp.mailfrom=x@other.test; dmarc=pass header.from=school.test", True),
+        ("dkim=pass header.i=@school.test; spf=fail smtp.mailfrom=x@other.test", True),
+        ("dkim=pass header.i=@students.school.test; spf=none smtp.mailfrom=x@other.test", True),
+        ("dkim=fail header.i=@school.test; spf=pass smtp.mailfrom=ann@school.test", True), ("dkim=pass header.i=@other.test", False)])
+    def test_results_that_differ(self, fake, course, discuss, results, counts):
+        """the one of dmarc is about the address that the others see. a domain doesn't have to have it"""
+        discuss()
+        set_header(fake.mails[fake.reply(ANN, at(-2), TEXT)], "X-Original-Authentication-Results", f"mx.google.com; {results}")
+        assert self.grade(course)[0] == ({"Ann": 1} if counts else {})
+
+    @pytest.mark.parametrize("is_direct", [True, False])
+    def test_results_in_quotes(self, fake, course, discuss, is_direct):
+        """a value with one of some characters has to have them"""
+        discuss()
+        mail = fake.mails[fake.reply(ANN, at(-2), TEXT, is_direct=is_direct)]
+        set_header(mail, "To", GROUP)
+        for header in mail["payload"]["headers"]:
+            if header["name"].endswith("Authentication-Results"):
+                header["value"] = header["value"].replace("header.b=oQqOFZsh", 'header.b="oQ/OF+="')
+        graded, output = self.grade(course)
+        assert graded == {"Ann": 1} and ANN.lower() not in output
+
     def test_second_original_sender(self, fake, course, discuss):
         """nobody knows which one is from the group"""
         discuss()
