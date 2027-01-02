@@ -146,11 +146,8 @@ assignment:
 
 run `sync` after you changed something by hand, or added an assignment. it is safe to run it at any time.
 
-github always builds the web site with the newest version of `canvas-sak` on pypi. if you installed `uncanvas-sak` from github
-instead, it uses the same commit as you, so also run `sync` after you updated it, which changes that. it doesn't go back to an
-older commit, and it leaves a branch or a version that you chose with `create-course --install`, or another repo than the one that
-yours is from. if your github login can't change workflows, `sync` says how to allow it. if `uncanvas-sak` is installed from a
-directory on your computer, github can't use it, so nothing changes.
+github always builds the web site with the newest version of `canvas-sak` on pypi, also if yours is older. to stay with one version,
+choose it when you make the course, such as `create-course --install 'canvas-sak[site]==1.11.0'`. `sync` leaves that as it is.
 
 ### what the students see
 

@@ -94,7 +94,7 @@ to cut a release:
 ```bash
 # 1. bump version in pyproject.toml, and both versions in packages/uncanvas-sak/pyproject.toml
 # 2. move the CHANGELOG "## Unreleased" entries under the new version + date
-.venv/bin/pytest -q           # also checks that the versions are the same
+.venv/bin/pytest -q           # from python 3.11 on it also checks that the versions are the same
 git commit -am "Release vX.Y.Z"
 rm -rf dist/ build/           # stale artifacts here will break the upload
 python -m build
@@ -125,6 +125,10 @@ nothing in the tests talks to github or google, so you need no account for eithe
 on pypi it is a package of its own. `packages/uncanvas-sak/` only has the command, and needs the
 `canvas-sak` with the same version, which has all of the code. so always install the two together,
 as above, or pip takes the `canvas-sak` from pypi.
+
+github builds the web site of a course with the newest `canvas-sak` on pypi. if yours is from a commit on
+github, it uses that commit, and `uncanvas-sak sync` changes it after you updated yours. if yours is from a
+directory, `create-course` needs `--install`, and `sync` changes nothing.
 
 ## two conventions that are easy to miss
 
