@@ -385,7 +385,8 @@ def sender_of(message, group):
     if any(there == domain or domain.endswith("." + there) or there.endswith("." + domain) for there in passed):
         return email, True
     # nobody has seen yet what Google writes about the mails inside of a school. if something passed, it is about somebody else
-    is_unknown = domain == group.partition("@")[2] and not passed and not results.intersection([("spf", "fail"), ("spf", "softfail")])
+    has_failed = results.intersection(itertools.product(["spf", "dkim"], ["fail", "softfail"]))
+    is_unknown = domain == group.partition("@")[2] and not passed and not has_failed
     return email, None if is_unknown else False
 
 
