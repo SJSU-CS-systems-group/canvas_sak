@@ -655,7 +655,7 @@ class TestSenders:
         graded, output = self.grade(course)
         assert graded == {} and "may not be from" in output and ANN.lower() in output
 
-    @pytest.mark.parametrize("server, counts", [("gmr-mx.google.com", True), ("mx.google.com", True), ("mx.google.com.evil.test", False),
+    @pytest.mark.parametrize("server, counts", [("gmr-mx.google.com", True), ("mx.google.com", True), ("mr.google.com", True), ("mx.google.com.evil.test", False),
                                                 ("evil-mx.google.com", False)])
     def test_other_servers_of_google(self, fake, course, discuss, server, counts):
         """groups can have their own"""
@@ -749,6 +749,35 @@ class TestSenders:
         graded, output = self.grade(course)
         assert graded == {"Ann": 1} and ANN.lower() in output and "may not be from" not in output
 
+    @pytest.mark.parametrize("email, result", [(BOB, "pass"), (ANN, "fail")])
+    def test_id_of_somebody_else(self, fake, course, discuss, email, result):
+        """everybody in the group sees the ids. Gmail only has the copy of Ann's answer that was sent directly"""
+        discuss()
+        first = fake.mails[fake.reply(ANN, at(-3), TEXT, is_direct=True, subject="my question")]
+        set_header(first, "To", GROUP)
+        answer = fake.mails[fake.reply(CY, at(-2.5), TEXT, subject="re: my question")]
+        set_header(answer, "References", first["message_id"])
+        set_header(answer, "In-Reply-To", first["message_id"])
+        set_header(fake.mails[fake.reply(email, at(-2), "lunch", subject="lunch", is_linked=False, result=result)], "Message-ID", first["message_id"])
+        graded, _ = self.grade(course)
+        assert graded == {"Ann": 1, "=Cy(1)": 1}
+
+    def test_same_id_by_accident(self, fake, course, discuss):
+        """as some scripts do"""
+        discuss()
+        for email in ANN, BOB:
+            set_header(fake.mails[fake.reply(email, at(-2), TEXT)], "Message-ID", "<1@script.test>")
+        assert self.grade(course)[0] == {"Ann": 1, "Bob": 1}
+
+    def test_group_in_capital_letters(self, fake, course, discuss):
+        """somebody can write it into course.yml by hand"""
+        discuss()
+        course.settings["group"]["address"] = GROUP.upper()
+        course.save_settings()
+        fake.reply(ANN, at(-2), TEXT)
+        graded, output = self.grade(course)
+        assert graded == {"Ann": 1} and ANN.lower() not in output
+
     def test_normal_answers(self, fake, course, discuss):
         """say nothing about it"""
         discuss()
@@ -813,6 +842,14 @@ class TestOwnText:
         part = {"mimeType": "text/plain", "headers": [{"name": "Content-Type", "value": f'text/plain; charset="{charset}"'}],
                 "body": {"data": base64.urlsafe_b64encode(data).decode().rstrip("=")}}
         assert own_text(part) == text
+
+    @pytest.mark.parametrize("charset", ["charset=base64", "charset=hex", "charset=zlib", "charset=quopri", "charset*=base64''AAAA", "charset*=x", "charset="])
+    @pytest.mark.parametrize("data", [b"AAAA\0", b"\xff mine", b"\x1b"])
+    def test_charset_that_is_none(self, charset, data):
+        """one student must not stop the command for all of them"""
+        import base64
+        own_text({"mimeType": "text/plain", "headers": [{"name": "Content-Type", "value": f"text/plain; {charset}"}],
+                  "body": {"data": base64.urlsafe_b64encode(data).decode()}})
 
     @pytest.mark.parametrize("name", ["old.eml", None])
     def test_attached_mail(self, name):

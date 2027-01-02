@@ -344,8 +344,8 @@ def checks_in(values):
     # in quotes an address could have what looks like another result
     text = re.sub(r'"((?:[^"\\]|\\.)*)"', lambda quoted: re.sub(r"[\s;()]", "_", quoted[1]), values[0])
     server, *checks = re.sub(r"\([^()]*\)", "", text).lower().split(";")
-    # groups can have a server of their own
-    if len(values) > 1 or '"' in text or server.strip() not in ("mx.google.com", "gmr-mx.google.com"):
+    # groups, and mails inside of Google, can have a server of their own
+    if len(values) > 1 or '"' in text or server.strip() not in ("mx.google.com", "gmr-mx.google.com", "mr.google.com"):
         return [("dmarc", "fail", "")]
     found = []
     for words in filter(None, map(str.split, checks)):
@@ -403,38 +403,43 @@ def ids_in(headers, *names):
 
 
 def find_topics(messages, threads, group):
-    """Yield each message with its headers, and the ids of the discussions that it can be part of: the one of what it answers, or else
-    what has the same subject"""
+    """Yield each message with its headers, who sent it, whether that is proven, and the ids of the discussions that it can be part of:
+    the one of what it answers, or else what has the same subject"""
     known = {thread["message"]: {id} for id, thread in threads.items()}
     titles = {}
     for id, thread in threads.items():
         titles.setdefault(next(titles_in(thread["subject"])), set()).add(id)
-    waiting = {}
+    first, copies = {}, {}
     for message in sorted(messages, key=date_of):
         headers = headers_of(message)
         id = next(iter(ids_in(headers, "message-id")), message["id"])
+        first.setdefault(id, headers)  # somebody else can use the same id after that, by accident or not
+        email, is_proven = sender_of(message, group)
         # somebody can send the same one again, to the group
-        if id not in waiting or came_through(message, group) and not came_through(waiting[id][0], group):
-            waiting[id] = message, headers
+        worth = is_proven is not False, came_through(message, group)
+        if (id, email) not in copies or worth > copies[id, email][0]:
+            copies[id, email] = worth, (message, headers, email, is_proven)
+
+    def topics_in(headers):
+        # some only say which message they answer, and not where that one belongs
+        return set().union(*map(topics_of, ids_in(headers, "references", "in-reply-to"))) or next(
+            (titles[title] for title in titles_in(headers.get("subject", "")) if title in titles), set())
 
     def topics_of(id):
-        if id not in known and id in waiting:
+        if id not in known and id in first:
             known[id] = set()  # if it answers itself
-            headers = waiting[id][1]
-            # some only say which message they answer, and not where that one belongs
-            known[id] = set().union(*map(topics_of, ids_in(headers, "references", "in-reply-to"))) or next(
-                (titles[title] for title in titles_in(headers.get("subject", "")) if title in titles), set())
+            known[id] = topics_in(first[id])
         return known.get(id, set())
 
-    for id, (message, headers) in waiting.items():
-        yield message, headers, topics_of(id)
+    for _, (message, headers, email, is_proven) in copies.values():
+        yield message, headers, email, is_proven, topics_in(headers)
 
 
 def read_entries(topic):
     """Return what was posted in a discussion, as canvas has it"""
     course = topic.course
     group, threads = course.settings.get("group"), course.settings.get("threads") or {}
-    address = group and group["address"]
+    address = group and group["address"].lower()
     client = group and google.connect(["gmail"])
     if group and topic.id not in threads:  # sync looks for it too, but not after it is closed
         threads = {**threads, topic.id: find_posted(client, address, topic)}
@@ -448,10 +453,9 @@ def read_entries(topic):
         if id not in course.mails:
             course.mails[id] = client.read_messages(id)
         messages += course.mails[id]
-    for message, headers, topics in find_topics(messages, threads, address):
+    for message, headers, email, is_proven, topics in find_topics(messages, threads, address):
         if "SENT" in message.get("labelIds", []) or topic.id not in topics:
             continue
-        email, is_proven = sender_of(message, address)
         # Gmail only keeps one of two copies, which can be the one that didn't come through the group
         if not came_through(message, address) and address not in [
                 to.lower() for _, to in getaddresses([headers.get("to", ""), headers.get("cc", "")])]:
