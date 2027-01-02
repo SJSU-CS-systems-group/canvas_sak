@@ -341,9 +341,10 @@ def checks_in(values):
     of which there must be only one"""
     if not values:
         return []
-    text = re.sub(r'"([^"\s;()]*)"', r"\1", values[0])
+    # in quotes an address could have what looks like another result
+    text = re.sub(r'"((?:[^"\\]|\\.)*)"', lambda quoted: re.sub(r"[\s;()]", "_", quoted[1]), values[0])
     server, *checks = re.sub(r"\([^()]*\)", "", text).lower().split(";")
-    # groups can have a server of their own. in the quotes that are left an address could have what looks like another result
+    # groups can have a server of their own
     if len(values) > 1 or '"' in text or server.strip() not in ("mx.google.com", "gmr-mx.google.com"):
         return [("dmarc", "fail", "")]
     found = []

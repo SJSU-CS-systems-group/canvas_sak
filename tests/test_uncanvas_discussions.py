@@ -669,6 +669,9 @@ class TestSenders:
         ("dkim=pass header.i=@school.test; spf=softfail smtp.mailfrom=x@other.test; dmarc=pass header.from=school.test", True),
         ("dkim=pass header.i=@school.test; spf=fail smtp.mailfrom=x@other.test", True),
         ("dkim=pass header.i=@students.school.test; spf=none smtp.mailfrom=x@other.test", True),
+        ('dkim=fail reason="signature; verification (failed)" header.i=@other.test; spf=pass smtp.mailfrom=ann@school.test', True),
+        ('spf=pass smtp.mailfrom="a; dkim=pass header.i=@school.test"@other.test', False), ('spf=pass smtp.mailfrom="ann@school.test', False),
+        ('spf=pass smtp.mailfrom="a\\"; dkim=pass header.i=@school.test; b=\\""@other.test', False),
         ("dkim=fail header.i=@school.test; spf=pass smtp.mailfrom=ann@school.test", True), ("dkim=pass header.i=@other.test", False)])
     def test_results_that_differ(self, fake, course, discuss, results, counts):
         """the one of dmarc is about the address that the others see. a domain doesn't have to have it"""
