@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "uncanvas-sak"
-version = "1.11.0"
+version = "1.11.1"
 description = "The commands of canvas-sak for a course without Canvas, on GitHub and Google"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -20,7 +20,7 @@ classifiers = [
     "Topic :: Education",
     "Topic :: Utilities",
 ]
-dependencies = ["canvas-sak[uncanvas]==1.11.0"]
+dependencies = ["canvas-sak[uncanvas]==1.11.1"]
 
 [project.urls]
 Documentation = "https://github.com/SJSU-CS-systems-group/canvas_sak/blob/main/docs/how-to/course-on-github.md"

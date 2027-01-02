@@ -1,6 +1,6 @@
 # Changelog
 
-## unreleased
+## 1.11.1 - 2027-01-01
 
 - the links in the README also work on pypi, which doesn't have the files that they were relative to
 
