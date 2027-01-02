@@ -90,8 +90,8 @@ def list_announcements(course_name, comments, contents, since, on_date):
             try:
                 for entry in topic.get_topic_entries():
                     author = getattr(entry, 'user_name', 'unknown')
-                    message = getattr(entry, 'message', '')
-                    output(f"  {author}: {message}")
+                    message = getattr(entry, 'message', '') or ''
+                    output(f"  {author}: {html2mdstr(message).strip()}")
             except Exception as e:
                 warn(f"  (failed to fetch comments for '{topic.title}': {e})")
 

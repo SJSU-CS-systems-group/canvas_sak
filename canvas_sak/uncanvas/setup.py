@@ -85,7 +85,7 @@ OPTIONAL = {
     "calendar sharing": ("see and change who has access to every calendar that you own",
                          "show the course calendar to the students"),
     "groups": ("see, change, create, and delete every group that you can access, and its members",
-               "make the group for the discussions"),
+               "make the group for the discussions and announcements"),
     "gmail": ("read, write, and send all of your mail", "read the discussions, send messages to students, and archive your inbox"),
     "uploads": ("see and download every file in your Google Drive", "download the files that students hand in"),
 }

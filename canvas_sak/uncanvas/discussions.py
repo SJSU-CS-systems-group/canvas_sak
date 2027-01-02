@@ -1,4 +1,5 @@
-"""Discussions: a Google group for each course, with a thread for each discussion. everybody in the roster is in the group.
+"""Discussions: a Google group for each course, with a thread for each discussion. everybody in the roster is in the group, so it
+also mails them the announcements.
 
 Google has no way for a program to read a group, or to change its settings. what the students wrote is read from the Gmail
 of the user, who gets everything that is posted, and the user has to change the settings"""
@@ -21,14 +22,14 @@ from canvas_sak.uncanvas.course import CourseError, now, parse_utc, show_date, t
 from canvas_sak.uncanvas.gradebook import EMAIL
 from canvas_sak.uncanvas.site import Site, page_owner
 
-# says which discussion a message starts
+# says which discussion a message starts, or which announcement it is
 HEADER = "X-Uncanvas-Discussion"
 # in the description of a group: the course that it is for
 MARK = "uncanvas-sak course "
 OUTSIDE = "outside the organization"
 MANAGERS = {"OWNER", "MANAGER"}
 SETTINGS = """a program can't change the settings of a group. so open {url}
-and change these now, before you run this again, which posts the discussions:
+and change these now, before you run this again, which posts the discussions and lets the students in the group:
   - Who can view conversations: only the members of the group
   - Conversation history: on, or nobody can look up what was posted before
   - Post replies to: All group members, or an answer to another student only goes to that student
@@ -86,7 +87,7 @@ def make_group(course, client, address, dryrun, remember):
     if not EMAIL.fullmatch(address):
         raise CourseError(f"{address} is not an address for a group. it looks like {default_address(course, client)}")
     id = find_unused_group(course, client, address)
-    what = f"the group {address} for the discussions"
+    what = f"the group {address} for the discussions and announcements"
     if dryrun:
         info(f"would use {what}" if id else f"would make {what}")
         if not id:
@@ -94,7 +95,7 @@ def make_group(course, client, address, dryrun, remember):
         return
     if id:
         client.change_group(id, description_of(course))
-        remember(course, "group", {"address": address, "id": id}, lambda: None)
+        remember(course, "group", {"address": address, "id": id, "since": to_utc(now())}, lambda: None)
         info(f"use {what}")
     else:
         try:
@@ -104,7 +105,7 @@ def make_group(course, client, address, dryrun, remember):
                 raise taken(address)
             raise
         id = id or client.find_group(address)
-        remember(course, "group", {"address": address, "id": id}, lambda: client.delete_group(address, id))
+        remember(course, "group", {"address": address, "id": id, "since": to_utc(now())}, lambda: client.delete_group(address, id))
         info(f"made {what}")
     warn(SETTINGS.format(url=group_url(address) + "/settings"))
 
@@ -150,6 +151,12 @@ def update_members(course, client, group, dryrun):
     return bool(added or stay.difference([names.get(me)]))
 
 
+def has_students(client, group):
+    """Return whether somebody gets what is posted, if update_members doesn't say so"""
+    me = client.email.lower()
+    return any(roles == {"MEMBER"} and email != me for email, roles in client.members(group["id"]).values())
+
+
 # what is posted
 
 
@@ -168,7 +175,7 @@ def is_open(site, topic):
 
 
 def compose(site, topic, address):
-    """Return the mail that starts a discussion"""
+    """Return the mail that starts a discussion, or is an announcement"""
     page = page_owner(topic)
     soup = BeautifulSoup(site.topic_body(topic, page.path), "html.parser")
     for tag in soup.find_all(True):
@@ -177,8 +184,10 @@ def compose(site, topic, address):
                 tag[name] = urljoin(page.html_url, tag[name])
     due = topic.assignment and not any("due_at" in dates for dates in topic.assignment.overrides) and topic.assignment.due_at
     due = f", and it is due {show_date(due, site.course.zone)}" if due else ""
-    html = (f"{soup}\n<hr><p>answer this mail to post something. everybody in {escape(site.course.name)} gets it. the discussion is also at "
-            f'<a href="{escape(page.html_url)}">{escape(page.html_url)}</a>{due}</p>')
+    everybody, link = f"everybody in {escape(site.course.name)}", f'<a href="{escape(page.html_url)}">{escape(page.html_url)}</a>'
+    end = (f"this announcement is also at {link}. if you answer this mail, {everybody} gets your answer" if topic.is_announcement else
+           f"answer this mail to post something. {everybody} gets it. the discussion is also at {link}{due}")
+    html = f"{soup}\n<hr><p>{end}</p>"
     # without Reply-To an answer would only go to who sends this
     return mail.compose(address, title_of(topic), html2mdstr(html).strip() + "\n", html, **{"Reply-To": address, HEADER: key_of(topic)})
 
@@ -195,9 +204,22 @@ def find_posted(client, address, topic):
     return None
 
 
-def post_discussions(course, client, group, has_readers, dryrun, remember):
+def not_posted(course, topics):
+    """Return the ones that are not in the group yet, but should be now"""
+    site, threads = Site(course, now()), course.settings.get("threads") or {}
+    return [topic for topic in topics if topic.id not in threads and is_open(site, topic)]
+
+
+def new_announcements(course):
+    """Return the ones that the students should get now. the ones from before the course had a group stay on the web site only, or a
+    course would mail everything that it has"""
+    since = course.settings["group"].get("since")
+    dates = [(topic, topic.delayed_post_at or topic.posted_at) for topic in course.get_discussion_topics(only_announcements=True)]
+    return not_posted(course, [topic for topic, date in dates if since and date and parse_utc(date) > parse_utc(since)])
+
+
+def post_topics(course, client, group, has_readers, new, dryrun, remember):
     site = Site(course, now())
-    new = [topic for topic in course.get_discussion_topics() if topic.id not in (course.settings.get("threads") or {}) and is_open(site, topic)]
     if new and not has_readers:  # who gets in later doesn't get the mail
         info(f"{', '.join(topic.title for topic in new)}: this is posted when somebody is in the group")
         return
@@ -209,28 +231,50 @@ def post_discussions(course, client, group, has_readers, dryrun, remember):
                 thread = {"posted": to_utc(now()), "subject": title_of(topic)}
                 thread["message"] = client.message_id(client.send_mail(compose(site, topic, group["address"])))
             remember(course, "threads", {**threads, topic.id: thread}, lambda: None)
-        info(f"{'would post' if dryrun else 'posted'} the discussion {topic.title}")
+        if topic.is_announcement:
+            info(f"{'would mail' if dryrun else 'mailed'} the announcement {topic.title}")
+        else:
+            info(f"{'would post' if dryrun else 'posted'} the discussion {topic.title}")
+
+
+def mail_announcements(course, remember):
+    """Let the students know right away. sync does it for the ones that are only available later. remember is as in sync_discussions"""
+    new, group = new_announcements(course), course.settings["group"]
+    if new:
+        client = google.connect(["groups", "gmail"])
+        post_topics(course, client, group, has_students(client, group), new, False, remember)
 
 
 def sync_discussions(course, address, dryrun, remember):
-    """Make the group if there are discussions, and post the ones that are available now. remember saves a setting of the course,
-    or else calls a function. address is the one for a new group, if the user wants another one"""
+    """Make the group if there are discussions or announcements, and post the ones that are available now. remember saves a setting of the
+    course, or else calls a function. address is the one for a new group, if the user wants another one"""
     group = course.settings.get("group")
     if group and address and address.lower() != group["address"]:
         raise CourseError(f"{course.name} has the group {group['address']} already")
-    if not group and not any(topic.published for topic in course.get_discussion_topics()):
-        return
-    client = google.connect(["groups", "gmail"])
     if not group:
-        make_group(course, client, address, dryrun, remember)
+        has_discussions, has_announcements = (
+            any(topic.published for topic in course.get_discussion_topics(only_announcements)) for only_announcements in (False, True))
+        try:
+            if has_discussions or has_announcements:
+                make_group(course, google.connect(["groups", "gmail"]), address, dryrun, remember)
+        except google.GoogleError as e:
+            if has_discussions:
+                raise
+            warn(f"the students don't get announcements as a mail, because the course has no group: {e}")
         return
+    if "since" not in group:  # it is from a version that didn't mail announcements
+        group = {**group, "since": to_utc(now())}
+        if not dryrun:
+            remember(course, "group", group, lambda: None)
+    client = google.connect(["groups", "gmail"])
     try:
         has_readers = update_members(course, client, group, dryrun)
     except google.GoogleError as e:
         if e.status in (403, 404) and not client.find_group_or_none(group["address"]):
             raise CourseError(f"the group {group['address']} is gone. remove group and threads from course.yml to get a new one")
         raise
-    post_discussions(course, client, group, has_readers, dryrun, remember)
+    new = not_posted(course, course.get_discussion_topics()) + new_announcements(course)
+    post_topics(course, client, group, has_readers, new, dryrun, remember)
 
 
 # what the students wrote

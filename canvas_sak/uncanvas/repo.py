@@ -16,6 +16,7 @@ import click
 from canvas_sak.core import get_courses, info, warn
 from canvas_sak.uncanvas import google, mail
 from canvas_sak.uncanvas.course import Course, CourseError, parse_utc, read_file, read_yaml, write_file
+from canvas_sak.uncanvas.discussions import mail_announcements
 from canvas_sak.uncanvas.due_calendar import update_calendar
 from canvas_sak.uncanvas.gradebook import todo_items
 from canvas_sak.uncanvas.site import dates_that_show_something
@@ -419,6 +420,7 @@ class Client:
         return [course for course in self._courses or [] if course.checkout.is_changed() or course.gradebook.is_changed()]
 
     def save(self, message):
+        from canvas_sak.uncanvas.sync import remember  # which needs this file
         for course in self.changed():
             if course.checkout.is_changed():
                 course.checkout.save(course, message)
@@ -426,6 +428,8 @@ class Client:
                      "saved, but there is no web site yet. run create-course again to finish it")
                 if course.settings.get("calendar"):
                     self.follow("the calendar", update_calendar, course)
+                if course.settings.get("group"):
+                    self.follow("the group, which mails the announcements,", mail_announcements, course, remember)
             if course.gradebook.is_changed():
                 course.gradebook.save()
                 info("saved the gradebook")
