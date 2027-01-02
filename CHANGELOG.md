@@ -13,6 +13,7 @@
   `lock_at`). files without a `title:` header, such as the ones from
   earlier versions, are reported instead of stopping the upload
 - removed the `min-grade-analyzer` command
+- `announcement list --comments` shows comments as markdown instead of html, as `--contents` does
 - `upload-course-content` exits with status 1 if something could not be uploaded, or a
   rubric could not be attached, and `--modules` no longer makes an empty assignment or
   discussion in its place. that includes files without a `title`

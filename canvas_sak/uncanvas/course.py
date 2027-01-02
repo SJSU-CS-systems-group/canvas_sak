@@ -442,7 +442,7 @@ class Discussion(Document):
         return self
 
     def get_topic_entries(self):
-        return []
+        return [SimpleNamespace(**entry) for entry in self.entries]
 
 
 class Announcement(Discussion):
@@ -453,6 +453,10 @@ class Announcement(Discussion):
     def workflow_state(self):
         """as in the exports of canvas"""
         return "active" if self.published else "unpublished"
+
+    def get_topic_entries(self):
+        # nobody can answer one that was not mailed
+        return super().get_topic_entries() if self.id in (self.course.settings.get("threads") or {}) else []
 
 
 class Quiz(Document):
@@ -929,8 +933,11 @@ class Course:
 
     def create_discussion_topic(self, is_announcement=False, assignment=None, **params):
         kind = Announcement if is_announcement else Discussion
-        self.warn_once("announcements are only on the web site. students are not notified yet" if is_announcement else
-                       "the students can answer a discussion after the next uncanvas-sak sync")
+        if not is_announcement:
+            self.warn_once("the students can answer a discussion after the next uncanvas-sak sync")
+        elif "since" not in (self.settings.get("group") or {}):  # a group from an older version has none until the next sync
+            self.warn_once("the course has no Google group for announcements yet, so students are not notified of what is posted before "
+                           "uncanvas-sak sync makes one")
         topic = self._create(kind, {"posted_at": params.get("delayed_post_at") or to_utc(now()), **params})
         return topic if assignment is None else topic.update(assignment=assignment)
 

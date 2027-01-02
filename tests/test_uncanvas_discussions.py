@@ -39,7 +39,7 @@ def update(course, *args):
     assert all(method == "GET" for method, *_ in fake.calls[before:]) and course.reopen().settings == settings
     result = command(course, sync, "--no-dryrun", *args)
     assert result.exit_code == 0, result.output
-    for would, did in ("would post", "posted"), ("would add", "added"), ("would remove", "removed"), ("would make the group", "made the group"):
+    for would, did in ("would post", "posted"), ("would mail", "mailed"), ("would add", "added"), ("would remove", "removed"), ("would make the group", "made the group"):
         assert re.findall(rf"(?m)^{did}.*", result.output) == [
             line.replace(would, did) for line in re.findall(rf"(?m)^{would}.*", preview.output)]
     return result.output

@@ -111,15 +111,16 @@ def sync_gradebook(gradebook, dryrun):
 @click.argument("course")
 @click.option("--share", is_flag=True, help="give each student who has none a sheet with their own grades. "
                                             "Google mails them the link")
-@click.option("--group", metavar="ADDRESS", help="the address of the Google group for the discussions, if the course has none yet")
+@click.option("--group", metavar="ADDRESS", help="the address of the Google group for the discussions and announcements, if the "
+                                             "course has none yet")
 @click.option("--dryrun/--no-dryrun", default=True, show_default=True, help="only show what would happen")
 def sync(course, share, group, dryrun):
     """update what is at Google from the course and the roster, and make what isn't there yet.
 
     the gradebook is a sheet that only you can see. the students are in its Roster tab: add them there, and run this again.
     the calendar has what is due, and everybody can see it. quizzes open and close when you run this, and their scores get into
-    the gradebook. discussions are posted in a Google group when they are available. the web site is built
-    with your version of uncanvas-sak.
+    the gradebook. discussions are posted in a Google group when they are available, and it mails the announcements. the web site is
+    built with your version of uncanvas-sak.
     it is safe to run this as often as you want."""
     course = get_course(get_canvas_object(), course, is_active=False)
     update_site(course, dryrun)  # comes first, because it works without Google

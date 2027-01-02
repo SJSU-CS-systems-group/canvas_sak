@@ -40,7 +40,8 @@ uncanvas-sak upload-course-content "CS 146 Spring 2027" --all --no-dryrun
 uncanvas-sak set-due-dates "CS 146 Spring 2027" dates.txt --inactive --no-dryrun   # it has not started yet
 ```
 
-every command that changes the course makes one commit, so `git revert` undoes it. if a command is
+every command that changes the course makes one commit, so `git revert` undoes it. what `uncanvas-sak` makes at google, and each
+announcement that it mails, is one more commit, which only says that it is there: don't undo that one. if a command is
 interrupted, nothing is changed. the web site follows a few minutes later.
 
 to look at the web site before the students can, build it on your computer:
@@ -242,6 +243,22 @@ some things to know:
 - who joins the course later only finds what was posted before in google groups
 - posts can't be liked
 
+### announcements
+
+the students get an announcement as a mail from the group of the course, which is the one for the [discussions](#discussions).
+a course that has announcements but no discussions gets a group too, so change its settings as above.
+
+- `announcement post` and `upload-course-content --announcements true` mail an announcement right away
+- one with a `publish_at` date is mailed when `sync` runs for the first time after that, or another command changes the course
+- what you announced before the course had a group is only on the web site, and is not mailed later
+- an announcement that you write on github is only mailed if it has a date: `posted_at`, or `delayed_post_at` if nobody should see it
+  before that. `publish_at` only works in the files that you upload
+- if the mail can't be sent, the command says so, and `sync` does it later. no announcement is mailed twice
+- an announcement that was mailed doesn't change any more. if you edit it, the web site has the new text
+- if a student answers the mail, everybody in the group gets the answer. the mail says so. `announcement list --comments` shows what
+  the students answered, but not your own answers
+- if your school doesn't allow groups, `sync` says so, and the announcements are only on the web site
+
 ### calendar
 
 the calendar has every published assignment that has a due date, and one for each section with its own date. every
@@ -298,7 +315,7 @@ anymore, which uses about 30 minutes a month of what your organization has for g
 
 ## what is different from canvas
 
-- students are not notified of announcements yet
+- students can't choose how they are notified of announcements. everybody gets a mail, if the course has a group
 - there are no peer reviews, and no external tools
 - a comment can't have a file attached
 - an assignment with letter grades or a GPA scale is not part of the totals
