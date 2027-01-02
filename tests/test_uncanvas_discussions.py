@@ -720,7 +720,9 @@ class TestSenders:
     @pytest.mark.parametrize("is_direct", [True, False])
     @pytest.mark.parametrize("results", [
         checked("bob@other.test").replace("dmarc=pass", "dmarc=none"), "mx.google.com; dkim=fail header.i=@school.edu; spf=none smtp.mailfrom=x@other.test",
-        "mx.google.com; dkim=none; spf=softfail smtp.mailfrom=ann@school.edu"])
+        "mx.google.com; dkim=none; spf=softfail smtp.mailfrom=ann@school.edu",
+        "mx.google.com; dkim=neutral (body hash did not verify) header.i=@school.edu; spf=none smtp.mailfrom=ann@school.edu",
+        "mx.google.com; spf=permerror smtp.mailfrom=ann@school.edu"])
     def test_address_at_the_school_from_outside(self, fake, course, discuss, is_direct, results):
         """a school doesn't have to have DMARC. then the results are only about the real sender"""
         fill(course, ROSTER, [["Ann", "ann@school.edu"]])
@@ -730,6 +732,14 @@ class TestSenders:
         set_header(mail, "Authentication-Results" if is_direct else "X-Original-Authentication-Results", results)
         graded, output = self.grade(course)
         assert graded == {} and "may not be from" in output and "ann@school.edu" in output
+
+    @pytest.mark.parametrize("results", ["mx.google.com; arc=none", "mx.google.com; dkim=none; spf=none smtp.mailfrom=ann@school.edu; dmarc=none"])
+    def test_address_at_the_school_without_results(self, fake, course, discuss, results):
+        fill(course, ROSTER, [["Ann", "ann@school.edu"]])
+        discuss()
+        set_header(fake.mails[fake.reply("ann@school.edu", at(-2), TEXT)], "X-Original-Authentication-Results", results)
+        graded, output = self.grade(course)
+        assert graded == {"Ann": 1} and "ann@school.edu" in output
 
     def test_post_on_the_web_site_of_the_group(self, fake, course, discuss):
         """which is no mail, so there may be nothing to check"""

@@ -384,10 +384,9 @@ def sender_of(message, group):
     passed = {address.rpartition("@")[2] for _, result, address in checks if result == "pass" and address}
     if any(there == domain or domain.endswith("." + there) or there.endswith("." + domain) for there in passed):
         return email, True
-    # nobody has seen yet what Google writes about the mails inside of a school. if something passed, it is about somebody else
-    has_failed = results.intersection(itertools.product(["spf", "dkim"], ["fail", "softfail"]))
-    is_unknown = domain == group.partition("@")[2] and not passed and not has_failed
-    return email, None if is_unknown else False
+    # nobody has seen yet what Google writes about the mails inside of a school, so there it can have no results
+    has_results = any(check in ("dmarc", "dkim", "spf") and result != "none" for check, result in results)
+    return email, None if domain == group.partition("@")[2] and not has_results else False
 
 
 def titles_in(subject):
