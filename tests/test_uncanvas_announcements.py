@@ -161,7 +161,8 @@ class TestWithoutMail:
         """from a version that only had discussions"""
         del course.settings["group"]["since"]
         course.save_settings()
-        announce(course, "Week 2", posted_at=at(-1))
+        course._warned.clear()  # as in a new process
+        assert "not notified" in run(post, course, "--subject", "Week 2", "--message", "x").output and "mailed" not in save()
         update(course)
         assert course.reopen().settings["group"]["since"] and not fake.mails
         announce(course, posted_at=at(0.001))

@@ -935,9 +935,9 @@ class Course:
         kind = Announcement if is_announcement else Discussion
         if not is_announcement:
             self.warn_once("the students can answer a discussion after the next uncanvas-sak sync")
-        elif not self.settings.get("group"):
-            self.warn_once("students are not notified of this, because the course has no Google group yet. uncanvas-sak sync makes one, for the "
-                           "announcements after that")
+        elif "since" not in (self.settings.get("group") or {}):  # a group from an older version has none until the next sync
+            self.warn_once("students are not notified of this, because the course has no Google group for announcements yet. uncanvas-sak sync "
+                           "makes one, for the announcements after that")
         topic = self._create(kind, {"posted_at": params.get("delayed_post_at") or to_utc(now()), **params})
         return topic if assignment is None else topic.update(assignment=assignment)
 
