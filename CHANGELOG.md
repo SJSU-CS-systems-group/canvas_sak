@@ -1,6 +1,6 @@
 # Changelog
 
-## unreleased
+## 1.11.0 - 2027-01-01
 
 - new program `uncanvas-sak`: the same commands for a course that isn't in canvas, so that the course
   files and the habits still work if a course has to leave canvas. the content is in a private repo on github with a
