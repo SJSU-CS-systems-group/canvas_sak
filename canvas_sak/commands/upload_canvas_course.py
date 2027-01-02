@@ -154,7 +154,8 @@ def create_modules(course, source, dryrun):
     for params in modules:
         title = params["name"]
         if title in course_modules:
-            info(f"{title} module already present")
+            stays = not params["published"] and getattr(course_modules[title], "published", False)
+            info(f"{title} module already present{'. it stays published, although the file says something else' if stays else ''}")
         elif dryrun:
             info(f"would create {title} module")
             course_modules[title] = None

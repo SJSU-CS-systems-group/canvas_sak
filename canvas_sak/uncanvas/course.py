@@ -293,15 +293,11 @@ class ShownByModules(Document):
     canvas the two go together as well"""
 
     def __init__(self, course, id, path, body, /, **values):
-        self.says_published = self.is_said(values)  # only then it is in the file
+        self.says_published = "published" in values  # only then it is in the file
         super().__init__(course, id, path, body, **values)
 
-    @staticmethod
-    def is_said(params):
-        return "published" in params or "publish_at" in params
-
     def change(self, params):
-        self.says_published |= self.is_said(params)
+        self.says_published |= "published" in params
         super().change(params)
 
     def values(self):
@@ -346,6 +342,8 @@ class Page(ShownByModules):
         return self
 
     def is_shown(self):
+        if self.publish_at:
+            return parse_utc(self.publish_at) <= now()
         return self.front_page or super().is_shown()  # canvas has no front page that is not published
 
     def update(self, params):
@@ -406,9 +404,7 @@ class Assignment(ShownByModules):
         raise CourseError(f"{user_id} is not a student in {self.course.name}")
 
     def is_stub(self):
-        # one without a text can still have points or a date
-        return super().is_stub() and all(getattr(self, name) == self.convert(name, default) for name, default in self.settings.items()
-                                         if name not in ("name", "published", "assignment_group_id"))
+        return super().is_stub() and self.points_possible is None  # an exam can have no text. a stub can get a date and a rubric
 
     def edit(self, assignment):
         self.update(assignment)

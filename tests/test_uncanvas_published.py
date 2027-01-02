@@ -66,6 +66,13 @@ def test_later_date(course, upload):
     assert upload(content("publish_at: 2099-01-31-08:00\n")) == {"Guide": False, "Lab": True}
     page, = course.reopen().get_pages()
     assert page.publish_at and not Site(course.reopen(), now()).is_listed(page)
+    with open(os.path.join(course.directory, page.path)) as fd:
+        assert "published" not in fd.read()  # or it would stay hidden without the date
+    page.edit(wiki_page={"publish_at": "2020-01-31T08:00:00Z"})
+    page, = course.reopen().get_pages()
+    assert page.published and Site(page.course, now()).is_listed(page)
+    page.edit(wiki_page={"publish_at": None})
+    assert states(course) == {"Guide": True, "Lab": True}
 
 
 @pytest.mark.parametrize("modules", [
@@ -112,6 +119,8 @@ def test_module_that_is_hidden_only_in_the_file(course, upload):
     write = content(modules=MODULES.replace("Week 1", "Week 1;published=False"))
     assert upload(write) == {"Guide": False, "Lab": False}
     assert upload.output.count("but not published") == 2
+    upload(write)
+    assert "Week 1 module already present. it stays published" in upload.output and "but not published" not in upload.output
     assert [item.published for item in course.reopen().get_modules()[0].get_module_items()] == [False, False]
 
 
@@ -125,6 +134,8 @@ def test_front_page(upload):
 def test_what_is_not_there_yet(course, upload):
     """the modules make something empty for it, which students must not see. it is published when it is uploaded"""
     assert upload({"modules": MODULES}) == {"Guide": False, "Lab": False}
+    course.get_assignments()[0].edit(assignment={"due_at": "2099-01-31T08:00:00Z", "rubric_id": 5})  # as other commands do
+    assert states(course) == {"Guide": False, "Lab": False}
     assert upload(content(), "--all", "--force") == {"Guide": True, "Lab": True}
 
 
