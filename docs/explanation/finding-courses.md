@@ -75,6 +75,13 @@ if canvas has no start or end date for a course, canvas-sak substitutes "now" fo
 missing value, so the comparison passes and the course shows up under `--active`. sandbox
 and manually-created courses often have no dates and therefore always appear.
 
+## without canvas
+
+`uncanvas-sak` matches names and dates in the same way. it gets the courses from github
+instead: every private repo with the topic `uncanvas-course` that you can write to, which is
+what `uncanvas-sak create-course` makes. a repo that is public is skipped, with a warning. if a
+course is missing, check the topic of its repo, and the account that `gh auth status` shows.
+
 ## when the list looks wrong entirely
 
 canvas-sak only ever asks canvas for courses where you are enrolled as a **teacher**. if

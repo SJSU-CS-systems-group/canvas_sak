@@ -112,7 +112,8 @@ jobs:
         with:
           python-version: "3.12"
 
-      - run: pip install -e .
+      # the commands that only uncanvas-sak has need the extra
+      - run: pip install -e '.[uncanvas]'
 
       - run: python scripts/gen_command_reference.py --check
 

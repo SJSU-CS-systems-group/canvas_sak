@@ -30,6 +30,9 @@ both commands default to `--dryrun`, including the download — so step 1 needs
 both also find courses that are finished or haven't started. most of the other commands need
 `--inactive` for that. see [how courses are found](../explanation/finding-courses.md).
 
+the files also work with `uncanvas-sak`, if the new course is [not in
+canvas](course-on-github.md).
+
 ## starting from a canvas export
 
 if you have an export of the course (**settings → export course content**, a `.imscc`

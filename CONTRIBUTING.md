@@ -39,7 +39,7 @@ you only need a real token if you want to exercise a command against a live cour
 ## the two commands you need
 
 ```bash
-.venv/bin/pytest -q          # run the tests — 232 of them, under a second
+.venv/bin/pytest -q          # run the tests — all of them offline, in less than a minute
 .venv/bin/canvas-sak --help  # list the subcommands
 ```
 
@@ -52,7 +52,11 @@ just match the style of the file you're editing.
 canvas_sak/canvas_sak.py    the click entry point that registers every subcommand
 canvas_sak/core.py          canvas api helpers shared across commands
 canvas_sak/commands/*.py    one file per subcommand
+canvas_sak/uncanvas_sak.py  the entry point of uncanvas-sak, which runs the same subcommands
+canvas_sak/uncanvas/        what it uses instead of canvas: github and google
+canvas_sak/host.py          lets uncanvas-sak replace the calls that canvasapi doesn't have
 tests/test_*.py             one file per subcommand, canvas api mocked out
+tests/fake_*.py             a course, github, and google for the tests
 docs/                       tutorial / how-to / explanation / reference
 scripts/                    maintenance helpers, see below
 ```
@@ -99,6 +103,19 @@ python -m venv /tmp/v && /tmp/v/bin/pip install --no-cache-dir canvas-sak==X.Y.Z
 cd /tmp && /tmp/v/bin/canvas-sak --version
 git push
 ```
+
+### uncanvas-sak
+
+the subcommands don't know which of the two programs runs them. they use the objects of
+[canvasapi](https://canvasapi.readthedocs.io), and `canvas_sak/uncanvas/` has objects with the
+same methods and attributes. so:
+
+- if a subcommand uses a new method or attribute of canvasapi, `canvas_sak/uncanvas/` needs it too
+- a request to canvas that canvasapi doesn't have goes into a function with `@host_call`, and
+  `Uncanvas` in `canvas_sak/uncanvas_sak.py` has a method with the same name
+- a parameter that is only there for compatibility with canvas gets a comment that says so
+
+nothing in the tests talks to github or google, so you need no account for either.
 
 ## two conventions that are easy to miss
 

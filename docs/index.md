@@ -1,6 +1,7 @@
 # canvas-sak documentation
 
-canvas-sak is a command-line tool for teachers who run their courses in canvas. it
+canvas-sak is a command-line tool for teachers who run their courses in canvas
+([or without it](how-to/course-on-github.md)). it
 exists because the canvas web ui makes you do the same thing thirty times in a row —
 thirty due dates, thirty grade entries, thirty messages — and a terminal is much better
 at "thirty times in a row" than a browser is.
@@ -29,8 +30,8 @@ task-oriented recipes for people who already know what they want.
 - [reuse a course from a previous semester](how-to/reuse-a-course.md)
 - [view and change quiz settings](how-to/update-quiz.md)
 - [exclude files from processing](how-to/ignore-files.md)
-- [put a course on github pages](how-to/course-on-github.md) — `uncanvas-sak`, for a course
-  without canvas. it is not finished
+- [run a course without canvas](how-to/course-on-github.md) — `uncanvas-sak` has the same
+  commands, with the content on github and the rest at google
 
 ## explanation
 
