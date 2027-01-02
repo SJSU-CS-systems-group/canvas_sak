@@ -47,9 +47,8 @@ before it starts:
 1. [make the course](#make-the-course), and [put the content in it](#put-something-in-it)
 2. upload the [quizzes](#quizzes), and check the settings of their forms: google shows the right answers after a student
    answered, if you don't change that. then set the dates, and publish them
-3. if there are no discussions, upload a first announcement, such as a welcome, with `upload-course-content --announcements true`.
-   without one of them the course gets no group, and then your [announcements](#announcements) are not mailed. this first one is
-   only on the web site
+3. if there are no discussions, upload a [first announcement](#announcements), such as a welcome on the first day. without one of them
+   the course gets no group, and then your announcements are not mailed
 4. run `sync`. it makes the gradebook, the calendar, the group, and the forms to hand in something
 5. do what only you can do: change the [settings of the group](#discussions), and if students hand in files, add the question for
    them to the [template](#what-the-students-hand-in)
@@ -99,7 +98,8 @@ uncanvas-sak upload-course-content "CS 146 Spring 2027" --all --no-dryrun
 uncanvas-sak set-due-dates "CS 146 Spring 2027" dates.txt --inactive --no-dryrun   # it has not started yet
 ```
 
-the download doesn't have the quizzes. upload [those](#quizzes) before you set the dates, or `set-due-dates` doesn't find them.
+the download also has the old announcements. `--all` doesn't upload them, but `--announcements true` does, so delete the ones in
+`announcements` that you don't want to post again. it doesn't have the quizzes. upload [those](#quizzes) before you set the dates, or `set-due-dates` doesn't find them.
 
 every command that changes the course makes one commit, so `git revert` undoes it. what `uncanvas-sak` makes at google, and each
 announcement that it mails, is one more commit, which only says that it is there: don't undo that one. if a command is
@@ -321,8 +321,20 @@ some things to know:
 ### announcements
 
 the students get an announcement as a mail from the group of the course, which is the one for the [discussions](#discussions).
-a course that has announcements but no discussions gets a group too, so change its settings as above. `sync` makes it when the first
-one is published, so that one is not mailed.
+a course that has announcements but no discussions gets a group too, so change its settings as above.
+
+`sync` makes the group when the course has a first announcement, also if that is for later. so before the course starts, write one
+for the first day, such as `announcements/welcome.md`:
+
+```
+title: Welcome
+publish_at: 2027-01-21-08:00
+
+the first class is today at 9:00
+```
+
+`upload-course-content --announcements true` posts everything that is in `announcements`, so look at the preview first. without a
+`publish_at` date, this one would only be on the web site.
 
 - `announcement post` and `upload-course-content --announcements true` mail an announcement right away
 - one with a `publish_at` date is mailed when `sync` runs for the first time after that, or another command changes the course
