@@ -215,7 +215,7 @@ def new_announcements(course):
     course would mail everything that it has"""
     since = course.settings["group"].get("since")
     dates = [(topic, topic.delayed_post_at or topic.posted_at) for topic in course.get_discussion_topics(only_announcements=True)]
-    return not_posted(course, [topic for topic, date in dates if since and date and parse_utc(date) > parse_utc(since)])
+    return not_posted(course, [topic for topic, date in dates if since and date and parse_utc(since) < parse_utc(date) <= now()])
 
 
 def post_topics(course, client, group, has_readers, new, dryrun, remember):
@@ -452,13 +452,14 @@ def ids_in(headers, *names):
     return re.findall(r"<[^<>\s]+>", " ".join(headers.get(name, "") for name in names))
 
 
-def find_topics(messages, threads, group):
+def find_topics(messages, threads, group, only_linked):
     """Yield each message with its headers, who sent it, whether that is proven, and the ids of the discussions that it can be part of:
-    the one of what it answers, or else what has the same subject"""
+    the one of what it answers, or else what has the same subject. only_linked has the ids of the ones whose subject doesn't matter"""
     known = {thread["message"]: {id} for id, thread in threads.items()}
     titles = {}
     for id, thread in threads.items():
-        titles.setdefault(next(titles_in(thread["subject"])), set()).add(id)
+        if id not in only_linked:
+            titles.setdefault(next(titles_in(thread["subject"])), set()).add(id)
     first, copies = {}, {}
     for message in sorted(messages, key=date_of):
         headers = headers_of(message)
@@ -503,7 +504,9 @@ def read_entries(topic):
         if id not in course.mails:
             course.mails[id] = client.read_messages(id)
         messages += course.mails[id]
-    for message, headers, email, is_proven, topics in find_topics(messages, threads, address):
+    # an announcement can have the title of a discussion
+    others = {other.id for other in course.get_discussion_topics(only_announcements=not topic.is_announcement)}
+    for message, headers, email, is_proven, topics in find_topics(messages, threads, address, others):
         if "SENT" in message.get("labelIds", []) or topic.id not in topics:
             continue
         # Gmail only keeps one of two copies, which can be the one that didn't come through the group

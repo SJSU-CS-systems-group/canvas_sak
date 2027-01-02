@@ -40,7 +40,8 @@ uncanvas-sak upload-course-content "CS 146 Spring 2027" --all --no-dryrun
 uncanvas-sak set-due-dates "CS 146 Spring 2027" dates.txt --inactive --no-dryrun   # it has not started yet
 ```
 
-every command that changes the course makes one commit, so `git revert` undoes it. if a command is
+every command that changes the course makes one commit, so `git revert` undoes it. what `uncanvas-sak` makes at google, and each
+announcement that it mails, is one more commit, which only says that it is there: don't undo that one. if a command is
 interrupted, nothing is changed. the web site follows a few minutes later.
 
 to look at the web site before the students can, build it on your computer:
@@ -249,8 +250,9 @@ a course that has announcements but no discussions gets a group too, so change i
 
 - `announcement post` and `upload-course-content --announcements true` mail an announcement right away
 - one with a `publish_at` date is mailed when `sync` runs for the first time after that, or another command changes the course
-- what you announced before the course had a group is only on the web site, and is not mailed later. that is also so for an announcement
-  that you write on github without a `posted_at` date
+- what you announced before the course had a group is only on the web site, and is not mailed later
+- an announcement that you write on github is only mailed if it has a `posted_at` date. if nobody should see it before a date, it
+  also needs that one as `delayed_post_at`. `publish_at` only works in the files that you upload
 - if the mail can't be sent, the command says so, and `sync` does it later. no announcement is mailed twice
 - an announcement that was mailed doesn't change any more. if you edit it, the web site has the new text
 - if a student answers the mail, everybody in the group gets the answer. the mail says so. `announcement list --comments` shows what

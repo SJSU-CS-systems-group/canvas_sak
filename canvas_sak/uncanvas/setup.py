@@ -73,7 +73,7 @@ TESTS = [
          "you have to share the calendar with the students yourself"),
     Test("group", "groups", try_group, "you have to make the group by hand at https://groups.google.com"),
     Test("gmail", "gmail", lambda client, name, cleanup: client.check_gmail(),
-         "discussions, message-students, and archive-inbox can't work"),
+         "discussions, message-students, and archive-inbox can't work, and students don't get announcements as a mail"),
     Test("uploads", "uploads", lambda client, name, cleanup: client.check_uploads(),
          "students can only hand in links and text, and no files"),
 ]
@@ -86,7 +86,8 @@ OPTIONAL = {
                          "show the course calendar to the students"),
     "groups": ("see, change, create, and delete every group that you can access, and its members",
                "make the group for the discussions and announcements"),
-    "gmail": ("read, write, and send all of your mail", "read the discussions, send messages to students, and archive your inbox"),
+    "gmail": ("read, write, and send all of your mail",
+              "read the discussions, send messages and announcements to students, and archive your inbox"),
     "uploads": ("see and download every file in your Google Drive", "download the files that students hand in"),
 }
 

@@ -87,6 +87,15 @@ class TestMail:
         announce(course, **settings)
         assert "mailed" not in save() and "mailed" not in update(course) and not fake.mails
 
+    def test_date_in_the_future(self, fake, course, group, save):
+        """somebody can write only this one on GitHub"""
+        topic = announce(course, posted_at=at(5))
+        assert "mailed" not in save() and "mailed" not in update(course) and not fake.mails
+        topic.posted_at = at(-1)
+        topic.save()
+        save()
+        assert subjects(fake) == ["No class"]
+
     def test_draft_that_is_published(self, fake, course, group, save):
         topic = announce(course, published=False, posted_at=at(-10))
         topic.update(published=True)
@@ -164,8 +173,11 @@ class TestWithoutMail:
         course._warned.clear()  # as in a new process
         assert "not notified" in run(post, course, "--subject", "Week 2", "--message", "x").output and "mailed" not in save()
         update(course)
-        assert course.reopen().settings["group"]["since"] and not fake.mails
-        announce(course, posted_at=at(0.001))
+        assert at(-0.1) < course.reopen().settings["group"]["since"] <= at(0) and not fake.mails
+        topic, = [topic for topic in course.get_discussion_topics(only_announcements=True) if topic.title == "Week 2"]
+        topic.posted_at, course.settings["group"]["since"] = at(-2), at(-1)
+        topic.save()
+        announce(course)
         save()
         assert subjects(fake) == ["No class"]
 
@@ -223,6 +235,19 @@ class TestComments:
         announce(course)
         output = comments(course)
         assert "No class" in output and "failed" not in output
+
+    def test_discussion_with_the_same_title(self, fake, course, group, discuss):
+        """some programs don't say what a mail answers, and nobody gets points for an answer to an announcement"""
+        discuss()
+        course.settings["group"]["since"] = at(-9)
+        announce(course, "Week 1")
+        update(course)
+        assert subjects(fake) == ["Week 1", "Week 1"]
+        fake.reply(ANN, at(-2), TEXT, is_linked=False)
+        fake.reply(BOB, at(-2), TEXT, number=1)
+        output = command(course, grade_discussion, "Week", "--no-dryrun").output
+        assert grades(course) == {"Ann": 1, "Bob": 0, "=Cy(1)": 0} and "more than one" not in output
+        assert "  Bob Bell: " in comments(course)
 
     def test_answers_are_not_part_of_a_discussion(self, fake, course, group, discuss):
         topic = discuss()
