@@ -76,10 +76,27 @@ def test_not_shown(upload, modules):
     assert upload(content(modules=modules)) == {"Guide": False, "Lab": False}
 
 
-def test_module_is_published_later(course, upload):
+def test_module_is_changed_later(course, upload):
+    """no command does that, so it is done in the repo. the pages follow, as in canvas"""
+    def change(old, new):
+        path = os.path.join(course.directory, "modules.yml")
+        with open(path) as fd:
+            text = fd.read()
+        assert old in text
+        with open(path, "w") as fd:
+            fd.write(text.replace(old, new, 1))
+        return states(course)
     upload(content(modules=MODULES.replace("Week 1", "Week 1;published=False")))
-    course.get_modules()[0].edit({"published": True})
-    assert states(course) == {"Guide": True, "Lab": True}
+    assert change("published: false", "published: true") == {"Guide": True, "Lab": True}
+    assert change("published: true", "published: false") == {"Guide": False, "Lab": False}
+
+
+def test_in_the_repo(course, upload):
+    """the file only says what somebody said, or an upload without modules would decide it for later"""
+    upload(content())
+    for document in *course.get_pages(), *course.get_assignments():
+        with open(os.path.join(course.directory, document.path)) as fd:
+            assert "published" not in fd.read()
 
 
 def test_front_page(upload):
@@ -104,7 +121,7 @@ def test_by_hand(course, upload):
     with open(path) as fd:
         text = fd.read()
     with open(path, "w") as fd:
-        fd.write(text.replace("published: true", "published: false"))
+        fd.write(text.replace("title: Guide\n", "title: Guide\npublished: false\n"))
     other = course.reopen()
     other.create_module({"name": "Week 2"}).create_module_item({"title": "Guide", "type": "Page", "page_url": "guide"})
     assert states(course)["Guide"] is False

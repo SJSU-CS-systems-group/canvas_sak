@@ -289,11 +289,11 @@ class Document(Thing):
 
 
 class ShownByModules(Document):
-    """A page or an assignment. one that doesn't say whether it is published is published with the module that shows it. canvas does
-    that when somebody publishes the module"""
+    """A page or an assignment. one that doesn't say whether it is published is published as long as a module shows it that is. in
+    canvas the two go together as well"""
 
     def __init__(self, course, id, path, body, /, **values):
-        self.says_published = self.is_said(values)
+        self.says_published = self.is_said(values)  # only then it is in the file
         super().__init__(course, id, path, body, **values)
 
     @staticmethod
@@ -313,10 +313,16 @@ class ShownByModules(Document):
     def is_shown(self):
         return any(item.published and item.shows(self) for module in self.course.get_modules() if module.published for item in module.items)
 
-    def publish_if_shown(self):
+    @property
+    def published(self):
+        if self.says_published:
+            return self._published
         # without a text it can be what upload-course-content makes for a module in place of something that is missing
-        if not self.says_published and getattr(self, self.body_name) and self.is_shown():
-            self.update({"published": True})
+        return bool(getattr(self, self.body_name)) and self.is_shown()
+
+    @published.setter
+    def published(self, value):
+        self._published = value
 
 
 class Page(ShownByModules):
@@ -336,7 +342,6 @@ class Page(ShownByModules):
         if "published" in wiki_page and "publish_at" not in wiki_page:
             self.publish_at = None  # it is published, or not, from now on
         self.update(wiki_page)
-        self.publish_if_shown()
         return self
 
     def is_shown(self):
@@ -401,7 +406,6 @@ class Assignment(ShownByModules):
 
     def edit(self, assignment):
         self.update(assignment)
-        self.publish_if_shown()
         return self
 
     def update(self, params):
@@ -572,11 +576,6 @@ class ModuleItem(Thing):
             return thing.url.lower() == str(getattr(self, "page_url", "")).lower()
         return thing.id == getattr(self, "content_id", None)
 
-    def publish_target(self):
-        target = self.target()
-        if isinstance(target, ShownByModules):
-            target.publish_if_shown()
-
 
 class Module(Thing):
     settings = {"name": "", "published": True, "unlock_at": None, "require_sequential_progress": False,
@@ -593,8 +592,6 @@ class Module(Thing):
     def edit(self, module):
         self.change(module)
         self.course.save_modules()
-        for item in self.items:
-            item.publish_target()
         return self
 
     def get_module_items(self):
@@ -604,7 +601,6 @@ class Module(Thing):
         item = ModuleItem(self.course, self.course.new_id(), **module_item)
         self.items.append(item)
         self.course.save_modules()
-        item.publish_target()
         return item
 
 
