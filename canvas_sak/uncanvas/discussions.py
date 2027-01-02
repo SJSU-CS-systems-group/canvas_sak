@@ -331,6 +331,59 @@ def own_text(payload):
     return escape(without_quotes(REST.sub("", FOOTER.sub("", text))))
 
 
+def values_of(message, name):
+    """Return every value of a header. who sends a message can write any of them, but Gmail puts its own above these"""
+    return [header["value"] for header in message["payload"].get("headers", []) if header["name"].lower() == name]
+
+
+def checks_in(values):
+    """Return what Google found out about who sent a message, as [(check, domain, address)] for what is fine, and whether something is
+    wrong. values are the ones of a header that has this, of which there must be only one"""
+    if len(values) != 1 or '"' in values[0]:  # in quotes an address could have what looks like another result
+        return [], len(values) > 0
+    server, *results = re.sub(r"\([^()]*\)", "", values[0]).split(";")
+    if server.strip() != "mx.google.com":
+        return [], True
+    fine, is_wrong = [], False
+    for result in results:
+        check, *properties = result.lower().split() or [""]
+        address = next((value for name, _, value in (text.partition("=") for text in properties)
+                        if name in ("header.from", "header.i", "smtp.mailfrom")), "")
+        if check in ("dmarc=pass", "dkim=pass", "spf=pass") and address:
+            fine.append((check.partition("=")[0], address.rpartition("@")[2], address))
+        is_wrong = is_wrong or check in ("dmarc=fail", "spf=fail", "spf=softfail")
+    return fine, is_wrong
+
+
+def came_through(message, group):
+    """Whether Gmail got a message from this group. List-ID and the others that a group writes don't prove it"""
+    name, _, domain = group.partition("@")
+    fine, _ = checks_in(values_of(message, "authentication-results")[:1])
+    return any(check == "spf" and there == domain and address.startswith(f"{name}+bnc") for check, there, address in fine)
+
+
+def sender_of(message, group):
+    """Return the address of who wrote a message, and whether that is proven: True, False, or None if Google doesn't say anything about it"""
+    email = parseaddr(headers_of(message).get("from", ""))[1].lower()
+    if came_through(message, group):
+        values = values_of(message, "x-original-authentication-results")
+        if email == group:  # it does that for who doesn't allow others to send in their name
+            senders = values_of(message, "x-original-sender")
+            email = parseaddr(senders[0])[1].lower() if senders else ""
+            if len(senders) != 1:
+                return email, False
+        if not values:  # as for a post on the web site of the group
+            return email, None
+    else:
+        values = values_of(message, "authentication-results")[:1]
+    fine, is_wrong = checks_in(values)
+    domain = email.partition("@")[2]
+    if any(there == domain or domain.endswith("." + there) or there.endswith("." + domain) for _, there, _ in fine):
+        return email, True
+    # nobody has seen yet what Google writes about the mails inside of a school
+    return email, None if domain == group.partition("@")[2] and not is_wrong else False
+
+
 def titles_in(subject):
     """Yield what can be the title of the discussion: without more and more of what programs, and groups, put in front of it"""
     subject, longer = " ".join(subject.split()).lower(), None
@@ -344,7 +397,7 @@ def ids_in(headers, *names):
     return re.findall(r"<[^<>\s]+>", " ".join(headers.get(name, "") for name in names))
 
 
-def find_topics(messages, threads):
+def find_topics(messages, threads, group):
     """Yield each message with its headers, and the ids of the discussions that it can be part of: the one of what it answers, or else
     what has the same subject"""
     known = {thread["message"]: {id} for id, thread in threads.items()}
@@ -356,7 +409,7 @@ def find_topics(messages, threads):
         headers = headers_of(message)
         id = next(iter(ids_in(headers, "message-id")), message["id"])
         # somebody can send the same one again, to the group
-        if id not in waiting or "list-id" in headers and "list-id" not in waiting[id][1]:
+        if id not in waiting or came_through(message, group) and not came_through(waiting[id][0], group):
             waiting[id] = message, headers
 
     def topics_of(id):
@@ -383,35 +436,44 @@ def read_entries(topic):
     if not threads.get(topic.id):
         raise CourseError(f"the discussion {topic.title} was not posted, so nobody could answer it. uncanvas-sak sync posts it when it is available")
     people = course.gradebook.people()
-    entries, unknown, direct, unclear = [], set(), set(), set()
+    entries, unknown, direct, unclear, unproven, unchecked = [], set(), set(), set(), set(), set()
     start = int(parse_utc(threads[topic.id]["posted"]).timestamp()) - 60
     messages = []
     for id in client.find_threads(f"{{list:{address} to:{address} cc:{address}}} after:{start}", everywhere=True):
         if id not in course.mails:
             course.mails[id] = client.read_messages(id)
         messages += course.mails[id]
-    for message, headers, topics in find_topics(messages, threads):
+    for message, headers, topics in find_topics(messages, threads, address):
         if "SENT" in message.get("labelIds", []) or topic.id not in topics:
             continue
-        is_from_group = address.replace("@", ".") in headers.get("list-id", "").lower()
-        # From can have the address of the group
-        email = parseaddr(is_from_group and headers.get("x-original-sender") or headers.get("from", ""))[1].lower()
+        email, is_proven = sender_of(message, address)
         # Gmail only keeps one of two copies, which can be the one that didn't come through the group
-        if not is_from_group and address not in [to.lower() for _, to in getaddresses([headers.get("to", ""), headers.get("cc", "")])]:
+        if not came_through(message, address) and address not in [
+                to.lower() for _, to in getaddresses([headers.get("to", ""), headers.get("cc", "")])]:
             direct.add(email)
             continue
         if email not in people:
             unknown.add(email)
             continue
+        if is_proven is False:
+            unproven.add(email)
+            continue
         if len(topics) > 1:
             unclear.add(email)
             continue
+        if is_proven is None:
+            unchecked.add(email)
         entries.append({"id": message["id"], "user_id": email, "user_name": people[email].name, "created_at": date_of(message),
                         "message": own_text(message["payload"])})
     if direct:
         warn(f"these answered {topic.title} only to you, which doesn't count, because the others can't see it: {', '.join(sorted(direct))}")
     if unknown:
         warn(f"{topic.title} has posts of who is not in the Roster: {', '.join(sorted(unknown))}")
+    if unproven:
+        warn(f"{topic.title} has posts that may not be from who they say, so they don't count. look at the ones of {', '.join(sorted(unproven))}")
+    if unchecked:
+        warn(f"Google doesn't say whether these posts in {topic.title} are really from who they say. they count, but look at the ones of "
+             f"{', '.join(sorted(unchecked))}")
     if unclear:
         warn(f"more than one discussion is called {topic.title}, and these have posts that don't say which one they are for, so they don't count: "
              f"{', '.join(sorted(unclear))}")

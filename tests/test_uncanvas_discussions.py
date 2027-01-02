@@ -16,7 +16,7 @@ from canvas_sak.uncanvas.discussions import decode, own_text
 from canvas_sak.uncanvas.gradebook import ROSTER
 from canvas_sak.uncanvas.site import build_site
 from canvas_sak.uncanvas.sync import sync
-from tests.fake_google import payload_of
+from tests.fake_google import checked, payload_of
 from tests.local_course import LocalCourse
 from tests.test_uncanvas_gradebook import ROSTER_ROWS, command, course, fake, fill, run, scores  # noqa: F401, two are fixtures
 
@@ -512,7 +512,11 @@ class TestGrades:
         discuss()
         for email, name in (ANN, "Cc"), (BOB, "To"):
             fake.reply(email, at(-2), TEXT, is_direct=True, subject=f"from {email}")
-            fake.mails[-1]["payload"]["headers"] += [{"name": name, "value": f"x@school.test, Class <{GROUP.upper()}>"}]
+            value = f"x@school.test, Class <{GROUP.upper()}>"
+            if name == "To":
+                set_header(fake.mails[-1], name, value)
+            else:
+                fake.mails[-1]["payload"]["headers"] += [{"name": name, "value": value}]
         fake.reply(CY, at(-2), TEXT, is_direct=True)
         output = command(course, grade_discussion, "Week", "--no-dryrun").output
         assert grades(course) == {"Ann": 1, "Bob": 1, "=Cy(1)": 0}
@@ -590,6 +594,108 @@ class TestGrades:
 QUOTE = "On Fri, Jan 1, 2027 at 3:04 PM Ann Ames <ann@school.test> wrote:"
 FOOTER = ("-- \nYou received this message because you are subscribed to the Google Groups \"cs-1\" group.\nTo unsubscribe from this group and stop "
           "receiving emails from it, send an email to cs-1+unsubscribe@school.edu.\nTo view this discussion visit https://groups.google.com/a/b.\n")
+
+
+class TestSenders:
+    """every line of a mail can be made up by who sends it, but not the one of Gmail, which is above them"""
+
+    def grade(self, course):
+        output = command(course, grade_discussion, "Week", "--no-dryrun").output
+        return {name: grade for name, grade in grades(course).items() if grade}, output
+
+    def add(self, mail, **headers):
+        """at the end, as who sends it can only write something below what Gmail writes"""
+        mail["payload"]["headers"] += [{"name": name.replace("_", "-"), "value": value} for name, value in headers.items()]
+
+    @pytest.mark.parametrize("is_to_group", [True, False])
+    def test_who_pretends_to_be_the_group(self, fake, course, discuss, is_to_group):
+        discuss()
+        mail = fake.mails[fake.reply(BOB, at(-2), TEXT, is_direct=True)]
+        name, _, domain = GROUP.partition("@")
+        self.add(mail, List_ID=f"<{name}.{domain}>", X_Original_Sender=ANN, X_Original_Authentication_Results=checked(ANN),
+                 Authentication_Results=checked(GROUP, envelope=f"{name}+bncBC1@{domain}"), Return_Path=f"<{name}+bncBC1@{domain}>")
+        if is_to_group:
+            set_header(mail, "To", GROUP)
+        graded, output = self.grade(course)
+        assert graded == ({"Bob": 1} if is_to_group else {}) and ("only to you" in output and BOB in output) != is_to_group
+        assert ANN.lower() not in output
+
+    @pytest.mark.parametrize("envelope", [GROUP.replace("@", "+bnc1@") + ".evil.test", "x" + GROUP.replace("@", "+bnc1@"), GROUP,
+                                          f'"a; spf=pass smtp.mailfrom={GROUP.replace("@", "+bnc1@")} b"@evil.test'])
+    def test_envelope_like_the_one_of_the_group(self, fake, course, discuss, envelope):
+        discuss()
+        mail = fake.mails[fake.reply(ANN, at(-2), TEXT)]
+        set_header(mail, "Authentication-Results", checked("bob@evil.test", envelope=envelope))
+        assert self.grade(course)[0] == {}
+
+    def test_envelope_that_is_made_up(self, fake, course, discuss):
+        discuss()
+        mail = fake.mails[fake.reply(ANN, at(-2), TEXT)]
+        set_header(mail, "Authentication-Results", checked("bob@evil.test", "softfail", envelope=GROUP.replace("@", "+bnc1@")))
+        assert self.grade(course)[0] == {}
+
+    @pytest.mark.parametrize("is_direct", [True, False])
+    @pytest.mark.parametrize("result", ["fail", "softfail", "none"])
+    def test_made_up_address(self, fake, course, discuss, is_direct, result):
+        """the group passes it on too"""
+        discuss()
+        mail = fake.mails[fake.reply(ANN, at(-2), TEXT, is_direct=is_direct, result=result)]
+        set_header(mail, "To", GROUP)
+        self.add(mail, Authentication_Results=checked(ANN))
+        graded, output = self.grade(course)
+        assert graded == {} and "may not be from" in output and ANN.lower() in output
+
+    def test_other_domain(self, fake, course, discuss):
+        """Bob is who he says, but not Ann"""
+        discuss()
+        for is_direct in True, False:
+            mail = fake.mails[fake.reply(ANN, at(-2), TEXT, is_direct=is_direct)]
+            set_header(mail, "To", GROUP)
+            set_header(mail, "Authentication-Results" if is_direct else "X-Original-Authentication-Results", checked("bob@other.test"))
+        graded, output = self.grade(course)
+        assert graded == {} and "may not be from" in output and ANN.lower() in output
+
+    def test_second_original_sender(self, fake, course, discuss):
+        """nobody knows which one is from the group"""
+        discuss()
+        self.add(fake.mails[fake.reply(BOB, at(-2), TEXT)], X_Original_Sender=ANN)
+        graded, output = self.grade(course)
+        assert graded == {} and "may not be from" in output
+
+    def test_sender_that_the_group_shows(self, fake, course, discuss):
+        """it only replaces the one of who doesn't allow others to send in their name"""
+        discuss()
+        mail = fake.mails[fake.reply(BOB, at(-2), TEXT)]
+        set_header(mail, "From", f"Bob <{BOB}>")
+        set_header(mail, "X-Original-Sender", ANN)
+        assert self.grade(course)[0] == {"Bob": 1}
+
+    @pytest.mark.parametrize("result, is_direct, counts", [
+        ("pass", False, True), ("none", False, True), ("none", True, True), ("fail", False, False), ("softfail", True, False)])
+    def test_address_at_the_school(self, fake, course, discuss, result, is_direct, counts):
+        """nobody has seen yet what Google writes for these, so without a clear result they count, but are listed"""
+        fill(course, ROSTER, [["Ann", "ann@school.edu"]])
+        discuss()
+        set_header(fake.mails[fake.reply("ann@school.edu", at(-2), TEXT, is_direct=is_direct, result=result)], "To", GROUP)
+        graded, output = self.grade(course)
+        assert graded == ({"Ann": 1} if counts else {})
+        assert ("ann@school.edu" in output) == (result != "pass") and ("may not be from" in output) == (not counts)
+
+    def test_post_on_the_web_site_of_the_group(self, fake, course, discuss):
+        """which is no mail, so there may be nothing to check"""
+        discuss()
+        mail = fake.mails[fake.reply(ANN, at(-2), TEXT)]
+        mail["payload"]["headers"] = [h for h in mail["payload"]["headers"] if h["name"] != "X-Original-Authentication-Results"]
+        graded, output = self.grade(course)
+        assert graded == {"Ann": 1} and ANN.lower() in output and "may not be from" not in output
+
+    def test_normal_answers(self, fake, course, discuss):
+        """say nothing about it"""
+        discuss()
+        fake.reply(ANN, at(-2), TEXT)
+        set_header(fake.mails[fake.reply(BOB, at(-2), TEXT, is_direct=True)], "To", GROUP)
+        graded, output = self.grade(course)
+        assert graded == {"Ann": 1, "Bob": 1} and ANN.lower() not in output and BOB not in output
 
 
 class TestOwnText:

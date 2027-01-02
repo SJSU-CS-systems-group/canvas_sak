@@ -110,6 +110,14 @@ def payload_of(message):
     return {**payload, "body": {"data": base64.urlsafe_b64encode(message.get_payload(decode=True)).decode().rstrip("=")}}
 
 
+def checked(email, result="pass", envelope=None):
+    """Return what Gmail writes about who sent a message"""
+    domain, envelope = email.partition("@")[2], envelope or email
+    return (f"mx.google.com;       dkim={result} header.i=@{domain} header.s=google header.b=oQqOFZsh;       arc=pass (i=1);       spf={result} "
+            f"(google.com: domain of {envelope.lower()} designates 209.85.220.41 as permitted sender) smtp.mailfrom={envelope};       dmarc={result} "
+            f"(p=NONE sp=QUARANTINE dis=NONE) header.from={domain};       dara=neutral header.i=@school.edu")
+
+
 class FakeGoogle:
     def __init__(self, email="prof@school.edu", groups=("staff@school.edu",)):
         self.email = email
@@ -598,20 +606,25 @@ class FakeGoogle:
                            "message_id": message["Message-ID"], "subject": message["Subject"], "to": message["To"]})
         return id
 
-    def reply(self, sender, time, text, html=None, number=0, subject=None, is_linked=True, is_direct=False, labels=("INBOX",)):
+    def reply(self, sender, time, text, html=None, number=0, subject=None, is_linked=True, is_direct=False, labels=("INBOX",), result="pass"):
         """Somebody answers the message with this number. is_linked is whether their program says which one it is, and is_direct
-        whether it only goes to the instructor, and not through the group. returns the number of the new one"""
+        whether it only goes to the instructor, and not through the group. result is the one of Google's check of the sender.
+        returns the number of the new one"""
         original = self.mails[number]
         message = email.message.EmailMessage()
+        name, _, domain = original["to"].partition("@")
+        # Gmail writes its own at the top
+        message["Authentication-Results"] = checked(sender, result) if is_direct else checked(
+            original["to"], envelope=f"{name}+bncBCXKBSWT7APBBRHP4DMQMGQE24FV4FY@{domain}")
         message["Subject"] = subject or "Re: " + original["subject"]
         message["To"] = self.email if is_direct else original["to"]
         if is_direct:
             message["From"] = f"Somebody <{sender}>"
         else:
-            name, _, domain = original["to"].partition("@")
             # as for the schools that don't allow others to send in their name
             message["From"] = f"'Somebody' via {name} <{original['to']}>"
             message["X-Original-Sender"] = sender
+            message["X-Original-Authentication-Results"] = checked(sender, result)
             message["List-ID"] = f"<{name}.{domain}>"
         if is_linked:
             message["References"] = f"<other@mail.test> {original['message_id']}"

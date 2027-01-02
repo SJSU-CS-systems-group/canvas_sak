@@ -229,6 +229,9 @@ stays. to let somebody else in, put them in the `Roster` as an `Observer`.
 - a post counts if the whole group got it, and if google had it before the due date of the student's section. who still has time gets no
   grade yet. the command lists who answered only to you without a new subject, and who used an address that is not in the `Roster`
 - text that somebody only quotes, and signatures, don't count
+- anybody can write the address of somebody else into a mail. so a post only counts if google has checked who sent it, and the command lists
+  the ones that fail. if google doesn't say anything about it, which can happen for posts on the web site of the group and for addresses of
+  your school, the post counts, but the command lists it too
 
 some things to know:
 
