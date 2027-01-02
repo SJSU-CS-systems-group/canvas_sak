@@ -83,6 +83,17 @@ jobs:
           /tmp/clean/bin/canvas-sak --help
           /tmp/clean/bin/python -c "import canvas_sak.core, canvas_sak.canvas_sak"
 
+      - name: install uncanvas-sak, which is a package of its own
+        # its canvas-sak is the one from above, and not the one on pypi
+        run: |
+          python -m build --outdir /tmp/uncanvas-dist packages/uncanvas-sak
+          python -m venv /tmp/uncanvas
+          /tmp/uncanvas/bin/pip install "$(ls $PWD/dist/*.whl)[uncanvas]" /tmp/uncanvas-dist/*.whl
+          cd /tmp
+          /tmp/uncanvas/bin/uncanvas-sak --version
+          /tmp/uncanvas/bin/uncanvas-sak sync --help
+          test ! -e /tmp/clean/bin/uncanvas-sak
+
       - name: build the web site of a course with only the site extra
         # as the workflow of a course does it. the style sheet has to be in the wheel
         working-directory: /tmp
@@ -90,7 +101,7 @@ jobs:
           python -m venv /tmp/site
           /tmp/site/bin/pip install "$(ls $GITHUB_WORKSPACE/dist/*.whl)[site]"
           mkdir course && printf 'id: 1\nname: C\nnext_id: 1\n' > course/course.yml
-          /tmp/site/bin/uncanvas-sak build-site course _site
+          /tmp/site/bin/python -m canvas_sak.uncanvas_sak build-site course _site
           test -s _site/index.html && test -s _site/style.css
 
       - name: check the sdist is complete enough to build from

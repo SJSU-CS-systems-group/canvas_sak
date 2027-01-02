@@ -23,13 +23,8 @@ with the one that runs `uncanvas-sak` doesn't count as an answer.
 
 ## before you start
 
-- install it from github, because the version on pypi (1.10.0) doesn't have it yet:
-
-  ```bash
-  pipx install 'canvas-sak[uncanvas] @ git+https://github.com/SJSU-CS-systems-group/canvas_sak'
-  ```
-
-  if `canvas-sak` is installed with pipx already, add `--force`
+- install it with `pipx install uncanvas-sak`, or `pip install uncanvas-sak`. it is a package of its own, and can be there together
+  with `canvas-sak`
 - log in to github with `gh auth login`
 - you need an organization on github that has the team plan, because the free plan can't have a web
   site for a private repo. teachers get the team plan for free from

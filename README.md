@@ -23,8 +23,9 @@ two years from now.
 
 **no canvas?** `uncanvas-sak` has the same commands for a course that isn't in canvas: the
 content is in a private repo on github with a public web site, and google has the grades,
-quizzes, discussions, and the calendar. it is new, and not in the version on pypi yet. see
-[run a course without canvas](docs/how-to/course-on-github.md).
+quizzes, discussions, and the calendar. it is new, and has a package of its own:
+`pip install uncanvas-sak`. see [run a course without
+canvas](docs/how-to/course-on-github.md).
 
 ▶️ **[see what every command does, without installing anything](docs/reference/commands.md)** —
 generated from the tool itself

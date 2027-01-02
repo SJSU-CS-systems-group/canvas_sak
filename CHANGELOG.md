@@ -6,8 +6,8 @@
   files and the habits still work if a course has to leave canvas. the content is in a private repo on github with a
   public web site, and google has the rest: a sheet with the grades, forms for quizzes and for what
   students hand in, a group for discussions and the mail about announcements, and a calendar. it has three
-  commands of its own: `create-course`, `sync`, and `build-site`. install it with the extra `uncanvas`, and
-  see the how-to guide "run a course without canvas". `canvas-sak` needs nothing new
+  commands of its own: `create-course`, `sync`, and `build-site`. it is a package of its own, `pip install
+  uncanvas-sak`, so `canvas-sak` needs nothing new. see the how-to guide "run a course without canvas"
 - `grade-discussion` uses the due date of each student, because a section can have its own. it used the one
   of the assignment for everybody. who still has time gets no grade yet, and a discussion
   without a due date can be graded

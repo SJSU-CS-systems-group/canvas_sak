@@ -1,0 +1,35 @@
+# the package on PyPI that has the command uncanvas-sak. all of the code is in canvas-sak, which has the same version
+[build-system]
+requires = ["setuptools>=77", "wheel>=0.40"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "uncanvas-sak"
+version = "1.10.0"
+description = "The commands of canvas-sak for a course without Canvas, on GitHub and Google"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Unlicense"
+authors = [{ name = "Benjamin Reed" }]
+keywords = ["canvas", "lms", "teaching", "grading", "education", "cli", "github-pages", "google-forms"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Education",
+    "Programming Language :: Python :: 3",
+    "Topic :: Education",
+    "Topic :: Utilities",
+]
+dependencies = ["canvas-sak[uncanvas]==1.10.0"]
+
+[project.urls]
+Documentation = "https://github.com/SJSU-CS-systems-group/canvas_sak/blob/main/docs/how-to/course-on-github.md"
+Source = "https://github.com/SJSU-CS-systems-group/canvas_sak"
+Changelog = "https://github.com/SJSU-CS-systems-group/canvas_sak/blob/main/CHANGELOG.md"
+Issues = "https://github.com/SJSU-CS-systems-group/canvas_sak/issues"
+
+[project.scripts]
+uncanvas-sak = "canvas_sak.uncanvas_sak:main"
+
+[tool.setuptools]
+packages = []

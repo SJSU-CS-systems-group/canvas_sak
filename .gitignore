@@ -14,7 +14,9 @@ __pycache__/
 
 # Build artifacts - never commit these
 /build/
+/packages/*/build/
 /dist/
+/packages/*/dist/
 *.egg-info/
 
 # Test and tool caches

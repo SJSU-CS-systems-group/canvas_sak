@@ -54,6 +54,7 @@ canvas_sak/core.py          canvas api helpers shared across commands
 canvas_sak/commands/*.py    one file per subcommand
 canvas_sak/uncanvas_sak.py  the entry point of uncanvas-sak, which runs the same subcommands
 canvas_sak/uncanvas/        what it uses instead of canvas: github and google
+packages/uncanvas-sak/      the package on pypi that has the command uncanvas-sak
 canvas_sak/host.py          lets uncanvas-sak replace the calls that canvasapi doesn't have
 tests/test_*.py             one file per subcommand, canvas api mocked out
 tests/fake_*.py             a course, github, and google for the tests
@@ -91,16 +92,17 @@ release artifacts.
 to cut a release:
 
 ```bash
-# 1. bump version in pyproject.toml
+# 1. bump version in pyproject.toml, and both versions in packages/uncanvas-sak/pyproject.toml
 # 2. move the CHANGELOG "## Unreleased" entries under the new version + date
 git commit -am "Release vX.Y.Z"
 rm -rf dist/ build/           # stale artifacts here will break the upload
 python -m build
+python -m build --outdir dist packages/uncanvas-sak
 twine check dist/*
 twine upload dist/*
 # verify what you actually published, not what you built:
-python -m venv /tmp/v && /tmp/v/bin/pip install --no-cache-dir canvas-sak==X.Y.Z
-cd /tmp && /tmp/v/bin/canvas-sak --version
+python -m venv /tmp/v && /tmp/v/bin/pip install --no-cache-dir uncanvas-sak==X.Y.Z
+cd /tmp && /tmp/v/bin/canvas-sak --version && /tmp/v/bin/uncanvas-sak --version
 git push
 ```
 
@@ -116,6 +118,10 @@ same methods and attributes. so:
 - a parameter that is only there for compatibility with canvas gets a comment that says so
 
 nothing in the tests talks to github or google, so you need no account for either.
+
+on pypi it is a package of its own. `packages/uncanvas-sak/` only has the command, and needs the
+`canvas-sak` with the same version, which has all of the code. to get the command in your
+environment: `.venv/bin/pip install -e '.[uncanvas]' -e packages/uncanvas-sak`
 
 ## two conventions that are easy to miss
 

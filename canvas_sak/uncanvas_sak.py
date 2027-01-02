@@ -114,7 +114,7 @@ def main():
     try:
         program = make_program(host)
     except ImportError as e:
-        canvas_sak.core.error(f"{e.name} is missing. install it with: pip install 'canvas-sak[uncanvas]'")
+        canvas_sak.core.error(f"{e.name} is missing. install it with: pip install uncanvas-sak")
         sys.exit(2)
     program(prog_name="uncanvas-sak")
 

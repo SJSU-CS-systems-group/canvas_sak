@@ -103,7 +103,7 @@ def libraries():
         from google.oauth2.credentials import Credentials
         from google_auth_oauthlib.flow import InstalledAppFlow
     except ImportError:
-        raise GoogleError("the google libraries are missing. install them with: pip install 'canvas-sak[uncanvas]'")
+        raise GoogleError("the google libraries are missing. install them with: pip install uncanvas-sak")
     return SimpleNamespace(AuthorizedSession=AuthorizedSession, Credentials=Credentials, InstalledAppFlow=InstalledAppFlow)
 
 
