@@ -16,7 +16,7 @@ from canvas_sak.uncanvas.discussions import decode, own_text
 from canvas_sak.uncanvas.gradebook import ROSTER
 from canvas_sak.uncanvas.site import build_site
 from canvas_sak.uncanvas.sync import sync
-from tests.fake_google import payload_of
+from tests.fake_google import checked, payload_of
 from tests.local_course import LocalCourse
 from tests.test_uncanvas_gradebook import ROSTER_ROWS, command, course, fake, fill, run, scores  # noqa: F401, two are fixtures
 
@@ -512,7 +512,11 @@ class TestGrades:
         discuss()
         for email, name in (ANN, "Cc"), (BOB, "To"):
             fake.reply(email, at(-2), TEXT, is_direct=True, subject=f"from {email}")
-            fake.mails[-1]["payload"]["headers"] += [{"name": name, "value": f"x@school.test, Class <{GROUP.upper()}>"}]
+            value = f"x@school.test, Class <{GROUP.upper()}>"
+            if name == "To":
+                set_header(fake.mails[-1], name, value)
+            else:
+                fake.mails[-1]["payload"]["headers"] += [{"name": name, "value": value}]
         fake.reply(CY, at(-2), TEXT, is_direct=True)
         output = command(course, grade_discussion, "Week", "--no-dryrun").output
         assert grades(course) == {"Ann": 1, "Bob": 1, "=Cy(1)": 0}
@@ -592,6 +596,227 @@ FOOTER = ("-- \nYou received this message because you are subscribed to the Goog
           "receiving emails from it, send an email to cs-1+unsubscribe@school.edu.\nTo view this discussion visit https://groups.google.com/a/b.\n")
 
 
+class TestSenders:
+    """every line of a mail can be made up by who sends it, but not the one of Gmail, which is above them"""
+
+    def grade(self, course):
+        output = command(course, grade_discussion, "Week", "--no-dryrun").output
+        return {name: grade for name, grade in grades(course).items() if grade}, output
+
+    def add(self, mail, **headers):
+        """at the end, as who sends it can only write something below what Gmail writes"""
+        mail["payload"]["headers"] += [{"name": name.replace("_", "-"), "value": value} for name, value in headers.items()]
+
+    @pytest.mark.parametrize("is_to_group", [True, False])
+    def test_who_pretends_to_be_the_group(self, fake, course, discuss, is_to_group):
+        discuss()
+        mail = fake.mails[fake.reply(BOB, at(-2), TEXT, is_direct=True)]
+        name, _, domain = GROUP.partition("@")
+        self.add(mail, List_ID=f"<{name}.{domain}>", X_Original_Sender=ANN, X_Original_Authentication_Results=checked(ANN),
+                 Authentication_Results=checked(GROUP, envelope=f"{name}+bncBC1@{domain}"), Return_Path=f"<{name}+bncBC1@{domain}>")
+        if is_to_group:
+            set_header(mail, "To", GROUP)
+        graded, output = self.grade(course)
+        assert graded == ({"Bob": 1} if is_to_group else {}) and ("only to you" in output and BOB in output) != is_to_group
+        assert ANN.lower() not in output
+
+    @pytest.mark.parametrize("envelope", [GROUP.replace("@", "+bnc1@") + ".evil.test", "x" + GROUP.replace("@", "+bnc1@"), GROUP,
+                                          f'"a; spf=pass smtp.mailfrom={GROUP.replace("@", "+bnc1@")} b"@evil.test'])
+    def test_envelope_like_the_one_of_the_group(self, fake, course, discuss, envelope):
+        discuss()
+        mail = fake.mails[fake.reply(ANN, at(-2), TEXT)]
+        set_header(mail, "Authentication-Results", checked("bob@evil.test", envelope=envelope))
+        assert self.grade(course)[0] == {}
+
+    def test_envelope_that_is_made_up(self, fake, course, discuss):
+        discuss()
+        mail = fake.mails[fake.reply(ANN, at(-2), TEXT)]
+        set_header(mail, "Authentication-Results", checked("bob@evil.test", "softfail", envelope=GROUP.replace("@", "+bnc1@")))
+        assert self.grade(course)[0] == {}
+
+    @pytest.mark.parametrize("is_direct", [True, False])
+    @pytest.mark.parametrize("result", ["fail", "softfail", "none"])
+    def test_made_up_address(self, fake, course, discuss, is_direct, result):
+        """the group passes it on too"""
+        discuss()
+        mail = fake.mails[fake.reply(ANN, at(-2), TEXT, is_direct=is_direct, result=result)]
+        set_header(mail, "To", GROUP)
+        self.add(mail, Authentication_Results=checked(ANN))
+        graded, output = self.grade(course)
+        assert graded == {} and "may not be from" in output and ANN.lower() in output
+
+    def test_other_domain(self, fake, course, discuss):
+        """Bob is who he says, but not Ann"""
+        discuss()
+        for is_direct in True, False:
+            mail = fake.mails[fake.reply(ANN, at(-2), TEXT, is_direct=is_direct)]
+            set_header(mail, "To", GROUP)
+            set_header(mail, "Authentication-Results" if is_direct else "X-Original-Authentication-Results", checked("bob@other.test"))
+        graded, output = self.grade(course)
+        assert graded == {} and "may not be from" in output and ANN.lower() in output
+
+    @pytest.mark.parametrize("server, counts", [
+        ("gmr-mx.google.com", True), ("mx.google.com", True), ("mr.google.com", True), ("mx.google.com.evil.test", False),
+                                                ("evil-mx.google.com", False)])
+    def test_other_servers_of_google(self, fake, course, discuss, server, counts):
+        """groups can have their own"""
+        discuss()
+        set_header(fake.mails[fake.reply(ANN, at(-2), TEXT)], "X-Original-Authentication-Results", checked(ANN).replace("mx.google.com", server))
+        graded, output = self.grade(course)
+        assert graded == ({"Ann": 1} if counts else {}) and (ANN.lower() in output) != counts
+
+    @pytest.mark.parametrize("results, counts", [
+        ("dkim=pass header.i=@students.school.test; spf=pass smtp.mailfrom=x@students.school.test; dmarc=fail header.from=school.test", False),
+        ("dkim=pass header.i=@school.test; spf=softfail smtp.mailfrom=x@other.test; dmarc=pass header.from=school.test", True),
+        ("dkim=pass header.i=@school.test; spf=fail smtp.mailfrom=x@other.test", True),
+        ("dkim=pass header.i=@students.school.test; spf=none smtp.mailfrom=x@other.test", True),
+        ('dkim=fail reason="signature; verification (failed)" header.i=@other.test; spf=pass smtp.mailfrom=ann@school.test', True),
+        ('dkim=fail reason="bad \\"v\\" tag" header.i=@other.test; spf=pass smtp.mailfrom=ann@school.test', True),
+        ('spf=pass smtp.mailfrom="a; dkim=pass header.i=@school.test"@other.test', False), ('spf=pass smtp.mailfrom="ann@school.test', False),
+        ('spf=pass smtp.mailfrom="a\\"; dkim=pass header.i=@school.test; b=\\""@other.test', False),
+        ("dkim=fail header.i=@school.test; spf=pass smtp.mailfrom=ann@school.test", True), ("dkim=pass header.i=@other.test", False)])
+    def test_results_that_differ(self, fake, course, discuss, results, counts):
+        """the one of dmarc is about the address that the others see. a domain doesn't have to have it"""
+        discuss()
+        set_header(fake.mails[fake.reply(ANN, at(-2), TEXT)], "X-Original-Authentication-Results", f"mx.google.com; {results}")
+        assert self.grade(course)[0] == ({"Ann": 1} if counts else {})
+
+    @pytest.mark.parametrize("is_direct", [True, False])
+    def test_results_in_quotes(self, fake, course, discuss, is_direct):
+        """a value with one of some characters has to have them"""
+        discuss()
+        mail = fake.mails[fake.reply(ANN, at(-2), TEXT, is_direct=is_direct)]
+        set_header(mail, "To", GROUP)
+        for header in mail["payload"]["headers"]:
+            if header["name"].endswith("Authentication-Results"):
+                header["value"] = header["value"].replace("header.b=oQqOFZsh", 'header.b="oQ/OF+="')
+        graded, output = self.grade(course)
+        assert graded == {"Ann": 1} and ANN.lower() not in output
+
+    def test_second_original_sender(self, fake, course, discuss):
+        """nobody knows which one is from the group"""
+        discuss()
+        self.add(fake.mails[fake.reply(BOB, at(-2), TEXT)], X_Original_Sender=ANN)
+        graded, output = self.grade(course)
+        assert graded == {} and "may not be from" in output
+
+    def test_sender_that_the_group_shows(self, fake, course, discuss):
+        """it only replaces the one of who doesn't allow others to send in their name"""
+        discuss()
+        mail = fake.mails[fake.reply(BOB, at(-2), TEXT)]
+        set_header(mail, "From", f"Bob <{BOB}>")
+        set_header(mail, "X-Original-Sender", ANN)
+        assert self.grade(course)[0] == {"Bob": 1}
+
+    @pytest.mark.parametrize("result, is_direct, counts", [
+        ("pass", False, True), ("none", False, True), ("none", True, True), ("fail", False, False), ("softfail", True, False)])
+    def test_address_at_the_school(self, fake, course, discuss, result, is_direct, counts):
+        """nobody has seen yet what Google writes for these, so without a clear result they count, but are listed"""
+        fill(course, ROSTER, [["Ann", "ann@school.edu"]])
+        discuss()
+        set_header(fake.mails[fake.reply("ann@school.edu", at(-2), TEXT, is_direct=is_direct, result=result)], "To", GROUP)
+        graded, output = self.grade(course)
+        assert graded == ({"Ann": 1} if counts else {})
+        assert ("ann@school.edu" in output) == (result != "pass") and ("may not be from" in output) == (not counts)
+
+    @pytest.mark.parametrize("is_direct", [True, False])
+    @pytest.mark.parametrize("results", [
+        checked("bob@other.test").replace("dmarc=pass", "dmarc=none"), "mx.google.com; dkim=fail header.i=@school.edu; spf=none smtp.mailfrom=x@other.test",
+        "mx.google.com; dkim=none; spf=softfail smtp.mailfrom=ann@school.edu",
+        "mx.google.com; dkim=neutral (body hash did not verify) header.i=@school.edu; spf=none smtp.mailfrom=ann@school.edu",
+        "mx.google.com; spf=permerror smtp.mailfrom=ann@school.edu", "mx.google.com; spf=none (no SPF) smtp.mailfrom=x@other.test; dmarc=none",
+        "mr.google.com; dkim=pass header.i=@other-edu.20230601.gappssmtp.com", "mx.google.com; dkim=pass header.i=@school-edu.gappssmtp.com.other.test"])
+    @pytest.mark.parametrize("email", ["ann@school.edu", "ann@my.school.edu"])
+    def test_address_at_the_school_from_outside(self, fake, course, discuss, is_direct, results, email):
+        """a school doesn't have to have DMARC. then the results are only about the real sender"""
+        fill(course, ROSTER, [["Ann", email]])
+        discuss()
+        mail = fake.mails[fake.reply(email, at(-2), TEXT, is_direct=is_direct)]
+        set_header(mail, "To", GROUP)
+        set_header(mail, "Authentication-Results" if is_direct else "X-Original-Authentication-Results", results)
+        graded, output = self.grade(course)
+        assert graded == {} and "may not be from" in output and email in output
+
+    @pytest.mark.parametrize("results", ["mx.google.com; arc=none", "mx.google.com; dkim=none; spf=none smtp.mailfrom=ann@school.edu; dmarc=none"])
+    @pytest.mark.parametrize("email", ["ann@school.edu", "ann@my.school.edu"])
+    def test_address_at_the_school_without_results(self, fake, course, discuss, results, email):
+        """students can have a part of the school's domain"""
+        fill(course, ROSTER, [["Ann", email]])
+        discuss()
+        set_header(fake.mails[fake.reply(email, at(-2), TEXT)], "X-Original-Authentication-Results", results)
+        graded, output = self.grade(course)
+        assert graded == {"Ann": 1} and email in output and "may not be from" not in output
+
+    @pytest.mark.parametrize("email", ["ann@school.edu", "ann@my.school.edu"])
+    def test_mail_inside_of_the_school(self, fake, course, discuss, email):
+        """which Gmail may not check at all"""
+        fill(course, ROSTER, [["Ann", email]])
+        discuss()
+        mail = fake.mails[fake.reply(email, at(-2), TEXT, is_direct=True)]
+        set_header(mail, "To", GROUP)
+        mail["payload"]["headers"] = [h for h in mail["payload"]["headers"] if h["name"] != "Authentication-Results"]
+        graded, output = self.grade(course)
+        assert graded == {"Ann": 1} and email in output and "may not be from" not in output
+
+    @pytest.mark.parametrize("is_direct", [True, False])
+    @pytest.mark.parametrize("email", ["ann@school.edu", "ann@my.school.edu", "ann@other.test"])
+    def test_signature_of_google_for_a_school(self, fake, course, discuss, email, is_direct):
+        """it uses a domain of its own for who hasn't set up a key"""
+        fill(course, ROSTER, [["Ann", email]])
+        discuss()
+        mail = fake.mails[fake.reply(email, at(-2), TEXT, is_direct=is_direct)]
+        set_header(mail, "To", GROUP)
+        set_header(mail, "Authentication-Results" if is_direct else "X-Original-Authentication-Results",
+                   f"mr.google.com; dkim=pass header.i=@{email.partition('@')[2].replace('.', '-')}.20230601.gappssmtp.com header.s=20230601")
+        graded, output = self.grade(course)
+        assert graded == {"Ann": 1} and email not in output
+
+    def test_post_on_the_web_site_of_the_group(self, fake, course, discuss):
+        """which is no mail, so there may be nothing to check"""
+        discuss()
+        mail = fake.mails[fake.reply(ANN, at(-2), TEXT)]
+        mail["payload"]["headers"] = [h for h in mail["payload"]["headers"] if h["name"] != "X-Original-Authentication-Results"]
+        graded, output = self.grade(course)
+        assert graded == {"Ann": 1} and ANN.lower() in output and "may not be from" not in output
+
+    @pytest.mark.parametrize("email, result", [(BOB, "pass"), (ANN, "fail")])
+    def test_id_of_somebody_else(self, fake, course, discuss, email, result):
+        """everybody in the group sees the ids. Gmail only has the copy of Ann's answer that was sent directly"""
+        discuss()
+        first = fake.mails[fake.reply(ANN, at(-3), TEXT, is_direct=True, subject="my question")]
+        set_header(first, "To", GROUP)
+        answer = fake.mails[fake.reply(CY, at(-2.5), TEXT, subject="re: my question")]
+        set_header(answer, "References", first["message_id"])
+        set_header(answer, "In-Reply-To", first["message_id"])
+        set_header(fake.mails[fake.reply(email, at(-2), "lunch", subject="lunch", is_linked=False, result=result)], "Message-ID", first["message_id"])
+        graded, _ = self.grade(course)
+        assert graded == {"Ann": 1, "=Cy(1)": 1}
+
+    def test_same_id_by_accident(self, fake, course, discuss):
+        """as some scripts do"""
+        discuss()
+        for email in ANN, BOB:
+            set_header(fake.mails[fake.reply(email, at(-2), TEXT)], "Message-ID", "<1@script.test>")
+        assert self.grade(course)[0] == {"Ann": 1, "Bob": 1}
+
+    def test_group_in_capital_letters(self, fake, course, discuss):
+        """somebody can write it into course.yml by hand"""
+        discuss()
+        course.settings["group"]["address"] = GROUP.upper()
+        course.save_settings()
+        fake.reply(ANN, at(-2), TEXT)
+        graded, output = self.grade(course)
+        assert graded == {"Ann": 1} and ANN.lower() not in output
+
+    def test_normal_answers(self, fake, course, discuss):
+        """say nothing about it"""
+        discuss()
+        fake.reply(ANN, at(-2), TEXT)
+        set_header(fake.mails[fake.reply(BOB, at(-2), TEXT, is_direct=True)], "To", GROUP)
+        graded, output = self.grade(course)
+        assert graded == {"Ann": 1, "Bob": 1} and ANN.lower() not in output and BOB not in output
+
+
 class TestOwnText:
     """quoted text, signatures, and what Google adds are not what the student wrote"""
 
@@ -647,6 +872,14 @@ class TestOwnText:
         part = {"mimeType": "text/plain", "headers": [{"name": "Content-Type", "value": f'text/plain; charset="{charset}"'}],
                 "body": {"data": base64.urlsafe_b64encode(data).decode().rstrip("=")}}
         assert own_text(part) == text
+
+    @pytest.mark.parametrize("charset", ["charset=base64", "charset=hex", "charset=zlib", "charset=quopri", "charset*=base64''AAAA", "charset*=x", "charset="])
+    @pytest.mark.parametrize("data", [b"AAAA\0", b"\xff mine", b"\x1b"])
+    def test_charset_that_is_none(self, charset, data):
+        """one student must not stop the command for all of them"""
+        import base64
+        own_text({"mimeType": "text/plain", "headers": [{"name": "Content-Type", "value": f"text/plain; {charset}"}],
+                  "body": {"data": base64.urlsafe_b64encode(data).decode()}})
 
     @pytest.mark.parametrize("name", ["old.eml", None])
     def test_attached_mail(self, name):

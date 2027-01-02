@@ -49,6 +49,11 @@ API_WAIT = 300
 API_POLL = 10
 
 
+def are_related(domain, other):
+    """Whether two domains are the same, or one is a part of the other, as students.school.edu of school.edu"""
+    return domain == other or domain.endswith("." + other) or other.endswith("." + domain)
+
+
 class GoogleError(click.ClickException):
     """uncertain is whether it might have worked anyway, and disabled whether the API is not turned on"""
 
@@ -483,7 +488,7 @@ class Google:
         def distance(membership):
             """the user can be in groups of other schools too, which have another customer id"""
             domain = membership.get("groupKey", {}).get("id", "").partition("@")[2].lower()
-            return 0 if domain == school else 1 if domain.endswith("." + school) or school.endswith("." + domain) else 2
+            return 0 if domain == school else 1 if are_related(domain, school) else 2
 
         for membership in sorted((m for m in found if distance(m) < 2), key=distance)[:50]:
             try:
