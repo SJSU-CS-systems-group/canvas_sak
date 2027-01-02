@@ -492,26 +492,20 @@ class TestWorkflow:
 
 
 class TestProgram:
-    def test_commands_that_come_later(self, github, uncanvas):
-        code, output = uncanvas("grade-discussion", "CS 1")
-        assert code == 2 and "can't do this yet" in output and not github.calls
+    def test_what_canvasapi_cannot_do(self):
+        """there is another way for all of it. importing the commands fills host_calls"""
+        assert host.host_calls and host.host_calls <= set(dir(uncanvas_sak.Uncanvas))
 
     def test_help(self, uncanvas):
         code, output = uncanvas("--help")
         assert code == 0 and "Usage: uncanvas-sak" in output
         assert "create-course" in output and "build-site" in output
-        listed = {line.split()[0]: line for line in output.splitlines() if line.startswith("  ") and line.strip()}
-        assert "not yet" in listed["grade-discussion"] and "not yet" not in listed["list-courses"]
+        assert "grade-discussion" in output
         assert uncanvas("--version")[1].startswith("uncanvas-sak")
 
     def test_canvas_sak_does_not_have_the_new_commands(self):
         from canvas_sak import core
         assert not {"create-course", "build-site"} & set(core.canvas_sak.commands)
-        assert "not yet" not in str([c.get_short_help_str() for c in core.canvas_sak.commands.values()])
-
-    def test_ready_commands_exist(self):
-        from canvas_sak import core
-        assert uncanvas_sak.READY <= set(core.canvas_sak.commands)
 
     def test_build_site_of_a_course(self, github, uncanvas, course, content, tmp_path):
         """to look at it before it is public"""

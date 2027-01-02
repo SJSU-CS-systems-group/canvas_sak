@@ -311,6 +311,10 @@ def warn_answers(url):
          f"in {url}, and set Release grades to later, or turn off what they can see")
 
 
+def warn_gone_form(name):
+    warn(f"the form of the quiz {name} is gone. if it is in the trash of your Google Drive, restore it")
+
+
 def explain(quiz, changes):
     """Do what else belongs to changes of a quiz, and say what the user has to do in the form"""
     assignment = quiz.assignment
@@ -320,7 +324,15 @@ def explain(quiz, changes):
     if "quiz_type" in changes:
         if quiz.is_graded != (assignment.grading_type != "not_graded"):
             assignment.edit({"grading_type": "points" if quiz.is_graded else "not_graded"})
-        if quiz.quiz_type == "assignment" and not has_points(google.connect(["files"]).read_questions(assignment.form["id"])):
+        has_no_points = False
+        if quiz.quiz_type == "assignment":
+            try:
+                has_no_points = not has_points(google.connect(["files"]).read_questions(assignment.form["id"]))
+            except google.GoogleError as e:
+                if e.status != 404:
+                    raise
+                warn_gone_form(quiz.title)
+        if has_no_points:
             warn_points(quiz)
         elif quiz.is_graded and not assignment.points_possible:
             warn(f"{quiz.title} has no points yet. give it some with update-assignment --points")
@@ -433,7 +445,7 @@ def sync_quizzes(course, dryrun):
         id = quiz.form["id"]
         state = form_state(id)
         if not state:
-            warn(f"the form of the quiz {quiz.name} is gone. if it is in the trash of your Google Drive, restore it")
+            warn_gone_form(quiz.name)
             continue
         is_published, is_open = state
         end = parse_utc(site.closes(quiz))

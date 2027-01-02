@@ -161,9 +161,9 @@ def warn_by_hand(submissions):
 def warn_gone(quiz, submissions):
     """if somebody empties a form, or changes a date, the grades must not get lost"""
     gradebook, answered = quiz.course.gradebook, {submission.user_id for submission in submissions}
-    grades = gradebook.grades(quiz.assignment.id)
-    gone = [email for email, grade in grades.items() if grade is not None and email not in answered and any(
-        entry["Grade"] is not None for entry in gradebook.entries(QUIZ_SCORES, ["Grade"], email, quiz.assignment.id))]
+    grades, formulas = gradebook.grades(quiz.assignment.id), gradebook.formulas(quiz.assignment.id)
+    gone = [email for email, grade in grades.items() if grade is not None and email not in answered and email not in formulas and any(
+        entry["Grade"] == grade for entry in gradebook.entries(QUIZ_SCORES, ["Grade"], email, quiz.assignment.id))]
     if gone:
         warn(f"these have a score for {quiz.title}, but no answer that counts any more: {', '.join(sorted(gone))}. it stays in the gradebook until you "
              "delete it there")

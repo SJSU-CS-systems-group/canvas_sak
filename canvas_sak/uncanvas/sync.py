@@ -2,6 +2,7 @@ import re
 
 from canvas_sak.core import *
 from canvas_sak.uncanvas.create_course import this_version
+from canvas_sak.uncanvas.discussions import sync_discussions
 from canvas_sak.uncanvas.due_calendar import create_calendar, update_calendar
 from canvas_sak.uncanvas import google, repo
 from canvas_sak.uncanvas.quiz_scores import sync_scores
@@ -110,12 +111,15 @@ def sync_gradebook(gradebook, dryrun):
 @click.argument("course")
 @click.option("--share", is_flag=True, help="give each student who has none a sheet with their own grades. "
                                             "Google mails them the link")
+@click.option("--group", metavar="ADDRESS", help="the address of the Google group for the discussions, if the course has none yet")
 @click.option("--dryrun/--no-dryrun", default=True, show_default=True, help="only show what would happen")
-def sync(course, share, dryrun):
+def sync(course, share, group, dryrun):
     """update what is at Google from the course and the roster, and make what isn't there yet.
 
     the gradebook is a sheet that only you can see. the students are in its Roster tab: add them there, and run this again.
-    the calendar has what is due, and everybody can see it. quizzes open and close when you run this, and their scores get into the gradebook. the web site is built with your version of uncanvas-sak.
+    the calendar has what is due, and everybody can see it. quizzes open and close when you run this, and their scores get into
+    the gradebook. discussions are posted in a Google group when they are available. the web site is built
+    with your version of uncanvas-sak.
     it is safe to run this as often as you want."""
     course = get_course(get_canvas_object(), course, is_active=False)
     update_site(course, dryrun)  # comes first, because it works without Google
@@ -132,7 +136,7 @@ def sync(course, share, dryrun):
         is_outdated = sync_scores(course, dryrun) or is_outdated
         StudentSheets(gradebook).sync(share, dryrun, is_outdated)
     sync_forms(course, dryrun, remember)
-    # comes last, because grades don't need it
+    # these come last, because grades don't need them
     if not course.settings.get("calendar") and dryrun:
         info(f"would make a calendar for {course.name} that everybody can see")
     elif not course.settings.get("calendar"):
@@ -140,5 +144,6 @@ def sync(course, share, dryrun):
         remember(course, "calendar", calendar, lambda: google.connect(["calendar"]).delete_calendar(calendar))
         info("made the calendar. the web site has a link to it in a few minutes")
     update_calendar(course, dryrun)
+    sync_discussions(course, group, dryrun, remember)
     if dryrun:
         dryrun_warn()

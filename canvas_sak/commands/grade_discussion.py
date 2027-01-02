@@ -32,12 +32,10 @@ def grade_discussion(course_name, assignment_name, dryrun, min_words, points_com
     for assignment_data in assignments:
         info(f"grading {assignment_data['title']}")
         assignment = course.get_assignment(assignment_data['assignment_id'])
-        due_at_date = assignment.due_at_date
-        if due_at_date > now:
-            warn(f"{assignment_data['title']} not due: skipping")
-            continue
+        due_at_date = getattr(assignment, "due_at_date", None)  # canvas doesn't have it without a due date
         submissions = assignment.get_submissions()
         grades = {}
+        not_due = []
         skipped = 0
         processed = 0
 
@@ -47,6 +45,12 @@ def grade_discussion(course_name, assignment_name, dryrun, min_words, points_com
         # without going through the submissions
         for s in submissions:
             processed += 1
+            # sections can have their own dates. there is no cached_due_date_date without a due date
+            student_due = getattr(s, "cached_due_date_date", None) if hasattr(s, "cached_due_date") else due_at_date
+            if student_due and student_due > now:
+                not_due.append(str(s.user_id))
+                continue
+
             if not hasattr(s, "discussion_entries"):
                 skipped += 1
                 continue
@@ -54,20 +58,26 @@ def grade_discussion(course_name, assignment_name, dryrun, min_words, points_com
             grade = 0
             for entry in s.discussion_entries:
                 entry = DiscussionEntry(None, entry)
-                if entry.created_at_date > due_at_date:
+                if student_due and entry.created_at_date > student_due:
                     info(
-                        f"skipping discussion from {s.user_id} submitted at {entry.created_at_date} but due {due_at_date}")
+                        f"skipping discussion from {s.user_id} submitted at {entry.created_at_date} but due {student_due}")
                     continue
                 if count_words(entry.message) > min_words:
                     grade = min(grade + points_comment, max_points)
 
             grades[s] = grade
 
-        if skipped == processed:
+        if not_due and len(not_due) == processed:
+            warn(f"{assignment_data['title']} not due: skipping")
+            continue
+
+        if skipped == processed - len(not_due):
             error(f"'{assignment.name}' doesn't appear to be a discussion assignment")
             sys.exit(2)
 
         info(f"processed {processed}, skipped {skipped}.")
+        if not_due:
+            warn(f"{assignment_data['title']} is not due for {', '.join(not_due)} yet, so they get no grade")
 
         if dryrun:
             info("would have posted:")

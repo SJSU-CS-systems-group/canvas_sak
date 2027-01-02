@@ -20,6 +20,7 @@ import os
 import posixpath
 import re
 import shutil
+from functools import cached_property
 from html import escape
 from types import SimpleNamespace
 from urllib.parse import quote
@@ -331,6 +332,19 @@ class Assignment(Document):
     def rubric_settings(self):
         return {"id": self.rubric_id} if self.rubric_id else None
 
+    @property
+    def due_at_date(self):
+        return parse_utc(self.due_at)
+
+    @property
+    def quiz(self):
+        return self.quiz_id and next((quiz for quiz in self.course.get_quizzes() if quiz.id == self.quiz_id), None)
+
+    @property
+    def discussion(self):
+        """the Discussion that is graded with it, or None"""
+        return next((topic for topic in self.course.get_discussion_topics() if topic.assignment_id == self.id), None)
+
     def find_rubric(self):
         """Return its Rubric, or None"""
         return next((rubric for rubric in self.course.get_rubrics() if rubric.id == self.rubric_id), None)
@@ -358,9 +372,11 @@ class Assignment(Document):
         if to_bool(params.get("peer_reviews")):
             warn(f"{self.name}: there are no peer reviews without canvas")
         super().update(params)
-        for quiz in self.course.get_quizzes() if self.quiz_id else []:
-            if quiz.id == self.quiz_id and (quiz.title, quiz.published) != (self.name, self.published):
-                quiz.update({"title": self.name, "published": self.published})
+        other = self.quiz or self.discussion
+        if other and (other.title, other.published) != (self.name, self.published):
+            other.update({"title": self.name, "published": self.published})
+        if self.discussion and "description" in params:
+            self.discussion.update({"message": self.description})
 
     def create_override(self, assignment_override):
         section = next(s for s in self.course.get_sections() if s.id == assignment_override["course_section_id"])
@@ -384,6 +400,25 @@ class Discussion(Document):
                 "discussion_type": "threaded", "allow_rating": False, "only_graders_can_rate": False,
                 "assignment_id": None}
     is_announcement = False
+
+    @property
+    def assignment(self):
+        """the one that has its dates and points, or None if it is not graded"""
+        return self.assignment_id and next((a for a in self.course.get_assignments() if a.id == self.assignment_id), None)
+
+    @property
+    def thread_url(self):
+        """where it is in the Google group of the course, or None if it was not posted yet"""
+        group, thread = self.course.settings.get("group"), (self.course.settings.get("threads") or {}).get(self.id)
+        if not group or not thread:
+            return None
+        name, _, domain = group["address"].partition("@")
+        return f"https://groups.google.com/a/{domain}/d/msgid/{name}/{quote(thread['message'].strip('<>'), safe='')}"
+
+    @cached_property
+    def entries(self):
+        from canvas_sak.uncanvas.discussions import read_entries
+        return read_entries(self)
 
     def update(self, params=None, **attributes):
         params = {**(params or {}), **attributes}
@@ -627,7 +662,7 @@ class Tab:
 
 # what the web site can show, in the order of its navigation
 TABS = {"home": "Home", "announcements": "Announcements", "modules": "Modules", "assignments": "Assignments",
-        "pages": "Pages"}
+        "discussions": "Discussions", "pages": "Pages"}
 
 
 class Course:
@@ -639,6 +674,7 @@ class Course:
         self._documents = {}
         self._warned = set()
         self._is_loaded = False
+        self.mails = {}  # id of a thread in Gmail: its messages
         # saves what somebody made by hand, without an id. that comes with the first change, not when only looking
         self.unsaved = []
         if directory is not None:
@@ -707,6 +743,9 @@ class Course:
             for quiz in self.get_quizzes():  # somebody can change only one of the two files. the one of the assignment counts
                 quiz.title = quiz.assignment.name if quiz.assignment else quiz.title
                 quiz.published = bool(quiz.assignment and quiz.assignment.published)
+            for topic in self.get_discussion_topics():
+                if topic.assignment:
+                    topic.title, topic.published = topic.assignment.name, topic.assignment.published
             self.get_modules(), self.get_rubrics(), self.get_files()
 
     def _path(self, path):
@@ -891,7 +930,7 @@ class Course:
     def create_discussion_topic(self, is_announcement=False, assignment=None, **params):
         kind = Announcement if is_announcement else Discussion
         self.warn_once("announcements are only on the web site. students are not notified yet" if is_announcement else
-                       "discussions are kept, but they are not on the web site yet")
+                       "the students can answer a discussion after the next uncanvas-sak sync")
         topic = self._create(kind, {"posted_at": params.get("delayed_post_at") or to_utc(now()), **params})
         return topic if assignment is None else topic.update(assignment=assignment)
 

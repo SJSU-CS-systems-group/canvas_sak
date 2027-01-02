@@ -6,7 +6,7 @@ content is in a private repo on github, and the students see a public web site.
 the students and their grades are in a google sheet that only you can see, and what is due is in a google
 calendar.
 
-**it is not finished.** discussions don't work yet: `uncanvas-sak --help` says "not yet" for what doesn't.
+all of the commands work, but not everything is [as in canvas](#what-is-different-from-canvas).
 
 ## before you start
 
@@ -15,7 +15,7 @@ calendar.
 - you need an organization on github that has the team plan, because the free plan can't have a web
   site for a private repo. teachers get the team plan for free from
   [github education](https://github.com/education)
-- for the grades, the calendar, and mail, run `uncanvas-sak help-me-setup`. it logs in to google, and tells
+- for the grades, the calendar, discussions, and mail, run `uncanvas-sak help-me-setup`. it logs in to google, and tells
   you what your school allows. the web site works without it
 
 ## make the course
@@ -203,6 +203,42 @@ average. what was sent after the deadline of the student doesn't count, and `syn
   tells you what to change there
 - `quiz` shows the answers. google only has what was handed in, and not when each question was answered, so all times are 00:00
 
+### discussions
+
+the discussions of a course are in a google group. everybody in the `Roster` is in it, and each discussion is a thread:
+students get it as a mail, and everybody gets what they answer. the web site has the text of each discussion, and a link to the
+thread.
+
+1. upload them with `upload-course-content --discussions`, as for canvas
+2. run `sync`. it makes the group, and shows you its settings. to choose another address, use `--group ADDRESS`
+3. **change these settings of the group.** a program can't do that, but it is only once for each course:
+   - `Who can view conversations`: only the members of the group. otherwise your whole school can read what students write
+   - `Conversation history`: on. otherwise google keeps nothing, and the link on the web site doesn't work
+   - `Post replies to`: `All group members`. otherwise an answer to another student only goes to that student
+   - `Allow external members`: on, if students have an address that is not from your school. your school has to allow it
+4. run `sync` again. it lets the students in the group, and posts the discussions that are available
+
+after that, `sync` posts each discussion when it runs for the first time after its `available` or `publish_at` date, as it does
+for [quizzes](#quizzes). it also adds who is new in the `Roster`, and removes who is not in it any more. who manages the group
+stays. to let somebody else in, put them in the `Roster` as an `Observer`.
+
+`grade-discussion` gives points for what the students wrote:
+
+- it reads your gmail, because google lets no program read a group. so stay in the group with `Each email`, and don't
+  delete its mail for good. the trash is fine for 30 days
+- a post counts if the whole group got it, and if google had it before the due date of the student's section. who still has time gets no
+  grade yet. the command lists who answered only to you without a new subject, and who used an address that is not in the `Roster`
+- text that somebody only quotes, and signatures, don't count
+
+some things to know:
+
+- a discussion that was posted doesn't change any more. if you edit it, the web site has the new text
+- students can still post after the `until` date
+- the students see the addresses of each other. to change that, use `Who can view members` in the settings of the group. an address is
+  also in every post
+- who joins the course later only finds what was posted before in google groups
+- posts can't be liked
+
 ### calendar
 
 the calendar has every published assignment that has a due date, and one for each section with its own date. every
@@ -226,6 +262,7 @@ list it. it has:
 - published pages, assignments, and modules, and announcements that are posted
 - files that one of those refers to. other files are not on the web site
 - a link to the calendar, which everybody can see too
+- published discussions, but not what students wrote. the link to the thread only works for who is in the group
 - a link to the form of each quiz that is available. **while a quiz is open, everybody can read its questions**, but not the
   right answers. only who signs in can answer it
 
@@ -234,7 +271,7 @@ the gradebook and the sheets of the students are not public, and there is nothin
 these stay in the private repo:
 
 - what is not published, and pages with a `publish_at` that hasn't come yet
-- the description of an assignment before its `available` date. its name, points, and dates are shown
+- the description of an assignment, and the text of a graded discussion, before its `available` date. its name, points, and dates are shown
 - what is only in modules that are locked or not published. the names of a locked module and of what is in
   it are shown, and when it is available
 

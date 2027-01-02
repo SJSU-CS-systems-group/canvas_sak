@@ -1,6 +1,5 @@
-"""uncanvas-sak: the commands of canvas-sak for courses on GitHub and Google. it is not finished"""
+"""uncanvas-sak: the commands of canvas-sak for courses on GitHub and Google"""
 
-import copy
 import sys
 from importlib.metadata import version
 
@@ -11,18 +10,6 @@ from canvas_sak.commands import *
 from canvas_sak.host import use_host
 from canvas_sak.uncanvas.setup import check_setup
 
-# the commands that work. the others need the parts that are in Google
-READY = {"announcement", "archive-inbox", "code-similarity", "collect-reference-info", "derive-assignment-score",
-         "download-course-content", "download-submissions", "export-letter-grade", "export-to-md", "grade-submission",
-         "help-me-setup", "list-courses", "list-due-dates", "list-grades", "list-students", "message-students", "quiz", "rubrics",
-         "set-course-image", "set-due-dates", "set-fudge-points", "set-letter-grade", "settings-navigation", "todo", "update-assignment",
-         "update-assignment-groups", "update-quiz", "upload-assignment-grades", "upload-course-content", "upload-qti-quiz", "validate-course-setup"}
-
-
-def not_yet(*args, **kwargs):
-    canvas_sak.core.error("uncanvas-sak can't do this yet")
-    sys.exit(2)
-
 
 class Uncanvas:
     """Has a method for every one of host.host_calls"""
@@ -30,9 +17,6 @@ class Uncanvas:
 
     def __init__(self):
         self.client = None
-
-    def __getattr__(self, name):
-        return not_yet
 
     def get_canvas_object(self):
         from canvas_sak.uncanvas.repo import Client
@@ -117,13 +101,7 @@ def make_program(host):
     from canvas_sak.uncanvas.create_course import create_course
     from canvas_sak.uncanvas.sync import sync
     original = canvas_sak.core.canvas_sak
-    commands = {command.name: command for command in (build_site, create_course, sync)}
-    for name, command in original.commands.items():
-        if name not in READY:
-            command = copy.copy(command)
-            command.callback = not_yet
-            command.short_help = f"(not yet) {command.get_short_help_str()}"
-        commands[name] = command
+    commands = {**{command.name: command for command in (build_site, create_course, sync)}, **original.commands}
     program = Program("uncanvas-sak", commands, callback=original.callback, help=original.help,
                       params=[param for param in original.params if param.name != "version"])
     program.host = host

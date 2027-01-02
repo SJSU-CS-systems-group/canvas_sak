@@ -11,16 +11,24 @@ from canvas_sak.uncanvas import google
 from canvas_sak.uncanvas.course import CourseError, to_utc
 
 
+def compose(address, subject, text, html=None, **headers):
+    """Return a mail as Gmail takes it"""
+    message = EmailMessage(policy=SMTP)
+    for name, value in {"To": address, "Subject": subject, **headers}.items():
+        message[name] = value
+    message.set_content(text)
+    if html:
+        message.add_alternative(html, subtype="html")
+    return base64.urlsafe_b64encode(message.as_bytes()).decode()
+
+
 def send(addresses, subject, text):
     """Each of them gets their own mail"""
     client = google.connect(["gmail"])
     for address in addresses:
-        message = EmailMessage(policy=SMTP)
-        message["To"] = address
-        message["Subject"] = subject
-        message.set_content(text)
+        message = compose(address, subject, text)
         try:
-            client.send_mail(base64.urlsafe_b64encode(message.as_bytes()).decode())
+            client.send_mail(message)
         except google.GoogleError as e:
             raise CourseError(f"the message to {address} {'may not have been' if e.uncertain else 'was not'} sent, and nobody "
                               f"after them got one: {e}")
