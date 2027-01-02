@@ -135,8 +135,19 @@ class TestMail:
 
 class TestWithoutMail:
     def test_no_group(self, fake, course, save):
-        assert "not notified" in run(post, course, "--subject", "No class", "--message", "x").output
+        output = run(post, course, "--subject", "No class", "--message", "x").output
+        assert "not notified of what is posted before uncanvas-sak sync makes one" in output  # which is also right for a scheduled one
         assert "group" not in save() and not fake.mails
+
+    def test_scheduled_before_there_is_a_group(self, fake, course, save):
+        """as somebody does who prepares the whole semester"""
+        topic = announce(course, delayed_post_at=at(5))
+        update(course)
+        update(course)
+        topic.update(delayed_post_at=at(-0.5))
+        course.settings["group"]["since"] = at(-1)
+        save()
+        assert subjects(fake) == ["No class"]
 
     def test_group_for_announcements(self, fake, course):
         """a course doesn't need a discussion to get one. what was there before isn't mailed"""
@@ -172,7 +183,8 @@ class TestWithoutMail:
         course.save_settings()
         course._warned.clear()  # as in a new process
         assert "not notified" in run(post, course, "--subject", "Week 2", "--message", "x").output and "mailed" not in save()
-        update(course)
+        assert "the group would get the announcements from now on" in run(sync, course).output
+        assert "the group gets the announcements from now on" in update(course) and "from now on" not in update(course)
         assert at(-0.1) < course.reopen().settings["group"]["since"] <= at(0) and not fake.mails
         topic, = [topic for topic in course.get_discussion_topics(only_announcements=True) if topic.title == "Week 2"]
         topic.posted_at, course.settings["group"]["since"] = at(-2), at(-1)
@@ -237,7 +249,7 @@ class TestComments:
         assert "No class" in output and "failed" not in output
 
     def test_discussion_with_the_same_title(self, fake, course, group, discuss):
-        """some programs don't say what a mail answers, and nobody gets points for an answer to an announcement"""
+        """some programs don't say what a mail answers. then it counts for the discussion"""
         discuss()
         course.settings["group"]["since"] = at(-9)
         announce(course, "Week 1")

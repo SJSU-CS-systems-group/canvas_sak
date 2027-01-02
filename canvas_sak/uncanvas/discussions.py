@@ -266,6 +266,7 @@ def sync_discussions(course, address, dryrun, remember):
         group = {**group, "since": to_utc(now())}
         if not dryrun:
             remember(course, "group", group, lambda: None)
+        info(f"the group {'would get' if dryrun else 'gets'} the announcements from now on")
     client = google.connect(["groups", "gmail"])
     try:
         has_readers = update_members(course, client, group, dryrun)

@@ -251,8 +251,8 @@ a course that has announcements but no discussions gets a group too, so change i
 - `announcement post` and `upload-course-content --announcements true` mail an announcement right away
 - one with a `publish_at` date is mailed when `sync` runs for the first time after that, or another command changes the course
 - what you announced before the course had a group is only on the web site, and is not mailed later
-- an announcement that you write on github is only mailed if it has a `posted_at` date. if nobody should see it before a date, it
-  also needs that one as `delayed_post_at`. `publish_at` only works in the files that you upload
+- an announcement that you write on github is only mailed if it has a date: `posted_at`, or `delayed_post_at` if nobody should see it
+  before that. `publish_at` only works in the files that you upload
 - if the mail can't be sent, the command says so, and `sync` does it later. no announcement is mailed twice
 - an announcement that was mailed doesn't change any more. if you edit it, the web site has the new text
 - if a student answers the mail, everybody in the group gets the answer. the mail says so. `announcement list --comments` shows what
