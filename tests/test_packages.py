@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from canvas_sak import uncanvas_sak
+from canvas_sak import host, uncanvas_sak
 from canvas_sak.uncanvas import google, repo
 
 tomllib = pytest.importorskip("tomllib")  # Python 3.10 doesn't have it
@@ -39,6 +39,7 @@ def test_library_that_is_missing(monkeypatch, capsys):
     def make_program(host):
         raise ImportError(name="yaml")
     monkeypatch.setattr(uncanvas_sak, "make_program", make_program)
+    monkeypatch.setattr(host, "_host", None)  # main changes it, and the other tests need the old one
     with pytest.raises(SystemExit):
         uncanvas_sak.main()
     texts = ["".join(capsys.readouterr()), repo.MISSING, Path(google.__file__).read_text()]
