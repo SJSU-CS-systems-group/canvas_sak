@@ -126,8 +126,8 @@ at the first line that isn't a recognised key, and that line onward is treated a
 content — so a document that happens to begin with `Note: something` won't lose it.
 
 without `published`, canvas keeps a page or an assignment hidden until you publish it, or its
-module. [without canvas](course-on-github.md#put-something-in-it) it is published with the
-module that shows it.
+module. [without canvas](course-on-github.md#put-something-in-it) it is shown as long as a
+module has it.
 
 ## assignment headers
 

@@ -102,9 +102,18 @@ every command that changes the course makes one commit, so `git revert` undoes i
 announcement that it mails, is one more commit, which only says that it is there: don't undo that one. if a command is
 interrupted, the repo stays as it was, but a mail that was sent and what was made at google stay too.
 
-a page or an assignment is published if its file says `published: true`. if it doesn't say anything, it is published when a module
-shows it that is published, and every module is that doesn't say `published=False`. so is the front page. what no module shows, and
-what says `published: false`, stays hidden. a [quiz](#quizzes) is never published by a module.
+whether students see a page or an assignment depends on its file, and then on the modules:
+
+- `published: true` in its file shows it, and `published: false` hides it. a page with `publish_at` is shown from that date on
+- if its file says none of these, it is shown as long as a module has it. in the `modules` file, `;published=False` after the name of
+  a module hides everything in it, and after an item only that one
+- the front page is always shown, except with `published: false`
+- what no module has is hidden, and so is a page without any text, and an assignment that only has a name
+- a [quiz](#quizzes) doesn't follow its module. you publish it yourself
+
+`upload-course-content` doesn't change a module that the course has already. to show or hide one later, change `published` in
+`modules.yml` in the repo. what has `published: false` in its own file in the repo stays hidden until you upload it again with
+`published: true` and `--force`.
 
 the web site follows a few minutes later. **what is published and has no later date is on it right away**, also before the first day
 of the course. to see what would be on it now without waiting for github, build it on your computer:

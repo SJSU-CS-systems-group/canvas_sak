@@ -2,9 +2,12 @@
 
 ## unreleased
 
-- `uncanvas-sak`: pages and assignments without a `published` header are published with the module that shows them, and
-  so is the front page. they were uploaded, but stayed hidden, although the module was published. in
+- `uncanvas-sak`: pages and assignments without a `published` header are published as long as a published module
+  has them, and the front page always is. they were uploaded, but stayed hidden, although the module was published. in
   canvas, publishing a module does that. `published: false` still hides them, because the web site is public
+- `upload-course-content --modules`: `published: false` with a colon works as `published=False`. it was ignored, so the
+  module was published. and if the file says `published=False` for a module that is published in the course, its new items
+  are not published
 
 ## 1.11.1 - 2027-01-01
 

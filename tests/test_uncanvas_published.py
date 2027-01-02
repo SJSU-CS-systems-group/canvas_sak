@@ -30,6 +30,7 @@ def upload(course, tmp_path):
         write_files(tmp_path / "content", files)
         result = run(upload_course_content, course, "--source", str(tmp_path / "content"), "--no-dryrun", *(options or ["--all"]))
         assert result.exit_code == 0, result.output
+        upload.output = result.output
         return states(course)
     return upload
 
@@ -62,13 +63,14 @@ def test_what_the_file_says(upload):
 
 
 def test_later_date(course, upload):
-    upload(content("publish_at: 2099-01-31-08:00\n"))
+    assert upload(content("publish_at: 2099-01-31-08:00\n")) == {"Guide": False, "Lab": True}
     page, = course.reopen().get_pages()
     assert page.publish_at and not Site(course.reopen(), now()).is_listed(page)
 
 
 @pytest.mark.parametrize("modules", [
     "# Week 1;published=False\n  * Guide; Page\n  * Lab; Assignment\n",
+    "# Week 1; published: false\n  * Guide; Page\n  * Lab; Assignment\n",  # as in the headers of a page
     "# Week 1\n  * Guide; Page;published=False\n  * Lab; Assignment;published=False\n",
     "# Week 1\n  * Something; SubHeader\n"])
 def test_not_shown(upload, modules):
@@ -99,6 +101,20 @@ def test_in_the_repo(course, upload):
             assert "published" not in fd.read()
 
 
+def test_without_a_text(upload):
+    """an exam can have only points and a date"""
+    assert upload({"modules": "# Week 1\n  * Exam; Assignment\n", "assignments/exam.md": "title: Exam\npoints: 50\n"}) == {"Exam": True}
+
+
+def test_module_that_is_hidden_only_in_the_file(course, upload):
+    """the module stays as it is, so what is new in it would be public"""
+    upload({"modules": "# Week 1\n"})
+    write = content(modules=MODULES.replace("Week 1", "Week 1;published=False"))
+    assert upload(write) == {"Guide": False, "Lab": False}
+    assert upload.output.count("but not published") == 2
+    assert [item.published for item in course.reopen().get_modules()[0].get_module_items()] == [False, False]
+
+
 def test_front_page(upload):
     """canvas has no front page that is not published"""
     files = {"pages/home.md": "title: Home\nfront_page: true\n\nhello", "pages/draft.md": "title: Draft\n\nnot yet"}
@@ -109,8 +125,6 @@ def test_front_page(upload):
 def test_what_is_not_there_yet(course, upload):
     """the modules make something empty for it, which students must not see. it is published when it is uploaded"""
     assert upload({"modules": MODULES}) == {"Guide": False, "Lab": False}
-    course.get_assignments()[0].edit(assignment={"due_at": "2099-01-31T08:00:00Z"})  # as set-due-dates does
-    assert states(course) == {"Guide": False, "Lab": False}
     assert upload(content(), "--all", "--force") == {"Guide": True, "Lab": True}
 
 

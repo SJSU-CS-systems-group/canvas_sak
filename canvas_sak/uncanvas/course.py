@@ -310,15 +310,16 @@ class ShownByModules(Document):
             del values["published"]
         return values
 
+    def is_stub(self):
+        """Whether upload-course-content can have made it for a module, in place of something that is missing"""
+        return not getattr(self, self.body_name)
+
     def is_shown(self):
         return any(item.published and item.shows(self) for module in self.course.get_modules() if module.published for item in module.items)
 
     @property
     def published(self):
-        if self.says_published:
-            return self._published
-        # without a text it can be what upload-course-content makes for a module in place of something that is missing
-        return bool(getattr(self, self.body_name)) and self.is_shown()
+        return self._published if self.says_published else not self.is_stub() and self.is_shown()
 
     @published.setter
     def published(self, value):
@@ -403,6 +404,11 @@ class Assignment(ShownByModules):
             if submission.user_id == user_id:
                 return submission
         raise CourseError(f"{user_id} is not a student in {self.course.name}")
+
+    def is_stub(self):
+        # one without a text can still have points or a date
+        return super().is_stub() and all(getattr(self, name) == self.convert(name, default) for name, default in self.settings.items()
+                                         if name not in ("name", "published", "assignment_group_id"))
 
     def edit(self, assignment):
         self.update(assignment)
