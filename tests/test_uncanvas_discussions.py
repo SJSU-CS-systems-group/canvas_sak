@@ -615,6 +615,8 @@ class TestOwnText:
         "mine\n\nTo unsubscribe from QUOTED group and stop receiving emails from it, send an email to cs-1-discussions+unsubscribe@school.edu.\n",
         "{QUOTE}\n\n> QUOTED\n>\n> To unsubscribe from QUOTED group, send an\n> email to cs-1-discussions+unsubscribe@school.edu.\n>\n\nmine\n",
         "To unsubscribe from QUOTED group, send an email to cs-1-discussions+unsubscribe@school.edu.\nTo view QUOTED visit https://x\n\nmine\n",
+        "mine\n\nTo unsubscribe from QUOTED group and stop receiving emails from it, send an\nemail to cs-1-discussions+unsubscribe@school.edu.\n",
+        "mine\n\nTo unsubscribe from QUOTED group and stop receiving emails from it, send an email to\ncs-1-discussions+unsubscribe@school.edu.\n",
         "mine\n{FOOTER}", "mine\n \n{FOOTER}", "mine\nTo unsubscribe from QUOTED group, send an email to cs-1+unsubscribe@school.edu.\n",
         "mine\n \nTo unsubscribe from QUOTED group, send an email to cs-1+unsubscribe@school.edu.\n", "mine\n--\nQUOTED\ncs-1+unsubscribe@school.edu\n",
         "mine\n\n-- \nBob Bell\nQUOTED\n", "mine\n\n-----Original Message-----\nFrom: QUOTED\nQUOTED\n",
@@ -626,6 +628,7 @@ class TestOwnText:
         "cable 42\nOn Friday Ann wrote:\n> QUOTED\n", "cable 42\nAnn <ann@school.test> writes:\n> QUOTED\n",
         "From: here to there\ncable 42\n\nFrom: Ann\nSent: Friday\nQUOTED\n",
         "Question 1:\n--\ncable 42\n-- \nYou received QUOTED\nTo unsubscribe, send an email to cs-1+unsubscribe@school.edu.\n",
+        "the network drops messages because somebody forgot the cable 42, and nobody saw it\nTo unsubscribe, mail cs-1+unsubscribe@school.edu.\n",
         "Question 1:\n--\ncable 42\n\nTo unsubscribe from QUOTED group, send an email to cs-1+unsubscribe@school.edu.\n",
         "Question 1:\n--\ncable 42\n\n-- \nYou received QUOTED\nTo unsubscribe, send an email to cs-1+unsubscribe@school.edu.\nTo view QUOTED\n",
         "in 2024 it was cable 42\n\nOn Friday Ann wrote:\n> QUOTED\n", "in 2024 it was cable 42\nOn Friday Ann wrote:\n> QUOTED\n",
@@ -656,6 +659,19 @@ class TestOwnText:
         message.add_attachment(attached, **({"filename": name} if name else {}))
         message.add_attachment("<p>QUOTED</p>", subtype="html", **({"filename": "a.html"} if name else {}))
         assert own_text(payload_of(message)).strip() == "mine"
+
+    @pytest.mark.parametrize("divider", ["-- ", "--"])
+    def test_long_signature(self, divider):
+        """in a process of its own, because nothing else can stop a search that takes forever"""
+        import multiprocessing
+        line = "Department of Computer Science, College of Science and Engineering, One Washington Square"
+        text = "\n".join(["mine", "", divider, *[line] * 5, "", "To unsubscribe, send an email to cs-1+unsubscribe@school.edu.", ""])
+        process = multiprocessing.Process(target=self.read, args=(text,), daemon=True)
+        process.start()
+        process.join(10)
+        is_done = process.exitcode == 0
+        process.kill()
+        assert is_done and self.read(text).startswith("mine") and "unsubscribe" not in self.read(text)
 
     def test_only_a_footer(self):
         html = '<div class="gmail_signature">Bob</div><div>To unsubscribe from this group, send an email to cs-1+unsubscribe@school.edu.</div>'
