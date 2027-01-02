@@ -259,6 +259,8 @@ class TestComments:
         fake.reply(BOB, at(-2), TEXT, number=1)
         output = command(course, grade_discussion, "Week", "--no-dryrun").output
         assert grades(course) == {"Ann": 1, "Bob": 0, "=Cy(1)": 0} and "more than one" not in output
+        announcement, = course.get_discussion_topics(only_announcements=True)[1:]
+        course.settings["threads"][announcement.id]["posted"] = at(-3)  # or the answers would be older
         listed = comments(course)
         assert "  Bob Bell: " in listed and "Ann Ames" not in listed
 
