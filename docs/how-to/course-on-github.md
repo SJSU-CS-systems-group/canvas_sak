@@ -102,6 +102,10 @@ every command that changes the course makes one commit, so `git revert` undoes i
 announcement that it mails, is one more commit, which only says that it is there: don't undo that one. if a command is
 interrupted, the repo stays as it was, but a mail that was sent and what was made at google stay too.
 
+a page or an assignment is published if its file says `published: true`. if it doesn't say anything, it is published when a module
+shows it that is published, and every module is that doesn't say `published=False`. so is the front page. what no module shows, and
+what says `published: false`, stays hidden. a [quiz](#quizzes) is never published by a module.
+
 the web site follows a few minutes later. **what is published and has no later date is on it right away**, also before the first day
 of the course. to see what would be on it now without waiting for github, build it on your computer:
 

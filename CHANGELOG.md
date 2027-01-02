@@ -1,5 +1,11 @@
 # Changelog
 
+## unreleased
+
+- `uncanvas-sak`: pages and assignments without a `published` header are published with the module that shows them, and
+  so is the front page. they were uploaded, but stayed hidden, although the module was published. in
+  canvas, publishing a module does that. `published: false` still hides them, because the web site is public
+
 ## 1.11.1 - 2027-01-01
 
 - the links in the README also work on pypi, which doesn't have the files that they were relative to

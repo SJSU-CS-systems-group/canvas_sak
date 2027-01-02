@@ -610,6 +610,16 @@ class TestSite:
         assert quiz.assignment is None and "Later" not in "".join(site_of(course).values())
 
 
+def test_not_published_with_a_module(course, package):
+    """as a page is, because publishing it opens the form"""
+    quiz, _ = upload(course, package(CHOICE))
+    quiz.edit({"description": "read chapter 1"})
+    module = course.create_module({"name": "Week 1"})
+    module.create_module_item({"title": "Week 1", "type": "Assignment", "content_id": quiz.id})
+    module.create_module_item({"title": "Week 1", "type": "Quiz", "content_id": quiz.quiz_id})
+    assert [q.published for q in course.reopen().get_quizzes()] == [False]
+
+
 def test_published_by_hand_in_the_repo(course, package):
     """only in the file of the assignment. that one counts"""
     quiz, _ = upload(course, package(CHOICE))
