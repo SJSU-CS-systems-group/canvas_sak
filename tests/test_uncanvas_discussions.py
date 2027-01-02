@@ -714,6 +714,18 @@ class TestSenders:
         assert graded == ({"Ann": 1} if counts else {})
         assert ("ann@school.edu" in output) == (result != "pass") and ("may not be from" in output) == (not counts)
 
+    @pytest.mark.parametrize("is_direct", [True, False])
+    def test_address_at_the_school_from_outside(self, fake, course, discuss, is_direct):
+        """a school doesn't have to have DMARC. then the results are only about the real sender"""
+        fill(course, ROSTER, [["Ann", "ann@school.edu"]])
+        discuss()
+        mail = fake.mails[fake.reply("ann@school.edu", at(-2), TEXT, is_direct=is_direct)]
+        set_header(mail, "To", GROUP)
+        set_header(mail, "Authentication-Results" if is_direct else "X-Original-Authentication-Results",
+                   checked("bob@other.test").replace("dmarc=pass", "dmarc=none"))
+        graded, output = self.grade(course)
+        assert graded == {} and "may not be from" in output and "ann@school.edu" in output
+
     def test_post_on_the_web_site_of_the_group(self, fake, course, discuss):
         """which is no mail, so there may be nothing to check"""
         discuss()
