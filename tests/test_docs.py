@@ -72,24 +72,28 @@ def problem(command, words):
     return problem(subcommand, rest[1:])
 
 
-def without_code(text):
-    return re.sub(r"(?ms)^\s*(```+).*?^\s*\1$|(`+)(?!`).+?(?<!`)\2(?!`)", lambda found: found[0].strip("`") if found[2] else "", text)
+def without_blocks(text):
+    return re.sub(r"(?ms)^ *(```+).*?^ *\1`* *$", "", text)
 
 
 def anchors(path):
     """Return what a link to a part of a page can have after the #, as GitHub makes it of the titles"""
-    titles = re.findall(r"(?m)^#+ (.+)$", without_code(path.read_text()))
+    titles = re.findall(r"(?m)^#+ (.+)$", without_blocks(path.read_text()))
     return {re.sub(r"[^\w -]", "", title.strip().lower()).replace(" ", "-") for title in titles}
 
 
-@pytest.mark.parametrize("path", [*PAGES, ROOT / "CONTRIBUTING.md", ROOT / "docs/reference/commands.md"], ids=lambda path: path.stem)
+@pytest.mark.parametrize("path", [*PAGES, *(ROOT / name for name in ("CHANGELOG.md", "CONTRIBUTING.md", "docs/reference/commands.md"))],
+                         ids=lambda path: path.stem)
 def test_links(path):
-    """the ones to other pages, and to a part of a page"""
-    links = re.findall(r"\]\((?![a-z]+:)([^)#\s]*)(?:#([^)\s]*))?\)", without_code(path.read_text()))
-    for target, anchor in links:
+    """the ones to other pages, and to a part of a page. the web site of the project has no page for a directory"""
+    text = re.sub(r"`[^`\n]+`", "", without_blocks(path.read_text()))
+    for link in re.findall(r"\]\(([^)]*)\)", text):
+        if re.match(r"(https?|mailto):", link):
+            continue
+        target, _, anchor = link.partition("#")
         page = path.parent / target if target else path
-        assert page.exists(), target
-        assert not anchor or anchor in anchors(page), f"{target}#{anchor}"
+        assert link and page.is_file(), link
+        assert "#" not in link or anchor in anchors(page), link
 
 
 @pytest.mark.parametrize("path", PAGES, ids=lambda path: path.stem)

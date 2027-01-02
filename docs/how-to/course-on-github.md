@@ -18,7 +18,8 @@ all of the commands work, but not everything is [as in canvas](#what-is-differen
 `build-site` are only in `uncanvas-sak`: see [their options](../reference/commands.md#only-in-uncanvas-sak).
 
 **this is new.** it was tested with a small course that has one made-up student, and not in a real class yet. so make a test course
-first, and go through everything that you want to use with an address of your own as the student.
+first, and go through everything that you want to use. take another google account of yours as the student, because what you write
+with the one that runs `uncanvas-sak` doesn't count as an answer.
 
 ## before you start
 
@@ -34,20 +35,28 @@ first, and go through everything that you want to use with an address of your ow
   site for a private repo. teachers get the team plan for free from
   [github education](https://github.com/education)
 - for the grades, the calendar, discussions, and mail, run `uncanvas-sak help-me-setup`. it logs in to google, and tells
-  you what your school allows. the web site works without it
-- the students need a google account, of your school or their own. everybody can read the web site, but they have to sign in to
-  hand in something, to take a quiz, and to see their grades
+  you what your school allows. the web site works without it. if students will hand in files, include `uploads`, and read
+  [what it allows](#what-the-students-hand-in) first
+- the students need a google account of your school, or their own if your school allows that. everybody can read the web site, but
+  they have to sign in to hand in something, to take a quiz, and to see their grades
 
 ## a semester, step by step
 
 before it starts:
 
 1. [make the course](#make-the-course), and [put the content in it](#put-something-in-it)
-2. run `sync`. it makes the gradebook, the calendar, and the forms, and the group if there are discussions or announcements
-3. add the students to the `Roster` tab of the [gradebook](#students-and-grades)
-4. change the [settings of the group](#discussions). only you can do that
-5. run `sync --share`. the students get into the group, and a mail with the link to [their grades](#what-the-students-see)
-6. let your computer [run `sync` by itself](#quizzes), if something has to open, close, or be mailed while you are not there
+2. upload the [quizzes](#quizzes), and check the settings of their forms: google shows the right answers after a student
+   answered, if you don't change that. then set the dates, and publish them
+3. if there are no discussions, upload a first announcement, such as a welcome, with `upload-course-content --announcements true`.
+   without one of them the course gets no group, and then your [announcements](#announcements) are not mailed. this first one is
+   only on the web site
+4. run `sync`. it makes the gradebook, the calendar, the group, and the forms to hand in something
+5. do what only you can do: change the [settings of the group](#discussions), and if students hand in files, add the question for
+   them to the [template](#what-the-students-hand-in)
+6. add the students to the `Roster` tab of the [gradebook](#students-and-grades)
+7. run `sync --share`. the students get into the group, and a mail with the link to [their grades](#what-the-students-see). it also
+   makes the forms that take files
+8. let your computer [run `sync` by itself](#quizzes), if something has to open, close, or be mailed while you are not there
 
 during the semester:
 
@@ -73,6 +82,11 @@ uncanvas-sak create-course "CS 146 Spring 2027" --org my-org \
 this only shows what would happen. add `--no-dryrun` to do it. if something goes wrong, run it again:
 it continues where it stopped.
 
+**for `--end`, take a day when all of your grades are done**, and not the last day of class. after it, most commands for grades don't
+find the course any more, and they have no `--inactive`. to change it later, edit `end_at` in `course.yml`. before `--start` it is the
+same: commands that have `--inactive` need it, and most of the others, such as `announcement post`, have to wait. `sync` and
+`upload-course-content` always work. neither of the two dates hides the web site.
+
 ## put something in it
 
 the files are the ones that `canvas-sak` uses, so a course can move from canvas
@@ -85,11 +99,14 @@ uncanvas-sak upload-course-content "CS 146 Spring 2027" --all --no-dryrun
 uncanvas-sak set-due-dates "CS 146 Spring 2027" dates.txt --inactive --no-dryrun   # it has not started yet
 ```
 
+the download doesn't have the quizzes. upload [those](#quizzes) before you set the dates, or `set-due-dates` doesn't find them.
+
 every command that changes the course makes one commit, so `git revert` undoes it. what `uncanvas-sak` makes at google, and each
 announcement that it mails, is one more commit, which only says that it is there: don't undo that one. if a command is
-interrupted, nothing is changed. the web site follows a few minutes later.
+interrupted, the repo stays as it was, but a mail that was sent and what was made at google stay too.
 
-to look at the web site before the students can, build it on your computer:
+the web site follows a few minutes later. **what is published and has no later date is on it right away**, also before the first day
+of the course. to see what would be on it now without waiting for github, build it on your computer:
 
 ```bash
 uncanvas-sak build-site "CS 146 Spring 2027" preview --inactive
@@ -161,6 +178,8 @@ google drive.
 - students sign in with google, and it has to be the email that they have in the `Roster`
 - they can hand in more than once. the last one before the `until` date counts, or before the `due` date if there is
   no `until`. a section can have its own dates. it is the time when google got it
+- nothing is marked as late. what comes between the `due` and the `until` date counts like the rest, so if you take off points
+  for that, look at the times in the `Responses` of the form
 - for `online_upload` the form takes files, if you set that up as below. otherwise it asks for a link to the work
 
 to let students hand in files:
@@ -195,12 +214,20 @@ QTI file from canvas:
 
 ```bash
 text2qti quizzes/week-1-quiz.md
-uncanvas-sak upload-qti-quiz "CS 146 Spring 2027" quizzes/week-1-quiz.zip
+uncanvas-sak upload-qti-quiz "CS 146 Spring 2027" quizzes/week-1-quiz.zip --inactive   # it has not started yet
 ```
 
 this makes the form, which nobody can answer yet, and an assignment that is not published. set its dates with
-`set-due-dates`, and publish it with `update-assignment --published`. the questions and the answers are only in the form,
-not in the repo.
+`set-due-dates`, and publish it:
+
+```bash
+uncanvas-sak update-assignment "CS 146 Spring 2027" "Week 1 Quiz" --published --inactive
+```
+
+the questions and the answers are only in the form, not in the repo.
+
+**give each quiz an `until` date.** without one it never closes, and everybody can read the questions, although answers after the
+`due` date don't count.
 
 **`sync` opens and closes the quizzes.** google can't open a form at a certain time, so a quiz opens when `sync
 --no-dryrun` runs for the first time after its `available` date, and closes when it runs after the `until` date. there is one
@@ -211,13 +238,13 @@ to open a quiz on time without you, let your computer run `sync`. on linux and m
 itself. this line runs it every 10 minutes:
 
 ```
-*/10 * * * * PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin uncanvas-sak sync "CS 146 Spring 2027" --no-dryrun
+*/10 * * * * PATH=$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin uncanvas-sak sync "CS 146 Spring 2027" --no-dryrun
 ```
 
 the computer has to be on, and not asleep. otherwise the quiz opens late.
 
 to replace a quiz, delete its file in the directory `assignments` of the repo, but not the one in `quizzes`, which the modules
-need. then upload the new one. the next `sync` closes the old form.
+need. then upload the new one, check the settings of its form, set its dates, and publish it. the next `sync` closes the old form.
 
 `upload-qti-quiz` lists what a form can't have, with the number of the question:
 
@@ -294,7 +321,8 @@ some things to know:
 ### announcements
 
 the students get an announcement as a mail from the group of the course, which is the one for the [discussions](#discussions).
-a course that has announcements but no discussions gets a group too, so change its settings as above.
+a course that has announcements but no discussions gets a group too, so change its settings as above. `sync` makes it when the first
+one is published, so that one is not mailed.
 
 - `announcement post` and `upload-course-content --announcements true` mail an announcement right away
 - one with a `publish_at` date is mailed when `sync` runs for the first time after that, or another command changes the course
@@ -331,8 +359,9 @@ list it. it has:
 - files that one of those refers to. other files are not on the web site
 - a link to the calendar, which everybody can see too
 - published discussions, but not what students wrote. the link to the thread only works for who is in the group
-- a link to the form of each quiz that is available. **while a quiz is open, everybody can read its questions**, but not the
-  right answers. only who signs in can answer it
+- a link to the form of each quiz that is available. **while a quiz is open, everybody can read its questions**. everybody who signs in
+  can also answer it, and then google shows them the right answers, if you didn't change `Release grades`. only who is in the
+  `Roster` gets a grade
 
 the gradebook and the sheets of the students are not public, and there is nothing about students in the repo.
 
@@ -365,12 +394,15 @@ anymore, which uses about 30 minutes a month of what your organization has for g
 
 - quizzes have no time limit, and [more that a form can't have](#quizzes)
 - quizzes, discussions, and announcements with a date wait for the next `sync`
+- nothing is marked as late
 - students can't choose how they are notified of announcements. everybody gets a mail, if the course has a group
 - there are no peer reviews, and no external tools
 - a comment can't have a file attached
 - an assignment with letter grades or a GPA scale is not part of the totals
-- only the account that made the gradebook can use the commands for grades, also if you share the sheet
-  with somebody
+- only the account that made the gradebook can use `sync`, and the commands for students, grades, quizzes, and what was handed in,
+  also if you share the sheet with somebody. on another computer, don't make a new client for google, because it can't open what the
+  first one made. copy the file `uncanvas_sak_client.json` there, whose path `help-me-setup` showed, and type where it is when
+  `help-me-setup` asks for the download. keep the file private
 - modules are open for everybody even if they have prerequisites, because a web site doesn't know who
   is looking. `build-site` lists them
 - a file can't be larger than 100 MB, and the web site not larger than 1 GB

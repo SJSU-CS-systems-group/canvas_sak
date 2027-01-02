@@ -34,7 +34,7 @@ cannot drift from the code. `uncanvas-sak` has all of them too, and
 this is the *reference* quadrant — it tells you what the options are, not which command
 you want. if you don't know where to start, read the
 [getting started tutorial](../tutorial/getting-started.md) or browse the
-[how-to guides](../how-to/).
+[how-to guides](../index.md#how-to-guides).
 
 **two things that apply to almost every command:**
 
