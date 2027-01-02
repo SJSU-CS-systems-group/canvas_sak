@@ -259,7 +259,8 @@ class TestComments:
         fake.reply(BOB, at(-2), TEXT, number=1)
         output = command(course, grade_discussion, "Week", "--no-dryrun").output
         assert grades(course) == {"Ann": 1, "Bob": 0, "=Cy(1)": 0} and "more than one" not in output
-        assert "  Bob Bell: " in comments(course)
+        listed = comments(course)
+        assert "  Bob Bell: " in listed and "Ann Ames" not in listed
 
     def test_answers_are_not_part_of_a_discussion(self, fake, course, group, discuss):
         topic = discuss()

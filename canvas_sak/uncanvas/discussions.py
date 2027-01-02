@@ -453,14 +453,15 @@ def ids_in(headers, *names):
     return re.findall(r"<[^<>\s]+>", " ".join(headers.get(name, "") for name in names))
 
 
-def find_topics(messages, threads, group, only_linked):
+def find_topics(messages, threads, group, announcements):
     """Yield each message with its headers, who sent it, whether that is proven, and the ids of the discussions that it can be part of:
-    the one of what it answers, or else what has the same subject. only_linked has the ids of the ones whose subject doesn't matter"""
+    the one of what it answers, or else what has the same subject. announcements has the ids of the ones that are no discussions"""
     known = {thread["message"]: {id} for id, thread in threads.items()}
     titles = {}
     for id, thread in threads.items():
-        if id not in only_linked:
-            titles.setdefault(next(titles_in(thread["subject"])), set()).add(id)
+        titles.setdefault(next(titles_in(thread["subject"])), set()).add(id)
+    # an announcement can have the title of a discussion, which has the points
+    titles = {title: ids - announcements or ids for title, ids in titles.items()}
     first, copies = {}, {}
     for message in sorted(messages, key=date_of):
         headers = headers_of(message)
@@ -505,9 +506,8 @@ def read_entries(topic):
         if id not in course.mails:
             course.mails[id] = client.read_messages(id)
         messages += course.mails[id]
-    # an announcement can have the title of a discussion
-    others = {other.id for other in course.get_discussion_topics(only_announcements=not topic.is_announcement)}
-    for message, headers, email, is_proven, topics in find_topics(messages, threads, address, others):
+    announcements = {announcement.id for announcement in course.get_discussion_topics(only_announcements=True)}
+    for message, headers, email, is_proven, topics in find_topics(messages, threads, address, announcements):
         if "SENT" in message.get("labelIds", []) or topic.id not in topics:
             continue
         # Gmail only keeps one of two copies, which can be the one that didn't come through the group
