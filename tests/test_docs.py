@@ -11,7 +11,8 @@ import canvas_sak.core
 from canvas_sak.uncanvas_sak import Uncanvas, make_program
 
 ROOT = Path(__file__).parent.parent
-PAGES = [path for path in (ROOT / "README.md", *sorted((ROOT / "docs").rglob("*.md"))) if path.name != "commands.md"]
+PAGES = [path for path in (ROOT / "README.md", ROOT / "packages/uncanvas-sak/README.md", *sorted((ROOT / "docs").rglob("*.md")))
+         if path.name != "commands.md"]
 PROGRAMS = {"canvas-sak": canvas_sak.core.canvas_sak, "uncanvas-sak": make_program(Uncanvas())}
 
 

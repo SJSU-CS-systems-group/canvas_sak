@@ -49,6 +49,7 @@ dependencies = [
 [project.optional-dependencies]
 # what the workflow of a course needs to build its web site
 site = ["PyYAML>=6.0", "tzdata; sys_platform == 'win32'"]
+# for the package uncanvas-sak in packages/, which has the command
 uncanvas = ["canvas-sak[site]", "gh-class-sak>=1.5", "google-auth-oauthlib>=1.2"]
 
 [project.urls]
@@ -65,4 +66,3 @@ include = ["canvas_sak*"]
 
 [project.scripts]
 canvas-sak = "canvas_sak.canvas_sak:main"
-uncanvas-sak = "canvas_sak.uncanvas_sak:main"

@@ -33,7 +33,7 @@ TOPIC = "uncanvas-course"
 COURSES = os.path.join(click.get_app_dir("uncanvas-sak"), "courses")
 WORKFLOW = ".github/workflows/site.yml"
 
-MISSING = "the libraries for GitHub are missing. install them with: pip install 'canvas-sak[uncanvas]'"
+MISSING = "the libraries for GitHub are missing. install them with: pip install uncanvas-sak"
 
 
 class GitHubError(CourseError):
@@ -367,7 +367,7 @@ jobs:
       - run: pip install "$PACKAGE"
         env:
           PACKAGE: {json.dumps(install)}
-      - run: uncanvas-sak build-site . _site
+      - run: python -P -m canvas_sak.uncanvas_sak build-site . _site
       - uses: actions/upload-pages-artifact@v5
         with:
           path: _site

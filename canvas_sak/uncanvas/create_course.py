@@ -82,7 +82,8 @@ def check(org, full_name):
 @click.option("--end", type=click.DateTime(["%Y-%m-%d"]), help="last day of the course")
 @click.option("--time-zone", help="for example America/Los_Angeles  [default: the one of this computer]")
 @click.option("--section", "sections", multiple=True, help="name of a section. can be used more than once")
-@click.option("--install", help="what pip installs to build the web site  [default: this version of canvas-sak]")
+@click.option("--install", help="what pip installs to build the web site, such as canvas-sak[site]==1.11.0  "
+              "[default: canvas-sak[site], or the commit that you have]")
 @click.option("--dryrun/--no-dryrun", default=True, show_default=True, help="only show what would happen")
 def create_course(name, org, repo_name, start, end, time_zone, sections, install, dryrun):
     """make a course: a private repo on GitHub, and its public web site.

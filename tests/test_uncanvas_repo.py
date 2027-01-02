@@ -479,13 +479,16 @@ class TestWorkflow:
         assert uncanvas(*content)[0] == 0 and github.text("school/cs-1", WORKFLOW) is None
 
     def test_what_it_runs(self, local, tmp_path):
-        """without the libraries for GitHub and Google"""
+        """without the libraries for GitHub and Google, and without the command uncanvas-sak, which canvas-sak doesn't have"""
         local.create_page({"title": "a", "published": True, "body": "hi"})
         workflow = yaml.load(repo.site_workflow(local, "main", "x"), yaml.BaseLoader)
         run, = [step["run"] for step in workflow["jobs"]["site"]["steps"] if "build-site" in step.get("run", "")]
+        # with -P a file of the course is not taken for a library
+        python, module, arguments = run.partition(" canvas_sak.uncanvas_sak ")
+        assert python == "python -P -m" and module
         blocked = "; ".join(f"sys.modules[{name!r}] = None" for name in
                             ("gh_class_sak", "github", "git", "google", "google_auth_oauthlib"))
-        code = f"import sys; {blocked}; sys.argv = {run.split()!r}; from canvas_sak.uncanvas_sak import main; main()"
+        code = f"import sys; {blocked}; sys.argv = {['x', *arguments.split()]!r}; from canvas_sak.uncanvas_sak import main; main()"
         result = subprocess.run([sys.executable, "-c", code], cwd=local.directory, capture_output=True, text=True)
         assert result.returncode == 0, result.stderr
         assert "hi" in (tmp_path / "course" / "_site" / "pages" / "a.html").read_text()

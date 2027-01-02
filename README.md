@@ -23,8 +23,9 @@ two years from now.
 
 **no canvas?** `uncanvas-sak` has the same commands for a course that isn't in canvas: the
 content is in a private repo on github with a public web site, and google has the grades,
-quizzes, discussions, and the calendar. it is new, and not in the version on pypi yet. see
-[run a course without canvas](docs/how-to/course-on-github.md).
+quizzes, discussions, and the calendar. it is new, and has a package of its own:
+`pip install uncanvas-sak`. see [run a course without
+canvas](docs/how-to/course-on-github.md).
 
 ▶️ **[see what every command does, without installing anything](docs/reference/commands.md)** —
 generated from the tool itself
@@ -46,7 +47,8 @@ pipx install canvas-sak      # or: uv tool install canvas-sak
 needs python 3.10+. then run `canvas-sak help-me-setup`, which walks you through
 creating a canvas access token and tells you exactly where to put it.
 
-to upgrade later: `pip install --upgrade canvas-sak`.
+to upgrade later: `pip install --upgrade canvas-sak`. if you also have `uncanvas-sak`, upgrade
+that one with pip, which upgrades both. with pipx, upgrade each of them.
 
 every version ships to [pypi](https://pypi.org/project/canvas-sak/) — that's the only
 place to get it, and this repo publishes no downloads of its own. what changed in each
