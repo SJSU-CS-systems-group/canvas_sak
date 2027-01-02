@@ -99,7 +99,8 @@ uncanvas-sak set-due-dates "CS 146 Spring 2027" dates.txt --inactive --no-dryrun
 ```
 
 the download also has the old announcements. `--all` doesn't upload them, but `--announcements true` does, so delete the ones in
-`announcements` that you don't want to post again. it doesn't have the quizzes. upload [those](#quizzes) before you set the dates, or `set-due-dates` doesn't find them.
+`announcements` that you don't want to post again. it doesn't have the quizzes. upload
+[those](#quizzes) before you set the dates, or `set-due-dates` doesn't find them.
 
 every command that changes the course makes one commit, so `git revert` undoes it. what `uncanvas-sak` makes at google, and each
 announcement that it mails, is one more commit, which only says that it is there: don't undo that one. if a command is
