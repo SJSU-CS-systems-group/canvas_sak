@@ -399,7 +399,8 @@ def import_quizzes(course, path, remember):
             assignment = course.create_assignment({
                 "name": quiz.title, "description": quiz.html, "submission_types": ["online_quiz"], "points_possible": quiz.points,
                 "grading_type": "points" if document.is_graded else "not_graded",
-                "quiz_id": document.id, **quiz.dates})
+                # publishing it opens the form, so a module must not do that, as it does for other assignments
+                "quiz_id": document.id, "published": False, **quiz.dates})
             forms[assignment.id] = {"id": id, "url": url, "scale": quiz.scale}
     except BaseException:
         delete()

@@ -288,7 +288,41 @@ class Document(Thing):
         self.course.write(self.path, f"---\n{write_yaml(self.values())}---\n{getattr(self, self.body_name)}")
 
 
-class Page(Document):
+class ShownByModules(Document):
+    """A page or an assignment. one that doesn't say whether it is published is published as long as a module shows it that is. in
+    canvas the two go together as well"""
+
+    def __init__(self, course, id, path, body, /, **values):
+        self.says_published = "published" in values  # only then it is in the file
+        super().__init__(course, id, path, body, **values)
+
+    def change(self, params):
+        self.says_published |= "published" in params
+        super().change(params)
+
+    def values(self):
+        values = super().values()
+        if not self.says_published:
+            del values["published"]
+        return values
+
+    def is_stub(self):
+        """Whether upload-course-content can have made it for a module, in place of something that is missing"""
+        return not getattr(self, self.body_name)
+
+    def is_shown(self):
+        return any(item.published and item.shows(self) for module in self.course.get_modules() if module.published for item in module.items)
+
+    @property
+    def published(self):
+        return self._published if self.says_published else not self.is_stub() and self.is_shown()
+
+    @published.setter
+    def published(self, value):
+        self._published = value
+
+
+class Page(ShownByModules):
     directory, body_name = "pages", "body"
     settings = {"title": "", "published": False, "publish_at": None, "front_page": False}
 
@@ -307,6 +341,11 @@ class Page(Document):
         self.update(wiki_page)
         return self
 
+    def is_shown(self):
+        if self.publish_at:
+            return parse_utc(self.publish_at) <= now()
+        return self.front_page or super().is_shown()  # canvas has no front page that is not published
+
     def update(self, params):
         super().update(params)
         if self.front_page:
@@ -315,7 +354,7 @@ class Page(Document):
                     page.update({"front_page": False})
 
 
-class Assignment(Document):
+class Assignment(ShownByModules):
     directory, title_name, body_name = "assignments", "name", "description"
     settings = {"name": "", "published": False, "points_possible": None, "grading_type": "points",
                 "submission_types": ["none"], "assignment_group_id": None, "unlock_at": None, "due_at": None,
@@ -363,6 +402,9 @@ class Assignment(Document):
             if submission.user_id == user_id:
                 return submission
         raise CourseError(f"{user_id} is not a student in {self.course.name}")
+
+    def is_stub(self):
+        return super().is_stub() and self.points_possible is None  # an exam can have no text. a stub can get a date and a rubric
 
     def edit(self, assignment):
         self.update(assignment)
@@ -527,11 +569,14 @@ class ModuleItem(Thing):
         """Return what it shows, or None if that is not in the course"""
         kinds = {"Assignment": self.course.get_assignments, "Quiz": self.course.get_quizzes, "File": self.course.get_files,
                  "Discussion": self.course.get_discussion_topics, "Page": self.course.get_pages}
-        if self.type not in kinds:
-            return None
-        return next((thing for thing in kinds[self.type]() if
-                     (thing.url.lower() == str(getattr(self, "page_url", "")).lower() if self.type == "Page" else
-                      thing.id == getattr(self, "content_id", None))), None)
+        return next(filter(self.shows, kinds[self.type]()), None) if self.type in kinds else None
+
+    def shows(self, thing):
+        if self.type != type(thing).__name__:
+            return False
+        if self.type == "Page":
+            return thing.url.lower() == str(getattr(self, "page_url", "")).lower()
+        return thing.id == getattr(self, "content_id", None)
 
 
 class Module(Thing):

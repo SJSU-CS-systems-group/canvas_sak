@@ -154,7 +154,8 @@ def create_modules(course, source, dryrun):
     for params in modules:
         title = params["name"]
         if title in course_modules:
-            info(f"{title} module already present")
+            stays = not params["published"] and getattr(course_modules[title], "published", False)
+            info(f"{title} module already present{'. it stays published, although the file says something else' if stays else ''}")
         elif dryrun:
             info(f"would create {title} module")
             course_modules[title] = None
@@ -179,8 +180,11 @@ def upload_modules(course, source, dryrun, failed=frozenset()):
         for line in fd.readlines():
             m = re.match(r"^((  )+) ?\*\s+([^;]+)(;(.*)$)?", line)
             if line.startswith("# "):
-                title, _ = split_module(line)
+                title, module_options = split_module(line)
                 last_module_seen = course_modules[title]
+                # a module that is there is not changed, so its new items would be seen although the file says no
+                hides_items = not is_published(module_options) and getattr(last_module_seen, "published", False)
+                note = f", but not published, because {source} says that for the module" if hides_items else ""
                 # a dryrun didn't create it
                 items = last_module_seen.get_module_items() if last_module_seen else []
                 last_module_item_names = {f"{mi.type}; {mi.title}" for mi in items}
@@ -200,11 +204,12 @@ def upload_modules(course, source, dryrun, failed=frozenset()):
                 elif failed & {(item_type, item_name), (item_type, None)} and item_type + item_name not in rr4name:
                     warn(f"skipping item {item_title} in {title}: {item_name} was not uploaded")
                 elif dryrun:
-                    info(f"would create item {item_title} in {title}")
+                    info(f"would create item {item_title} in {title}{note}")
                 else:
-                    info(f"creating {item_title} in {title}")
+                    info(f"creating {item_title} in {title}{note}")
                     item_dict = {"title": item_title, "indent": indent_level - 1, "type": item_type}
-                    if not is_published(item_options):
+                    item_is_published = is_published(item_options) and not hides_items
+                    if not item_is_published:
                         item_dict["published"] = False
                     if "newtab" in item_options:
                         item_dict["new_tab"] = boolean_option("newtab", item_options)
@@ -221,7 +226,7 @@ def upload_modules(course, source, dryrun, failed=frozenset()):
                         error("ExternalTool creation not currently supported")
                     else:
                         item = last_module_seen.create_module_item(item_dict)
-                        if not is_published(item_options):
+                        if not item_is_published:
                             hide(item, "module_item")
                         last_module_item_names.add(item_key)
 
@@ -231,8 +236,9 @@ def page_name_to_url(item_name):
 
 
 def extract_options(options):
+    # with : too, as in the headers of a page. otherwise "published: false" would be ignored
     return {s[0].strip().lower(): s[1].strip() if len(s) > 1 else "" for s in
-            [o.split('=', 1) for o in options.split(';')]}
+            [re.split("[=:]", o, maxsplit=1) for o in options.split(';')]}
 
 
 # the headers of an assignment's dates, and what canvas calls them

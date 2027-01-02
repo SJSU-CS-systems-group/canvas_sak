@@ -125,6 +125,10 @@ recognised keys are `title`, `published`, `publish_at`, and `front_page`. parsin
 at the first line that isn't a recognised key, and that line onward is treated as
 content — so a document that happens to begin with `Note: something` won't lose it.
 
+without `published`, canvas keeps a page or an assignment hidden until you publish it, or its
+module. [without canvas](course-on-github.md#put-something-in-it) it is shown as long as a
+module has it.
+
 ## assignment headers
 
 assignment files have a `title`, which is how `upload-course-content` finds the assignment
