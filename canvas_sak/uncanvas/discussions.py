@@ -342,7 +342,7 @@ def checks_in(values):
     if not values:
         return []
     # in quotes an address could have what looks like another result
-    text = re.sub(r'"((?:[^"\\]|\\.)*)"', lambda quoted: re.sub(r"[\s;()]", "_", quoted[1]), values[0])
+    text = re.sub(r'"((?:[^"\\]|\\.)*)"', lambda quoted: re.sub(r'[\s;()"]', "_", quoted[1]), values[0])
     server, *checks = re.sub(r"\([^()]*\)", "", text).lower().split(";")
     # groups, and mails inside of Google, can have a server of their own
     if len(values) > 1 or '"' in text or server.strip() not in ("mx.google.com", "gmr-mx.google.com", "mr.google.com"):
@@ -377,16 +377,22 @@ def sender_of(message, group):
     else:
         values = values_of(message, "authentication-results")[:1]
     checks = checks_in(values)
-    results = {(check, result) for check, result, _ in checks}
-    if ("dmarc", "fail") in results:  # the others can be about another address than the one that the students see
-        return email, False
+    if any((check, result) == ("dmarc", "fail") for check, result, _ in checks):
+        return email, False  # the others can be about another address than the one that the students see
     domain = email.partition("@")[2]
-    passed = {address.rpartition("@")[2] for _, result, address in checks if result == "pass" and address}
-    if any(there == domain or domain.endswith("." + there) or there.endswith("." + domain) for there in passed):
+    # Google signs as school-edu.20230601.gappssmtp.com for a school that hasn't set up a key of its own
+    of_google = re.compile(re.escape(domain.replace(".", "-")) + r"\.\d+\.gappssmtp\.com")
+
+    def is_own(address):
+        there = address.rpartition("@")[2]
+        return google.are_related(there, domain) or bool(of_google.fullmatch(there))
+
+    if any(result == "pass" and address and is_own(address) for _, result, address in checks):
         return email, True
     # nobody has seen yet what Google writes about the mails inside of a school, so there it can have no results
-    has_results = any(check in ("dmarc", "dkim", "spf") and result != "none" for check, result in results)
-    return email, None if domain == group.partition("@")[2] and not has_results else False
+    is_unknown = google.are_related(domain, group.partition("@")[2]) and all(
+        result == "none" and (not address or is_own(address)) for check, result, address in checks if check in ("dmarc", "dkim", "spf"))
+    return email, None if is_unknown else False
 
 
 def titles_in(subject):
