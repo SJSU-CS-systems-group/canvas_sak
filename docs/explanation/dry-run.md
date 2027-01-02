@@ -63,6 +63,16 @@ fixed, treat these six as live-fire and check the arguments before pressing ente
 if you're contributing a new command that writes to canvas, add the `--dryrun` flag —
 see [CONTRIBUTING.md](../../CONTRIBUTING.md).
 
+## without canvas
+
+`uncanvas-sak` has the same commands, so both lists are the same for it, and so are the defaults.
+of its own commands, `create-course` and `sync` are a dry run too, and `build-site` only writes
+files to your disk.
+
+there, the content of a course does have an undo: every change is a commit in the repo of the
+course. the gradebook only has the version history of google sheets, and a mail can't be taken
+back. see [run a course without canvas](../how-to/course-on-github.md).
+
 ## a related habit
 
 several commands accept a partial course name and refuse to run if it matches more than

@@ -19,6 +19,7 @@ import sys
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUTPUT = REPO_ROOT / "docs" / "reference" / "commands.md"
+UNCANVAS = "canvas_sak.uncanvas_sak"
 
 HEADER = """<!-- GENERATED FILE — do not edit by hand.
      Regenerate with: python scripts/gen_command_reference.py
@@ -27,7 +28,8 @@ HEADER = """<!-- GENERATED FILE — do not edit by hand.
 # command reference
 
 every canvas-sak command, straight from its `--help`. this page is generated, so it
-cannot drift from the code.
+cannot drift from the code. `uncanvas-sak` has all of them too, and
+[some of its own](#only-in-uncanvas-sak).
 
 this is the *reference* quadrant — it tells you what the options are, not which command
 you want. if you don't know where to start, read the
@@ -44,10 +46,16 @@ you want. if you don't know where to start, read the
 """
 
 
-def run_help(*args):
+UNCANVAS_HEADER = """## only in uncanvas-sak
+
+these are for [a course without canvas](../how-to/course-on-github.md).
+"""
+
+
+def run_help(*args, module="canvas_sak"):
     """Return the --help text for a command path, e.g. run_help("set-due-dates")."""
     result = subprocess.run(
-        [sys.executable, "-m", "canvas_sak", *args, "--help"],
+        [sys.executable, "-m", module, *args, "--help"],
         capture_output=True,
         text=True,
         cwd=REPO_ROOT,
@@ -55,14 +63,14 @@ def run_help(*args):
     )
     if result.returncode != 0:
         raise SystemExit(
-            f"`canvas-sak {' '.join(args)} --help` failed:\n{result.stderr}"
+            f"`{module} {' '.join(args)} --help` failed:\n{result.stderr}"
         )
     return result.stdout.rstrip()
 
 
-def list_commands():
+def list_commands(module="canvas_sak"):
     """Parse the top-level --help for the command names and their summaries."""
-    text = run_help()
+    text = run_help(module=module)
     body = text.split("Commands:", 1)[1]
     commands = []
     for line in body.splitlines():
@@ -85,6 +93,15 @@ def build():
         parts.append("```")
         parts.append(run_help(name))
         parts.append("```\n")
+
+    parts.append(UNCANVAS_HEADER)
+    shared = {name for name, _summary in commands}
+    for name, _summary in list_commands(UNCANVAS):
+        if name not in shared:
+            parts.append(f"### {name}\n")
+            parts.append("```")
+            parts.append(run_help(name, module=UNCANVAS))
+            parts.append("```\n")
 
     return "\n".join(parts).rstrip() + "\n"
 

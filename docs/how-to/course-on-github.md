@@ -1,22 +1,67 @@
-# put a course on github pages
+# run a course without canvas
 
-`uncanvas-sak` has the same commands as `canvas-sak`, for a course that isn't in canvas. the
-content is in a private repo on github, and the students see a public web site.
+`uncanvas-sak` has the same commands as `canvas-sak`, and works with the same files, for a course that isn't in canvas. github has
+the content, and google has the rest:
 
-the students and their grades are in a google sheet that only you can see, and what is due is in a google
-calendar.
+| what canvas has | where it is without canvas | more about it |
+|---|---|---|
+| pages, assignments, modules, announcements, files | a private repo on github, and a public web site | [put something in it](#put-something-in-it) |
+| students and grades | a google sheet that only you can see, and one for each student with their own grades | [students and grades](#students-and-grades) |
+| what students hand in | google forms | [what the students hand in](#what-the-students-hand-in) |
+| quizzes | google forms | [quizzes](#quizzes) |
+| discussions | a google group | [discussions](#discussions) |
+| the mail about an announcement | the same google group | [announcements](#announcements) |
+| the calendar | a google calendar | [calendar](#calendar) |
+| the inbox | your gmail | [mail](#mail) |
 
-all of the commands work, but not everything is [as in canvas](#what-is-different-from-canvas).
+all of the commands work, but not everything is [as in canvas](#what-is-different-from-canvas). `create-course`, `sync`, and
+`build-site` are only in `uncanvas-sak`: see [their options](../reference/commands.md#only-in-uncanvas-sak).
+
+**this is new.** it was tested with a small course that has one made-up student, and not in a real class yet. so make a test course
+first, and go through everything that you want to use with an address of your own as the student.
 
 ## before you start
 
-- install it with `pip install 'canvas-sak[uncanvas]'`
+- install it from github, because the version on pypi (1.10.0) doesn't have it yet:
+
+  ```bash
+  pipx install 'canvas-sak[uncanvas] @ git+https://github.com/SJSU-CS-systems-group/canvas_sak'
+  ```
+
+  if `canvas-sak` is installed with pipx already, add `--force`
 - log in to github with `gh auth login`
 - you need an organization on github that has the team plan, because the free plan can't have a web
   site for a private repo. teachers get the team plan for free from
   [github education](https://github.com/education)
 - for the grades, the calendar, discussions, and mail, run `uncanvas-sak help-me-setup`. it logs in to google, and tells
   you what your school allows. the web site works without it
+- the students need a google account, of your school or their own. everybody can read the web site, but they have to sign in to
+  hand in something, to take a quiz, and to see their grades
+
+## a semester, step by step
+
+before it starts:
+
+1. [make the course](#make-the-course), and [put the content in it](#put-something-in-it)
+2. run `sync`. it makes the gradebook, the calendar, and the forms, and the group if there are discussions or announcements
+3. add the students to the `Roster` tab of the [gradebook](#students-and-grades)
+4. change the [settings of the group](#discussions). only you can do that
+5. run `sync --share`. the students get into the group, and a mail with the link to [their grades](#what-the-students-see)
+6. let your computer [run `sync` by itself](#quizzes), if something has to open, close, or be mailed while you are not there
+
+during the semester:
+
+- somebody joins or leaves: change the `Roster`, and run `sync --share`
+- after a quiz: give points to the essays in the form, and run `sync`, which gets the scores
+- after a discussion: look for posts that google [held back](#discussions), and run `grade-discussion`
+- after an assignment: `download-submissions`, and then `grade-submission` or `upload-assignment-grades`
+- `todo` lists what is due and not graded
+
+at the end: `set-letter-grade` and `export-letter-grade` work as with canvas. close the forms that should not take answers any more,
+and archive the repo.
+
+`sync`, like most commands, only shows what would happen until you add `--no-dryrun`. `announcement post`, `message-students`,
+and [some others](../explanation/dry-run.md) do it right away.
 
 ## make the course
 
@@ -229,6 +274,9 @@ stays. to let somebody else in, put them in the `Roster` as an `Observer`.
   delete its mail for good. the trash is fine for 30 days
 - a post counts if the whole group got it, and if google had it before the due date of the student's section. who still has time gets no
   grade yet. the command lists who answered only to you without a new subject, and who used an address that is not in the `Roster`
+- **look under `Pending` in the group before you grade.** google holds back a post that it takes for spam, and then neither you nor the
+  students get it until you approve it there. the time when your gmail gets it counts, so if that is after the due date, the post is
+  late for the command, and you have to give the points by hand
 - text that somebody only quotes, and signatures, don't count
 - anybody can write the address of somebody else into a mail. so a post only counts if google has checked who sent it, and the command lists
   the ones that fail. if google doesn't say anything about it, which can happen for posts on the web site of the group and for addresses of
@@ -315,6 +363,8 @@ anymore, which uses about 30 minutes a month of what your organization has for g
 
 ## what is different from canvas
 
+- quizzes have no time limit, and [more that a form can't have](#quizzes)
+- quizzes, discussions, and announcements with a date wait for the next `sync`
 - students can't choose how they are notified of announcements. everybody gets a mail, if the course has a group
 - there are no peer reviews, and no external tools
 - a comment can't have a file attached

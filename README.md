@@ -21,6 +21,11 @@ run submissions through stanford moss, message every student, bulk-set letter gr
 and collect the information you'll want when someone asks for a recommendation letter
 two years from now.
 
+**no canvas?** `uncanvas-sak` has the same commands for a course that isn't in canvas: the
+content is in a private repo on github with a public web site, and google has the grades,
+quizzes, discussions, and the calendar. it is new, and not in the version on pypi yet. see
+[run a course without canvas](docs/how-to/course-on-github.md).
+
 ▶️ **[see what every command does, without installing anything](docs/reference/commands.md)** —
 generated from the tool itself
 
@@ -51,13 +56,14 @@ version is in [CHANGELOG.md](CHANGELOG.md).
 
 - **[getting started](docs/tutorial/getting-started.md)** — install to first real command,
   about ten minutes
-- **[how-to guides](docs/index.md#how-to-guides)** — due dates, assignment groups, reusing
-  a course, quiz settings, ignore patterns
+- **[how-to guides](docs/index.md#how-to-guides)** — due dates, assignment groups, rubrics,
+  reusing a course, quiz settings, ignore patterns, and a course without canvas
 - **[explanation](docs/index.md#explanation)** — [why almost everything is a dry
   run](docs/explanation/dry-run.md), and [how courses are
   found](docs/explanation/finding-courses.md) (read this one when a course you're
   definitely teaching "doesn't exist")
-- **[command reference](docs/reference/commands.md)** — all 32 commands and their options
+- **[command reference](docs/reference/commands.md)** — all 32 commands and their options,
+  and the 3 that only `uncanvas-sak` has
 
 ## contributing
 

@@ -72,6 +72,26 @@ def problem(command, words):
     return problem(subcommand, rest[1:])
 
 
+def without_code(text):
+    return re.sub(r"(?ms)^\s*(```+).*?^\s*\1$|(`+)(?!`).+?(?<!`)\2(?!`)", lambda found: found[0].strip("`") if found[2] else "", text)
+
+
+def anchors(path):
+    """Return what a link to a part of a page can have after the #, as GitHub makes it of the titles"""
+    titles = re.findall(r"(?m)^#+ (.+)$", without_code(path.read_text()))
+    return {re.sub(r"[^\w -]", "", title.strip().lower()).replace(" ", "-") for title in titles}
+
+
+@pytest.mark.parametrize("path", [*PAGES, ROOT / "CONTRIBUTING.md", ROOT / "docs/reference/commands.md"], ids=lambda path: path.stem)
+def test_links(path):
+    """the ones to other pages, and to a part of a page"""
+    links = re.findall(r"\]\((?![a-z]+:)([^)#\s]*)(?:#([^)\s]*))?\)", without_code(path.read_text()))
+    for target, anchor in links:
+        page = path.parent / target if target else path
+        assert page.exists(), target
+        assert not anchor or anchor in anchors(page), f"{target}#{anchor}"
+
+
 @pytest.mark.parametrize("path", PAGES, ids=lambda path: path.stem)
 def test_commands(path):
     problems = [(number, program, *words[:1], problem(PROGRAMS[program], words))

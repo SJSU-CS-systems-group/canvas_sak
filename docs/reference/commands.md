@@ -5,7 +5,8 @@
 # command reference
 
 every canvas-sak command, straight from its `--help`. this page is generated, so it
-cannot drift from the code.
+cannot drift from the code. `uncanvas-sak` has all of them too, and
+[some of its own](#only-in-uncanvas-sak).
 
 this is the *reference* quadrant — it tells you what the options are, not which command
 you want. if you don't know where to start, read the
@@ -846,4 +847,74 @@ Options:
   --timeout INTEGER               timeout in seconds for external link checks
                                   [default: 10]
   --help                          Show this message and exit.
+```
+
+## only in uncanvas-sak
+
+these are for [a course without canvas](../how-to/course-on-github.md).
+
+### build-site
+
+```
+Usage: uncanvas-sak build-site [OPTIONS] COURSE DIRECTORY
+
+  write the web site of a course to a directory, to look at it.
+
+  it has what the students would see now. COURSE can also be a directory with
+  the files of a course. GitHub runs this command to update the web site, so
+  you only need it to look at something before you publish it.
+
+Options:
+  --active / --inactive  show only active courses
+  --help                 Show this message and exit.
+```
+
+### create-course
+
+```
+Usage: uncanvas-sak create-course [OPTIONS] NAME
+
+  make a course: a private repo on GitHub, and its public web site.
+
+  if something goes wrong run it again. it continues where it stopped.
+
+Options:
+  --org TEXT              the organization on GitHub that has the repo of the
+                          course  [required]
+  --repo TEXT             name of the repo. it is also in the address of the
+                          web site  [default: from NAME]
+  --start [%Y-%m-%d]      first day of the course
+  --end [%Y-%m-%d]        last day of the course
+  --time-zone TEXT        for example America/Los_Angeles  [default: the one
+                          of this computer]
+  --section TEXT          name of a section. can be used more than once
+  --install TEXT          what pip installs to build the web site  [default:
+                          this version of canvas-sak]
+  --dryrun / --no-dryrun  only show what would happen  [default: dryrun]
+  --help                  Show this message and exit.
+```
+
+### sync
+
+```
+Usage: uncanvas-sak sync [OPTIONS] COURSE
+
+  update what is at Google from the course and the roster, and make what isn't
+  there yet.
+
+  the gradebook is a sheet that only you can see. the students are in its
+  Roster tab: add them there, and run this again. the calendar has what is
+  due, and everybody can see it. quizzes open and close when you run this, and
+  their scores get into the gradebook. discussions are posted in a Google
+  group when they are available, and it mails the announcements. the web site
+  is built with your version of uncanvas-sak. it is safe to run this as often
+  as you want.
+
+Options:
+  --share                 give each student who has none a sheet with their
+                          own grades. Google mails them the link
+  --group ADDRESS         the address of the Google group for the discussions
+                          and announcements, if the course has none yet
+  --dryrun / --no-dryrun  only show what would happen  [default: dryrun]
+  --help                  Show this message and exit.
 ```
