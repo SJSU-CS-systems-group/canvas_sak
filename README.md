@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/SJSU-CS-systems-group/canvas_sak/actions/workflows/ci.yml/badge.svg)](https://github.com/SJSU-CS-systems-group/canvas_sak/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/canvas-sak)](https://pypi.org/project/canvas-sak/)
-[![License](https://img.shields.io/github/license/SJSU-CS-systems-group/canvas_sak)](LICENSE)
+[![License](https://img.shields.io/github/license/SJSU-CS-systems-group/canvas_sak)](https://github.com/SJSU-CS-systems-group/canvas_sak/blob/main/LICENSE)
 
 **do the repetitive parts of teaching in canvas from your terminal — 32 commands for the
 things the web ui makes you click thirty times.** every command that changes your course
@@ -25,9 +25,9 @@ two years from now.
 content is in a private repo on github with a public web site, and google has the grades,
 quizzes, discussions, and the calendar. it is new, and has a package of its own:
 `pip install uncanvas-sak`. see [run a course without
-canvas](docs/how-to/course-on-github.md).
+canvas](https://github.com/SJSU-CS-systems-group/canvas_sak/blob/main/docs/how-to/course-on-github.md).
 
-▶️ **[see what every command does, without installing anything](docs/reference/commands.md)** —
+▶️ **[see what every command does, without installing anything](https://github.com/SJSU-CS-systems-group/canvas_sak/blob/main/docs/reference/commands.md)** —
 generated from the tool itself
 
 ---
@@ -52,24 +52,24 @@ that one with pip, which upgrades both. with pipx, upgrade each of them.
 
 every version ships to [pypi](https://pypi.org/project/canvas-sak/) — that's the only
 place to get it, and this repo publishes no downloads of its own. what changed in each
-version is in [CHANGELOG.md](CHANGELOG.md).
+version is in [CHANGELOG.md](https://github.com/SJSU-CS-systems-group/canvas_sak/blob/main/CHANGELOG.md).
 
 ## documentation
 
-- **[getting started](docs/tutorial/getting-started.md)** — install to first real command,
+- **[getting started](https://github.com/SJSU-CS-systems-group/canvas_sak/blob/main/docs/tutorial/getting-started.md)** — install to first real command,
   about ten minutes
-- **[how-to guides](docs/index.md#how-to-guides)** — due dates, assignment groups, rubrics,
+- **[how-to guides](https://github.com/SJSU-CS-systems-group/canvas_sak/blob/main/docs/index.md#how-to-guides)** — due dates, assignment groups, rubrics,
   reusing a course, quiz settings, ignore patterns, and a course without canvas
-- **[explanation](docs/index.md#explanation)** — [why almost everything is a dry
-  run](docs/explanation/dry-run.md), and [how courses are
-  found](docs/explanation/finding-courses.md) (read this one when a course you're
+- **[explanation](https://github.com/SJSU-CS-systems-group/canvas_sak/blob/main/docs/index.md#explanation)** — [why almost everything is a dry
+  run](https://github.com/SJSU-CS-systems-group/canvas_sak/blob/main/docs/explanation/dry-run.md), and [how courses are
+  found](https://github.com/SJSU-CS-systems-group/canvas_sak/blob/main/docs/explanation/finding-courses.md) (read this one when a course you're
   definitely teaching "doesn't exist")
-- **[command reference](docs/reference/commands.md)** — all 32 commands and their options,
+- **[command reference](https://github.com/SJSU-CS-systems-group/canvas_sak/blob/main/docs/reference/commands.md)** — all 32 commands and their options,
   and the 3 that only `uncanvas-sak` has
 
 ## contributing
 
-contributions are welcome — see **[CONTRIBUTING.md](CONTRIBUTING.md)**.
+contributions are welcome — see **[CONTRIBUTING.md](https://github.com/SJSU-CS-systems-group/canvas_sak/blob/main/CONTRIBUTING.md)**.
 
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/SJSU-CS-systems-group/canvas_sak)
 
@@ -92,4 +92,4 @@ issues](https://github.com/SJSU-CS-systems-group/canvas_sak/labels/good%20first%
 
 ## license
 
-released into the public domain under the [Unlicense](LICENSE).
+released into the public domain under the [Unlicense](https://github.com/SJSU-CS-systems-group/canvas_sak/blob/main/LICENSE).
